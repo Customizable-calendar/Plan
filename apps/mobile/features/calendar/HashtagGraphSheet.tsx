@@ -1,14 +1,15 @@
-import type { CalendarEvent, Card } from '@noteapp/shared';
+import type { CalendarEvent, Card, TagCategory } from '@noteapp/shared';
 import { Button, DaySectionTitle, Icon, Input, RailCard, SegmentTabs, Text } from '@noteapp/ui';
 import { XIcon } from 'lucide-react-native';
 import { useEffect, useMemo, useState } from 'react';
 import { Modal, Pressable, ScrollView, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { listTagCategories } from '@/lib/tag-categories';
+
 import { embedTagsWithLocalModel, useLocalEmbeddingModel } from './embeddingEngine';
 import { computeSemanticLinks } from './embeddingMath';
 import { EmbeddingModelCard } from './EmbeddingModelCard';
-import { HashtagLevelBar } from './HashtagLevelBar';
 import { HiddenTagDisclosure } from './HiddenTagDisclosure';
 import {
   buildHashtagEdges,
@@ -79,7 +80,22 @@ export function HashtagGraphSheet({
   const [zoomIndex, setZoomIndex] = useState(1);
   const [query, setQuery] = useState('');
   const [modelVectors, setModelVectors] = useState<Map<string, Float32Array> | null>(null);
+  const [categories, setCategories] = useState<TagCategory[]>([]);
+  const [categoryVersion, setCategoryVersion] = useState(0);
   const embeddingModel = useLocalEmbeddingModel();
+
+  useEffect(() => {
+    let active = true;
+    void listTagCategories().then(
+      (list) => {
+        if (active) setCategories(list);
+      },
+      () => {},
+    );
+    return () => {
+      active = false;
+    };
+  }, [categoryVersion]);
 
   const rawItems = useMemo(
     () => [
@@ -150,8 +166,8 @@ export function HashtagGraphSheet({
 
   const activeVectors = embeddingModel.downloaded ? modelVectors : null;
   const semanticLinks = useMemo(
-    () => computeSemanticLinks(items, { vectors: activeVectors ?? undefined }),
-    [items, activeVectors],
+    () => computeSemanticLinks(items, { vectors: activeVectors ?? undefined, categories }),
+    [items, activeVectors, categories],
   );
 
   const graph = useMemo(() => buildHashtagGraph(items, { semanticLinks }), [items, semanticLinks]);
@@ -219,14 +235,9 @@ export function HashtagGraphSheet({
           keyboardShouldPersistTaps="handled"
         >
           <View className="flex-row items-center justify-between gap-3 border-b border-border pb-3">
-            <View className="flex-1 gap-0.5">
-              <Text accessibilityRole="header" className="text-xl font-bold text-foreground">
-                해시태그 연결망
-              </Text>
-              <Text className="text-xs text-muted-foreground">
-                같은 일정에 함께 쓰였거나 뜻이 비슷한 태그들이 신경망처럼 연결돼요.
-              </Text>
-            </View>
+            <Text accessibilityRole="header" className="text-xl font-bold text-foreground">
+              해시태그 연결망
+            </Text>
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="닫기"
@@ -255,11 +266,14 @@ export function HashtagGraphSheet({
                 ))}
               </View>
 
-              <HashtagLevelBar compact />
-
               <EmbeddingModelCard compact />
 
-              <TagCategoryPanel tags={graph.map((n) => n.tag)} onSelectTag={setSelectedTag} />
+              <TagCategoryPanel
+                tags={graph.map((n) => n.tag)}
+                semanticLinks={semanticLinks}
+                onSelectTag={setSelectedTag}
+                onCategoriesChange={() => setCategoryVersion((v) => v + 1)}
+              />
 
               <View className="gap-3 border-t border-border pt-4">
                 <View className="flex-row flex-wrap items-center justify-between gap-2">
@@ -282,7 +296,7 @@ export function HashtagGraphSheet({
                     accessibilityLabel="해시태그 검색"
                     value={query}
                     onChangeText={setQuery}
-                    placeholder="태그 검색 (예: 기획, 개발, 인공지능, 운동)"
+                    placeholder="태그 검색"
                     autoCapitalize="none"
                     autoCorrect={false}
                     className="h-10 min-w-[200px] flex-1"
@@ -340,31 +354,26 @@ export function HashtagGraphSheet({
                   onSelect={setSelectedTag}
                 />
 
-                <View className="flex-row flex-wrap items-center justify-between gap-2">
-                  <View className="flex-row flex-wrap gap-2">
-                    {legend.map(([clusterId, rep]) => (
-                      <Pressable
-                        key={clusterId}
-                        accessibilityRole="button"
-                        onPress={() => setSelectedTag(rep.tag)}
-                        className="flex-row items-center gap-1.5 rounded-full bg-muted px-2.5 py-1"
-                      >
-                        <View
-                          className={`h-2.5 w-2.5 rounded-full ${CLUSTER_STYLES[clusterId % CLUSTER_STYLES.length].bg}`}
-                        />
-                        <Text className="text-xs text-muted-foreground">
-                          군집 {clusterId + 1} ({rep.tag})
-                        </Text>
-                      </Pressable>
-                    ))}
-                  </View>
-                  <Text className="text-[11px] text-muted-foreground">
-                    실선 함께 쓰임, 점선 비슷한 뜻
-                  </Text>
+                <View className="flex-row flex-wrap gap-2">
+                  {legend.map(([clusterId, rep]) => (
+                    <Pressable
+                      key={clusterId}
+                      accessibilityRole="button"
+                      onPress={() => setSelectedTag(rep.tag)}
+                      className="flex-row items-center gap-1.5 rounded-full bg-muted px-2.5 py-1"
+                    >
+                      <View
+                        className={`h-2.5 w-2.5 rounded-full ${CLUSTER_STYLES[clusterId % CLUSTER_STYLES.length].bg}`}
+                      />
+                      <Text className="text-xs text-muted-foreground">
+                        군집 {clusterId + 1} ({rep.tag})
+                      </Text>
+                    </Pressable>
+                  ))}
                 </View>
               </View>
 
-              <View className={`gap-1 border-l-4 pl-3 ${selectedStyle.border}`}>
+              <View className={`border-l-4 pl-3 ${selectedStyle.border}`}>
                 <View className="flex-row flex-wrap items-center justify-between gap-2">
                   <Text accessibilityRole="header" className="text-2xl font-bold text-foreground">
                     {selected.tag}
@@ -374,9 +383,6 @@ export function HashtagGraphSheet({
                     {selected.items.length}개
                   </Text>
                 </View>
-                <Text className="text-xs text-muted-foreground">
-                  노드를 누르면 중심 태그가 바뀌고, 연결된 1촌, 2촌 신경망이 강조돼요.
-                </Text>
               </View>
 
               <DaySectionTitle label="함께 쓰인 태그" count={related.length} />

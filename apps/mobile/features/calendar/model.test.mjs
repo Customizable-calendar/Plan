@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import {
   buildCorpusFrequency,
+  DEFAULT_TAG_EXTRACTION_LEVEL,
   extractAutoHashtags,
   normalizeHashtag,
   stripInlineHashtags,
@@ -14,6 +15,7 @@ import {
   cosineSimilarity,
   parseSafetensorsHeader,
   poolQuantizedRows,
+  suggestLocalTagCategories,
   tokenizeUnigram,
 } from './embeddingMath.ts';
 import {
@@ -285,8 +287,12 @@ test('stripInlineHashtags는 본문과 정규화된 태그를 분리해요', () 
   assert.equal(normalizeHashtag('123'), '');
 });
 
-test('extractAutoHashtags는 조사 분리·보호어·불용어 제거·복합어 결합으로 자동 추출해요', () => {
-  const meetingTags = extractAutoHashtags('주간 회의에서 스터디와 회고 정리');
+test('extractAutoHashtags는 기본 적음(2단계) 및 조사 분리·보호어·불용어 제거·복합어 결합으로 자동 추출해요', () => {
+  assert.equal(DEFAULT_TAG_EXTRACTION_LEVEL, 2);
+  const defaultTags = extractAutoHashtags('주간 회의에서 스터디와 회고 정리');
+  assert(defaultTags.length >= 1 && defaultTags.length <= 2);
+
+  const meetingTags = extractAutoHashtags('주간 회의에서 스터디와 회고 정리', { level: 3 });
   assert(meetingTags.includes('#회의'), `expected #회의 in ${meetingTags}`);
   assert(meetingTags.includes('#스터디'), `expected #스터디 in ${meetingTags}`);
   assert(meetingTags.includes('#회고'), `expected #회고 in ${meetingTags}`);
@@ -629,4 +635,105 @@ test('computeSemanticLinks는 태그 수가 많아지면 임계치와 이웃 수
   const assignmentNeighbors = links.filter((l) => l.source === '#과제' || l.target === '#과제');
   assert(assignmentNeighbors.length >= 1 && assignmentNeighbors.length <= 2);
   assert(links.every((l) => l.similarity >= 0.74));
+});
+
+test('extractAutoHashtags는 캘린더 서술어 불용어를 거르고 중간+발표 같은 복합어를 우선 추출해요', () => {
+  const hwTags = extractAutoHashtags('운영체제 과제 제출', { level: 3 });
+  assert(hwTags.includes('#과제'));
+  assert(hwTags.includes('#운영체제'));
+  assert(!hwTags.includes('#제출'));
+
+  const demoTags = extractAutoHashtags('중간 발표 리허설 및 피드백', { level: 3 });
+  assert(demoTags.includes('#중간발표'));
+  assert(!demoTags.includes('#중간'));
+
+  const examTags = extractAutoHashtags('중간 고사 시험 범위 복습', { level: 4 });
+  assert(examTags.includes('#중간고사'));
+  assert(examTags.includes('#학업'));
+  assert(!examTags.includes('#범위'));
+});
+
+test('computeSemanticLinks와 suggestLocalTagCategories는 사용자 카테고리와 로컬 묶기 추천을 연결해요', () => {
+  const categories = [
+    {
+      id: 'cat-health',
+      name: '건강 관리',
+      tags: ['#치과', '#병원'],
+      order: 0,
+      createdAt: '2026-11-29T00:00:00Z',
+      updatedAt: '2026-11-29T00:00:00Z',
+    },
+  ];
+  const items = [
+    { id: '1', title: '치과 정기 검진', tags: ['#치과'] },
+    { id: '2', title: '내과 병원 방문', tags: ['#병원', '#내과'] },
+    { id: '3', title: '운영체제 과제', tags: ['#과제'] },
+    { id: '4', title: '영어 숙제', tags: ['#숙제'] },
+  ];
+
+  const semanticLinks = computeSemanticLinks(items, { categories });
+  assert(
+    semanticLinks.some(
+      (l) =>
+        l.reason === 'category' &&
+        ((l.source === '#치과' && l.target === '#병원') ||
+          (l.source === '#병원' && l.target === '#치과')),
+    ),
+  );
+
+  const suggestions = suggestLocalTagCategories(
+    ['#치과', '#병원', '#내과', '#과제', '#숙제'],
+    semanticLinks,
+    categories,
+  );
+  assert(
+    suggestions.some(
+      (s) => s.kind === 'assign' && s.tag === '#내과' && s.categoryId === 'cat-health',
+    ),
+  );
+  const hwGroup = suggestions.find(
+    (s) => s.kind === 'group' && s.tags.includes('#과제') && s.tags.includes('#숙제'),
+  );
+  assert(hwGroup);
+  assert.equal(hwGroup.name, '학업과 과제');
+});
+
+test('suggestSlotsAcrossDays는 정확히 같은 태그가 없어도 의미가 비슷한 태그(#과제, #숙제) 시간대를 추천해요', () => {
+  const now = Date.parse('2026-10-27T23:00:00Z'); // 2026-10-28 08:00 KST
+  const events = [
+    {
+      id: 'ev-hw',
+      title: '영어 작문 숙제 마무리',
+      startAt: '2026-10-27T11:00:00Z', // 20:00 KST
+      endAt: '2026-10-27T12:00:00Z', // 21:00 KST
+    },
+    {
+      id: 'ev-sync',
+      title: '클라이언트 요구사항 미팅',
+      startAt: '2026-10-27T01:30:00Z', // 10:30 KST
+      endAt: '2026-10-27T02:30:00Z', // 11:30 KST
+    },
+  ];
+  const itemTagsById = new Map([
+    ['ev-hw', ['#영어', '#숙제']],
+    ['ev-sync', ['#클라이언트', '#미팅']],
+  ]);
+
+  const assignmentSlots = suggestSlotsAcrossDays(['2026-10-28'], events, [], {
+    now,
+    durationMinutes: 60,
+    targetTitle: '운영체제 과제 제출',
+    targetTags: ['#운영체제', '#과제'],
+    itemTagsById,
+    tagSimilarity: computeLexicalSimilarity,
+    limit: 3,
+  });
+  assert(assignmentSlots.length > 0);
+  const topHourKst = new Date(Date.parse(assignmentSlots[0].startAt) + 9 * 3600000).getUTCHours();
+  assert(
+    topHourKst >= 19 && topHourKst <= 21,
+    `expected evening slot matching 20시 #숙제 via semantic similarity, got ${topHourKst}시 (${assignmentSlots[0].reason})`,
+  );
+  assert(assignmentSlots[0].matchedTags?.includes('#숙제'));
+  assert(assignmentSlots[0].reason.includes('비슷한'));
 });

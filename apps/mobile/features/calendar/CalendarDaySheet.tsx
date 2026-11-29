@@ -24,6 +24,7 @@ import { Modal, Pressable, ScrollView, View } from 'react-native';
 
 import { HiddenTagDisclosure } from './HiddenTagDisclosure';
 import { extractAutoHashtags } from './autoTags';
+import { computeLexicalSimilarity } from './embeddingMath';
 import {
   clearTaskTimeSlot,
   confirmAndSaveTimeSlot,
@@ -43,7 +44,7 @@ import {
   TIMEZONE,
   type TimeSlot,
 } from './model';
-import { useResolvedCalendarTags, useTagExtractionLevel } from './tagStore';
+import { useCalendarTagContext, useResolvedCalendarTags } from './tagStore';
 
 type SheetTab = 'agenda' | 'add';
 const WEEKDAY_NAMES = ['일', '월', '화', '수', '목', '금', '토'] as const;
@@ -191,7 +192,7 @@ export function CalendarDaySheet({
     return entries.sort((a, b) => a.sortAt.localeCompare(b.sortAt));
   }, [dayEvents, dayTasks]);
 
-  const [tagLevel] = useTagExtractionLevel();
+  const { tagLevel, preferredTags, corpusFreq } = useCalendarTagContext();
   const rawTagItems = useMemo(
     () => [
       ...events.map((item) => ({ id: item.id, title: item.title })),
@@ -209,8 +210,11 @@ export function CalendarDaySheet({
   }, [resolvedTagById]);
 
   const autoPreviewTags = useMemo(
-    () => (title.trim().length > 0 ? extractAutoHashtags(title, { level: tagLevel }) : []),
-    [tagLevel, title],
+    () =>
+      title.trim().length > 0
+        ? extractAutoHashtags(title, { level: tagLevel, corpusFreq, preferredTags })
+        : [],
+    [corpusFreq, preferredTags, tagLevel, title],
   );
 
   const addEventRecommendations = useMemo(() => {
@@ -221,6 +225,7 @@ export function CalendarDaySheet({
       targetTitle: title,
       targetTags: autoPreviewTags,
       itemTagsById,
+      tagSimilarity: computeLexicalSimilarity,
       durationMinutes,
       limit: 3,
       now: scanStart,
@@ -728,9 +733,7 @@ export function CalendarDaySheet({
                         className="self-start rounded-full border border-border bg-muted px-2.5 py-1"
                       >
                         <Text className="text-[11px] font-semibold text-muted-foreground">
-                          {previewTagsOpen
-                            ? '자동 추출 태그 닫기'
-                            : `자동 추출 태그 ${autoPreviewTags.length}개 미리보기`}
+                          {previewTagsOpen ? '태그 닫기' : `태그 ${autoPreviewTags.length}`}
                         </Text>
                       </Pressable>
                       {previewTagsOpen && (
@@ -745,7 +748,7 @@ export function CalendarDaySheet({
                             ))
                           ) : (
                             <Text className="text-xs text-muted-foreground">
-                              제목을 조금 더 자세히 입력하면 태그를 추천해 드려요.
+                              추출된 태그가 없어요.
                             </Text>
                           )}
                         </View>
@@ -767,7 +770,7 @@ export function CalendarDaySheet({
                         <View className="flex-row items-center gap-1.5">
                           <Icon as={SparklesIcon} size={13} className="text-ai" />
                           <Text className="text-xs font-bold text-primary-soft-foreground">
-                            해시태그 맥락 기반 맞춤 시간 추천
+                            맞춤 시간 추천
                           </Text>
                         </View>
                         <View className="flex-row flex-wrap gap-1.5">

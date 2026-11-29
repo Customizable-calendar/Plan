@@ -16,6 +16,7 @@ import { Modal, Pressable, ScrollView, View } from 'react-native';
 
 import { HiddenTagDisclosure } from './HiddenTagDisclosure';
 import { clearTaskTimeSlot, confirmAndSaveTimeSlot, useCalendar } from './data';
+import { computeLexicalSimilarity } from './embeddingMath';
 import {
   busyHoursOnDay,
   dayKey,
@@ -114,6 +115,7 @@ export function TimeCandidates({
       targetTitle: task.title,
       targetTags,
       itemTagsById,
+      tagSimilarity: computeLexicalSimilarity,
       limit: 1,
     });
     if (initialSlots.length > 0) {
@@ -153,6 +155,7 @@ export function TimeCandidates({
         targetTitle: task.title,
         targetTags,
         itemTagsById,
+        tagSimilarity: computeLexicalSimilarity,
       }),
     [
       durationMinutes,
