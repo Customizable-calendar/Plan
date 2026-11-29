@@ -3,7 +3,7 @@
 
 export type TagExtractionLevel = 1 | 2 | 3 | 4 | 5;
 
-export const DEFAULT_TAG_EXTRACTION_LEVEL: TagExtractionLevel = 3;
+export const DEFAULT_TAG_EXTRACTION_LEVEL: TagExtractionLevel = 2;
 
 export const TAG_LEVEL_CONFIG: Record<
   TagExtractionLevel,
@@ -243,6 +243,15 @@ const NOISE_WORDS = new Set([
   '생성',
   '구현',
   '작업',
+  '제출',
+  '보내기',
+  '마무리',
+  '방문',
+  '예약',
+  '풀기',
+  '체크',
+  '범위',
+  '중간',
   '하기',
   '해보기',
   '잡기',
@@ -343,6 +352,16 @@ const COMPOUND_RULES: readonly (readonly [string, string, string])[] = [
   ['다크', '모드', '다크모드'],
   ['학습', '일지', '학습일지'],
   ['데모', '시나리오', '데모'],
+  ['중간', '발표', '중간발표'],
+  ['중간', '고사', '중간고사'],
+  ['기말', '고사', '기말고사'],
+  ['코딩', '테스트', '코딩테스트'],
+  ['페어', '코딩', '페어코딩'],
+  ['클린', '아키텍처', '클린아키텍처'],
+  ['지식', '그래프', '지식그래프'],
+  ['신경망', '그래프', '신경망그래프'],
+  ['코어', '운동', '코어운동'],
+  ['근력', '운동', '근력운동'],
 ];
 
 // 도메인별 대표 상위 태그 추론 규칙이에요.
@@ -353,6 +372,25 @@ interface DomainFacetRule {
 }
 
 const DOMAIN_FACET_RULES: readonly DomainFacetRule[] = [
+  {
+    tag: '학업',
+    keywords: [
+      '과제',
+      '숙제',
+      '레포트',
+      '리포트',
+      '보고서',
+      '시험',
+      '중간고사',
+      '기말고사',
+      '복습',
+      '예습',
+      '실험',
+      '강의',
+      '논문',
+    ],
+    minScore: 1.35,
+  },
   {
     tag: '개발',
     keywords: [
@@ -608,10 +646,13 @@ function tokenizeCleanText(cleanTitle: string): {
       .filter(Boolean);
 
     let currentPhrase: string[] = [];
-    const chunkStemmed: string[] = [];
+    const chunkRawStemmed: string[] = [];
 
     for (const raw of rawWords) {
       const stemmed = stemKoreanToken(raw);
+      if (stemmed) {
+        chunkRawStemmed.push(stemmed);
+      }
       if (isNoiseToken(stemmed)) {
         if (currentPhrase.length > 0) {
           phrases.push(currentPhrase);
@@ -621,17 +662,16 @@ function tokenizeCleanText(cleanTitle: string): {
       }
       currentPhrase.push(stemmed);
       allTokens.push(stemmed);
-      chunkStemmed.push(stemmed);
     }
 
     if (currentPhrase.length > 0) {
       phrases.push(currentPhrase);
     }
 
-    // 인접 바이그램으로 복합 키워드를 탐지해요.
-    for (let i = 0; i < chunkStemmed.length - 1; i += 1) {
-      const first = chunkStemmed[i];
-      const second = chunkStemmed[i + 1];
+    // 불용어로 걸러지기 전 원형 어간 쌍으로도 복합 키워드(예: 중간 + 발표 -> 중간발표)를 탐지해요.
+    for (let i = 0; i < chunkRawStemmed.length - 1; i += 1) {
+      const first = chunkRawStemmed[i];
+      const second = chunkRawStemmed[i + 1];
       for (const [left, right, compound] of COMPOUND_RULES) {
         if (first === left && second === right && !seenCompounds.has(compound)) {
           seenCompounds.add(compound);

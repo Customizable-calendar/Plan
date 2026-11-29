@@ -1,4 +1,9 @@
-import { type TagCategory, type TagSuggestion, tagSuggestionKey } from '@noteapp/shared';
+import {
+  cleanTagSuggestions,
+  type TagCategory,
+  type TagSuggestion,
+  tagSuggestionKey,
+} from '@noteapp/shared';
 import { Button, DaySectionTitle, Icon, Text } from '@noteapp/ui';
 import { ArrowRightIcon, SparklesIcon } from 'lucide-react-native';
 import { useCallback, useEffect, useMemo, useState } from 'react';
@@ -9,20 +14,28 @@ import {
   dismissSuggestion,
   listTagCategories,
   removeTagCategory,
+  withoutDismissed,
 } from '@/lib/tag-categories';
 import { canSuggestTagsWithAi, suggestTagCategoriesWithAi } from '@/lib/tag-suggest-ai';
 
+import { type SemanticTagLink, suggestLocalTagCategories } from './embeddingMath';
+import { reloadCalendarPreferredTags } from './tagStore';
+
 /**
- * AI 해시태그 자동 분류 추천 및 카테고리 관리 패널.
- * - `lib/tag-suggest-ai.ts`의 Claude 추천을 받아 수락/거절해요.
+ * 해시태그 자동 분류 추천 및 카테고리 관리 패널.
+ * - 로컬 의미 유사도 기반 자동 묶기 추천(`suggestLocalTagCategories`)과 `lib/tag-suggest-ai.ts`의 AI 추천을 지원해요.
  * - 수락한 카테고리는 `tags_categories`, 거절한 추천은 `tags_dismissed_suggestions`에 저장돼요.
  */
 export function TagCategoryPanel({
   tags,
+  semanticLinks = [],
   onSelectTag,
+  onCategoriesChange,
 }: {
   tags: readonly string[];
+  semanticLinks?: readonly SemanticTagLink[];
   onSelectTag?: (tag: string) => void;
+  onCategoriesChange?: () => void;
 }) {
   const [allowed, setAllowed] = useState<boolean | null>(null);
   const [categories, setCategories] = useState<TagCategory[]>([]);
@@ -63,7 +76,22 @@ export function TagCategoryPanel({
 
   const groupedCount = useMemo(() => new Set(categories.flatMap((c) => c.tags)).size, [categories]);
 
-  const requestSuggestions = async () => {
+  const requestLocalSuggestions = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const latest = await listTagCategories();
+      const raw = suggestLocalTagCategories(tags, semanticLinks, latest);
+      const next = await withoutDismissed(cleanTagSuggestions(raw, latest, tags));
+      setSuggestions(next);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const requestAiSuggestions = async () => {
     setBusy(true);
     setError(null);
     try {
@@ -84,6 +112,8 @@ export function TagCategoryPanel({
       await acceptSuggestion(suggestion);
       setSuggestions((prev) => (prev ? prev.filter((s) => tagSuggestionKey(s) !== key) : prev));
       await reload();
+      await reloadCalendarPreferredTags();
+      onCategoriesChange?.();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -110,6 +140,8 @@ export function TagCategoryPanel({
     try {
       await removeTagCategory(id);
       await reload();
+      await reloadCalendarPreferredTags();
+      onCategoriesChange?.();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -117,47 +149,48 @@ export function TagCategoryPanel({
 
   return (
     <View className="gap-3 border-t border-border pt-4">
-      <View className="flex-row items-center justify-between gap-2">
-        <View className="flex-1 gap-0.5">
+      <View className="flex-row flex-wrap items-center justify-between gap-2">
+        <View className="min-w-[160px] flex-1 gap-0.5">
           <Text accessibilityRole="header" className="text-base font-bold text-foreground">
-            AI 해시태그 자동 분류
+            해시태그 카테고리
           </Text>
           <Text className="text-xs text-muted-foreground">
             카테고리 {categories.length}개, 분류된 태그 {groupedCount}/{tags.length}개
           </Text>
         </View>
-        {allowed ? (
+        <View className="flex-row flex-wrap items-center gap-1.5">
           <Button
             size="sm"
+            variant={allowed ? 'outline' : 'default'}
             disabled={busy || tags.length === 0}
-            onPress={() => void requestSuggestions()}
+            onPress={() => void requestLocalSuggestions()}
           >
             <Icon as={SparklesIcon} size={14} />
-            <Text>{busy ? '추천 중' : suggestions ? '다시 추천' : 'AI로 분류 추천'}</Text>
+            <Text>{busy && !allowed ? '찾는 중' : '자동 묶기'}</Text>
           </Button>
-        ) : null}
+          {allowed ? (
+            <Button
+              size="sm"
+              disabled={busy || tags.length === 0}
+              onPress={() => void requestAiSuggestions()}
+            >
+              <Icon as={SparklesIcon} size={14} />
+              <Text>{busy ? '추천 중' : suggestions ? 'AI 다시 추천' : 'AI 분류'}</Text>
+            </Button>
+          ) : null}
+        </View>
       </View>
-
-      {allowed === false ? (
-        <Text className="text-xs leading-5 text-muted-foreground">
-          AI 자동 분류는 팀 AI로 해요. 설정의 계정 칸에서 팀원 계정으로 로그인하면 쓸 수 있어요.
-        </Text>
-      ) : null}
 
       {error ? <Text className="text-xs leading-5 text-destructive">{error}</Text> : null}
 
       {suggestions !== null ? (
         suggestions.length === 0 ? (
-          <Text className="text-xs text-muted-foreground">
-            새로 묶을 만한 미분류 해시태그가 없어요.
-          </Text>
+          <Text className="text-xs text-muted-foreground">추천할 묶음이 없어요.</Text>
         ) : (
           <View className="gap-2">
             <View className="flex-row items-center gap-1.5">
               <Icon as={SparklesIcon} size={13} className="text-ai" />
-              <Text className="text-xs font-bold text-ai">
-                AI 추천 {suggestions.length}건, 확인한 것만 저장돼요
-              </Text>
+              <Text className="text-xs font-bold text-ai">추천 {suggestions.length}건</Text>
             </View>
             {suggestions.map((s) => {
               const key = tagSuggestionKey(s);

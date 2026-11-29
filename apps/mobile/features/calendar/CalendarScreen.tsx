@@ -23,7 +23,6 @@ import {
   MicIcon,
   PencilLineIcon,
   PlusIcon,
-  SlidersHorizontalIcon,
 } from 'lucide-react-native';
 import { useCallback, useMemo, useState } from 'react';
 import { PanResponder, Pressable, ScrollView, View } from 'react-native';
@@ -31,7 +30,6 @@ import { PanResponder, Pressable, ScrollView, View } from 'react-native';
 import { CalendarDayList } from './CalendarDayList';
 import { CalendarDaySheet } from './CalendarDaySheet';
 import { CalendarQuickMenu } from './CalendarQuickMenu';
-import { CalendarSettingsSheet } from './CalendarSettingsSheet';
 import { CalendarTimeline } from './CalendarTimeline';
 import { HashtagGraphSheet } from './HashtagGraphSheet';
 import { TimeCandidates } from './TimeCandidates';
@@ -149,7 +147,6 @@ export function CalendarScreen() {
   }>();
   const [candidateTask, setCandidateTask] = useState<Card>();
   const [showHashtags, setShowHashtags] = useState(false);
-  const [showSettings, setShowSettings] = useState(false);
   const [graphFocusTag, setGraphFocusTag] = useState<string>();
 
   const month = day.slice(0, 7);
@@ -309,23 +306,14 @@ export function CalendarScreen() {
 
   const openDaySheet = (targetDay: string, initialHour?: number, initialTab?: 'agenda' | 'add') => {
     setDay(targetDay);
-    setShowSettings(false);
     setSheetTarget({ day: targetDay, initialHour, initialTab });
   };
 
   const openTagGraph = (tag?: string) => {
     setCandidateTask(undefined);
     setSheetTarget(undefined);
-    setShowSettings(false);
     setGraphFocusTag(tag);
     setShowHashtags(true);
-  };
-
-  const openSettings = () => {
-    setCandidateTask(undefined);
-    setSheetTarget(undefined);
-    setShowHashtags(false);
-    setShowSettings(true);
   };
 
   const handleToggleTaskCheck = (task: Card) => {
@@ -462,14 +450,6 @@ export function CalendarScreen() {
             className="h-9 w-9 items-center justify-center rounded-md active:bg-muted"
           >
             <Icon as={HashIcon} size={19} className="text-foreground" />
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="해시태그 설정"
-            onPress={openSettings}
-            className="h-9 w-9 items-center justify-center rounded-md active:bg-muted"
-          >
-            <Icon as={SlidersHorizontalIcon} size={19} className="text-foreground" />
           </Pressable>
         </View>
 
@@ -692,8 +672,6 @@ export function CalendarScreen() {
             setGraphFocusTag(undefined);
           }}
         />
-      ) : showSettings ? (
-        <CalendarSettingsSheet onClose={() => setShowSettings(false)} />
       ) : null}
     </View>
   );

@@ -360,7 +360,11 @@ function detectActivityArchetype(tags: readonly string[], title: string): Activi
   if (/(#회의|#팀회의|#멘토링|#발표|#기획|#자료검토|견적서|보내기|문의|면담|미팅)/.test(joined)) {
     return 'collab';
   }
-  if (/(#스터디|#독서|#회고|#학습일지|#강의|#논문리뷰)/.test(joined)) {
+  if (
+    /(#스터디|#독서|#회고|#학습일지|#강의|#논문리뷰|#학업|#과제|#숙제|#레포트|#리포트|#시험|#복습|과제|숙제|레포트|시험|복습)/.test(
+      joined,
+    )
+  ) {
     return 'study';
   }
   return 'general';
@@ -391,6 +395,7 @@ export function suggestSlotsAcrossDays(
     targetTitle?: string;
     targetTags?: readonly string[];
     itemTagsById?: ReadonlyMap<string, readonly string[]>;
+    tagSimilarity?: (tagA: string, tagB: string) => number;
   },
 ): TimeSlot[] {
   const minute = 60000;
@@ -467,6 +472,16 @@ export function suggestSlotsAcrossDays(
     }
   }
 
+  const hasAnyTagAffinityRef =
+    targetTagSet.size > 0 &&
+    references.some((ref) =>
+      ref.tags.some((rTag) => {
+        if (targetTagSet.has(rTag)) return true;
+        if (!options?.tagSimilarity) return false;
+        return targetTags.some((tTag) => options.tagSimilarity!(tTag, rTag) >= 0.72);
+      }),
+    );
+
   type RankedCandidate = TimeSlot & { rawScore: number };
   const perDayBest = new Map<string, RankedCandidate[]>();
 
@@ -504,31 +519,64 @@ export function suggestSlotsAcrossDays(
         const isCompactGap = gap.to - gap.from < 2 * duration;
         const gapLength = gap.to - gap.from;
 
-        // 1) 과거 일정·할 일과의 해시태그 유사도 및 시간대 근접도 점수 (최대 55점)
+        // 1) 과거 일정·할 일과의 해시태그 일치도 + 의미 유사도 + 시간대 근접도 점수 (최대 55점)
         let affinityScore = 0;
         let bestMatchWeight = 0;
         let bestMatchHour = candMidHour;
-        const tagWeights = new Map<string, number>();
+        let hasExactMatch = false;
+        const exactTagWeights = new Map<string, number>();
+        const semanticTagWeights = new Map<string, number>();
 
         if (targetTagSet.size > 0) {
           const contributions: number[] = [];
           for (const ref of references) {
             if (ref.tags.length === 0) continue;
-            const overlapTags = ref.tags.filter((tag) => targetTagSet.has(tag));
-            if (overlapTags.length === 0) continue;
+            const exactMatches: string[] = [];
+            const semanticMatches: { refTag: string; weight: number }[] = [];
 
-            const similarity = overlapTags.length / Math.sqrt(targetTagSet.size * ref.tags.length);
+            for (const rTag of ref.tags) {
+              if (targetTagSet.has(rTag)) {
+                exactMatches.push(rTag);
+                continue;
+              }
+              let bestPairSim = 0;
+              if (options?.tagSimilarity) {
+                for (const tTag of targetTags) {
+                  const sim = options.tagSimilarity(tTag, rTag);
+                  if (sim > bestPairSim) bestPairSim = sim;
+                }
+              }
+              if (bestPairSim >= 0.72) {
+                semanticMatches.push({ refTag: rTag, weight: bestPairSim * 0.75 });
+              }
+            }
+
+            const totalOverlap =
+              exactMatches.length + semanticMatches.reduce((sum, item) => sum + item.weight, 0);
+            if (totalOverlap <= 0) continue;
+
+            const similarity = Math.min(
+              1,
+              totalOverlap / Math.sqrt(targetTagSet.size * ref.tags.length),
+            );
             const hourDiff = Math.abs(candMidHour - ref.midHour);
             const timeProximity = Math.exp(-(hourDiff * hourDiff) / 8);
             const pairScore = 45 * similarity * timeProximity;
             contributions.push(pairScore);
 
+            if (exactMatches.length > 0) hasExactMatch = true;
             if (pairScore > bestMatchWeight) {
               bestMatchWeight = pairScore;
               bestMatchHour = ref.midHour;
             }
-            for (const tag of overlapTags) {
-              tagWeights.set(tag, (tagWeights.get(tag) ?? 0) + pairScore);
+            for (const tag of exactMatches) {
+              exactTagWeights.set(tag, (exactTagWeights.get(tag) ?? 0) + pairScore);
+            }
+            for (const item of semanticMatches) {
+              semanticTagWeights.set(
+                item.refTag,
+                (semanticTagWeights.get(item.refTag) ?? 0) + pairScore * item.weight,
+              );
             }
           }
           contributions.sort((a, b) => b - a);
@@ -540,10 +588,15 @@ export function suggestSlotsAcrossDays(
           affinityScore = Math.min(55, weighted);
         }
 
-        const matchedTags = [...tagWeights.entries()]
+        const matchedExactTags = [...exactTagWeights.entries()]
           .sort((a, b) => b[1] - a[1])
-          .map(([tag]) => tag)
-          .slice(0, 3);
+          .map(([tag]) => tag);
+        const matchedSemanticTags = [...semanticTagWeights.entries()]
+          .sort((a, b) => b[1] - a[1])
+          .map(([tag]) => tag);
+        const matchedTags = (
+          matchedExactTags.length > 0 ? matchedExactTags : matchedSemanticTags
+        ).slice(0, 3);
 
         // 2) 같은 날 연관 클러스터 및 전후 완충 여백 점수
         let sameDayClusterTag: string | undefined;
@@ -627,7 +680,7 @@ export function suggestSlotsAcrossDays(
 
         const loadDelta = dayBusyHours >= 5 ? -12 : dayBusyHours < 2 ? 8 : 0;
         const basePosture =
-          affinityScore < 6 && !titleCue
+          !hasAnyTagAffinityRef && !titleCue
             ? inCoreHours
               ? 24
               : hourKst >= 18 && hourKst < 20
@@ -669,7 +722,9 @@ export function suggestSlotsAcrossDays(
           reason = '마감 이후 시간대이지만 비어 있어요.';
         } else if (affinityScore >= 12 && matchedTags.length > 0) {
           const displayHour = Math.min(23, Math.max(0, Math.round(bestMatchHour)));
-          reason = `기존 ${matchedTags.slice(0, 2).join(', ')} 일정과 비슷한 ${displayHour}시 무렵 시간대예요.`;
+          reason = hasExactMatch
+            ? `기존 ${matchedTags.slice(0, 2).join(', ')} 일정과 비슷한 ${displayHour}시 무렵 시간대예요.`
+            : `비슷한 ${matchedTags.slice(0, 2).join(', ')} 일정과 가까운 ${displayHour}시 무렵 시간대예요.`;
         } else if (sameDayClusterTag) {
           reason = `같은 날 ${sameDayClusterTag} 일정 전후라 흐름을 이어가기 좋아요.`;
         } else if (titleCue && cueMatched) {

@@ -1,5 +1,6 @@
 // 순수 TypeScript로 작성한 로컬 해시태그 임베딩 수학 · 토크나이저 · 의미 유사도 엔진이에요.
 // React Native / Expo / Node(node --test) 어디서든 동일하게 실행돼요.
+import type { TagCategory, TagSuggestion } from '@noteapp/shared';
 
 export type SafetensorsLayout = {
   dataStart: number;
@@ -14,7 +15,7 @@ export type UnigramVocabIndex = {
   maxPieceLen: number;
 };
 
-export type SemanticLinkReason = 'embedding' | 'synonym' | 'context';
+export type SemanticLinkReason = 'embedding' | 'synonym' | 'context' | 'category';
 
 export type SemanticTagLink = {
   source: string;
@@ -343,6 +344,7 @@ export function computeSemanticLinks(
   items: readonly { id: string; title: string; tags?: readonly string[] }[],
   options?: {
     vectors?: ReadonlyMap<string, Float32Array>;
+    categories?: readonly Pick<TagCategory, 'tags'>[];
     minSimilarity?: number;
     maxNeighborsPerNode?: number;
   },
@@ -364,6 +366,19 @@ export function computeSemanticLinks(
     }
   }
 
+  // 사용자가 수락한 카테고리 묶음 안의 태그 쌍을 미리 기록해 그래프와 클러스터에 반영해요.
+  const sameCategoryPairs = new Set<string>();
+  for (const category of options?.categories ?? []) {
+    const catTags = normalizeTagList(category.tags).filter((t) => coNeighbors.has(t));
+    for (let i = 0; i < catTags.length; i++) {
+      for (let j = i + 1; j < catTags.length; j++) {
+        const [s, t] =
+          catTags[i] < catTags[j] ? [catTags[i], catTags[j]] : [catTags[j], catTags[i]];
+        sameCategoryPairs.add(`${s}:${t}`);
+      }
+    }
+  }
+
   const allTags = [...coNeighbors.keys()].sort((a, b) => a.localeCompare(b, 'ko'));
   // 태그 수가 많아질수록 기준 유사도를 높이고 노드당 최대 이웃 수를 줄여 그래프가 과밀해지지 않게 자동 조절해요.
   const autoMinSimilarity = allTags.length > 60 ? 0.74 : allTags.length > 25 ? 0.68 : 0.6;
@@ -378,6 +393,11 @@ export function computeSemanticLinks(
       const b = allTags[j];
       const nbA = coNeighbors.get(a);
       const nbB = coNeighbors.get(b);
+
+      if (sameCategoryPairs.has(`${a}:${b}`)) {
+        candidates.push({ source: a, target: b, similarity: 0.9, reason: 'category' });
+        continue;
+      }
 
       if (allTags.length > 25 && nbA?.has(b)) {
         continue;
@@ -436,4 +456,202 @@ export function computeSemanticLinks(
     kept.push(link);
   }
   return kept;
+}
+
+const CATEGORY_THEME_RULES: readonly { name: string; keywords: readonly string[] }[] = [
+  {
+    name: '학업과 과제',
+    keywords: [
+      '과제',
+      '숙제',
+      '레포트',
+      '리포트',
+      '보고서',
+      '공부',
+      '학습',
+      '시험',
+      '복습',
+      '스터디',
+      '학업',
+    ],
+  },
+  {
+    name: '운동과 건강',
+    keywords: [
+      '운동',
+      '헬스',
+      '헬스장',
+      '러닝',
+      '조깅',
+      '달리기',
+      '요가',
+      '스트레칭',
+      '필라테스',
+      '병원',
+      '치과',
+      '내과',
+      '검진',
+      '건강',
+      '진료',
+    ],
+  },
+  {
+    name: '회의와 협업',
+    keywords: [
+      '회의',
+      '미팅',
+      '스탠드업',
+      '싱크',
+      '면담',
+      '협의',
+      '발표',
+      '데모',
+      '리허설',
+      '멘토링',
+      '체크인',
+    ],
+  },
+  {
+    name: '개발과 배포',
+    keywords: [
+      '개발',
+      '코딩',
+      '백엔드',
+      '프론트엔드',
+      'api',
+      '코드리뷰',
+      '리팩토링',
+      '배포',
+      '릴리즈',
+      '스테이지',
+      '테스트',
+      '아키텍처',
+      '그래프',
+    ],
+  },
+  {
+    name: '식사와 모임',
+    keywords: ['점심', '저녁', '식사', '회식', '브런치', '카페', '커피'],
+  },
+  {
+    name: '독서와 회고',
+    keywords: ['독서', '서적', '논문', '요약', '회고', '복기', '회고록', '피드백', '학습일지'],
+  },
+  {
+    name: '기획과 설계',
+    keywords: ['기획', '스펙', '로드맵', '제안서', '요구사항', '설계', '디자인', '시안'],
+  },
+];
+
+function inferGroupName(groupTags: readonly string[]): string {
+  const words = groupTags.map((t) => cleanTagWord(t));
+  let bestName = '';
+  let bestScore = 0;
+
+  for (const theme of CATEGORY_THEME_RULES) {
+    let score = 0;
+    for (const w of words) {
+      if (theme.keywords.some((kw) => w === kw || w.includes(kw))) {
+        score += 1;
+      }
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestName = theme.name;
+    }
+  }
+  if (bestName) return bestName;
+  const rep = words[0] ?? '주제';
+  return `${rep} 묶음`.slice(0, 30);
+}
+
+/**
+ * 팀 AI가 없어도 의미 유사도 링크와 유의어 규칙만으로 해시태그 카테고리 분류 추천을 만들어요(C 규칙 추천).
+ */
+export function suggestLocalTagCategories(
+  tags: readonly string[],
+  semanticLinks: readonly SemanticTagLink[],
+  categories: readonly Pick<TagCategory, 'id' | 'name' | 'tags'>[],
+): TagSuggestion[] {
+  const used = new Set(categories.flatMap((c) => c.tags));
+  const freeTags = [...new Set(tags)].filter((t) => !used.has(t));
+  if (freeTags.length === 0) return [];
+
+  const simByPair = new Map<string, number>();
+  for (const link of semanticLinks) {
+    const [s, t] =
+      link.source < link.target ? [link.source, link.target] : [link.target, link.source];
+    const key = `${s}:${t}`;
+    simByPair.set(key, Math.max(simByPair.get(key) ?? 0, link.similarity));
+  }
+  const pairSim = (a: string, b: string) => {
+    const [s, t] = a < b ? [a, b] : [b, a];
+    return Math.max(simByPair.get(`${s}:${t}`) ?? 0, computeLexicalSimilarity(a, b));
+  };
+
+  const out: TagSuggestion[] = [];
+  const assigned = new Set<string>();
+
+  // 1) 기존 카테고리에 있는 태그와 뜻이 비슷한 미분류 태그를 먼저 배정 추천해요.
+  for (const tag of freeTags) {
+    let bestCatId: string | undefined;
+    let bestSim = 0;
+    for (const cat of categories) {
+      for (const existingTag of cat.tags) {
+        const sim = pairSim(tag, existingTag);
+        if (sim >= 0.7 && sim > bestSim) {
+          bestSim = sim;
+          bestCatId = cat.id;
+        }
+      }
+    }
+    if (bestCatId) {
+      assigned.add(tag);
+      out.push({ kind: 'assign', tag, categoryId: bestCatId });
+    }
+  }
+
+  // 2) 남은 미분류 태그끼리 의미 유사도로 묶어 새 카테고리 추천을 만들어요.
+  const remaining = freeTags.filter((t) => !assigned.has(t));
+  const adj = new Map<string, string[]>();
+  for (const t of remaining) adj.set(t, []);
+
+  for (let i = 0; i < remaining.length; i++) {
+    for (let j = i + 1; j < remaining.length; j++) {
+      const a = remaining[i];
+      const b = remaining[j];
+      if (pairSim(a, b) >= 0.72) {
+        adj.get(a)!.push(b);
+        adj.get(b)!.push(a);
+      }
+    }
+  }
+
+  const visited = new Set<string>();
+  for (const seed of remaining) {
+    if (visited.has(seed)) continue;
+    const comp: string[] = [];
+    const queue = [seed];
+    visited.add(seed);
+    for (let head = 0; head < queue.length; head++) {
+      const cur = queue[head];
+      comp.push(cur);
+      for (const nb of adj.get(cur) ?? []) {
+        if (!visited.has(nb)) {
+          visited.add(nb);
+          queue.push(nb);
+        }
+      }
+    }
+    if (comp.length >= 2) {
+      const groupTags = comp.slice(0, 6);
+      out.push({
+        kind: 'group',
+        name: inferGroupName(groupTags),
+        tags: groupTags,
+      });
+    }
+  }
+
+  return out;
 }

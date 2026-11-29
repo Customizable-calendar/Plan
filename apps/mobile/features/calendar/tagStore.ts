@@ -9,16 +9,13 @@ import {
   DEFAULT_TAG_EXTRACTION_LEVEL,
   extractAutoHashtags,
   normalizeHashtag,
-  normalizeTagExtractionLevel,
   stripInlineHashtags,
   type TagExtractionLevel,
 } from './autoTags';
 
 const LEGACY_STORAGE_KEY = 'calendar:hidden-tags:v1';
-const LEGACY_TAG_LEVEL_STORAGE_KEY = 'calendar:tag-level:v1';
 const GUEST_OWNER = 'guest';
 const overridesKeyFor = (owner: string) => `${LEGACY_STORAGE_KEY}:${owner}`;
-const levelKeyFor = (owner: string) => `${LEGACY_TAG_LEVEL_STORAGE_KEY}:${owner}`;
 
 type TagOverrides = Record<string, string[]>;
 
@@ -27,7 +24,6 @@ interface StoreSnapshot {
   overrides: TagOverrides;
   preferredTags: string[];
   corpusFreq: Map<string, number>;
-  tagLevel: TagExtractionLevel;
 }
 
 let snapshot: StoreSnapshot = {
@@ -35,10 +31,8 @@ let snapshot: StoreSnapshot = {
   overrides: {},
   preferredTags: [],
   corpusFreq: new Map(),
-  tagLevel: DEFAULT_TAG_EXTRACTION_LEVEL,
 };
 
-let levelModifiedInMemory = false;
 let loadedOwner: string | null = null;
 let loadPromise: Promise<void> | undefined;
 const listeners = new Set<() => void>();
@@ -87,16 +81,7 @@ async function persistOverrides(overrides: TagOverrides, owner?: string): Promis
   }
 }
 
-async function persistTagLevel(level: TagExtractionLevel, owner?: string): Promise<void> {
-  try {
-    const targetOwner = owner ?? loadedOwner ?? (await resolveOwner());
-    await AsyncStorage.setItem(levelKeyFor(targetOwner), String(level));
-  } catch {
-    // 저장소 쓰기가 실패하더라도 메모리 상태는 유지해 UI가 멈추지 않게 해요.
-  }
-}
-
-/** 기기 저장소의 수동 태그, 추출 강도, 사용자 태그 카테고리 목록을 불러와 내부 태그 스토어를 초기화해요. */
+/** 기기 저장소의 수동 태그, 사용자 태그 카테고리 목록을 불러와 내부 태그 스토어를 초기화해요. */
 export async function loadHiddenTagStore(options?: { force?: boolean }): Promise<void> {
   if (!options?.force && snapshot.loaded && !loadPromise) {
     const currentOwner = await resolveOwner();
@@ -112,37 +97,17 @@ export async function loadHiddenTagStore(options?: { force?: boolean }): Promise
   loadPromise = (async () => {
     const owner = await resolveOwner();
     const ownerChanged = loadedOwner !== null && loadedOwner !== owner;
-    if (ownerChanged) {
-      levelModifiedInMemory = false;
-    }
 
     let overrides: TagOverrides = ownerChanged ? {} : { ...snapshot.overrides };
     let preferredTags: string[] = ownerChanged ? [] : [...snapshot.preferredTags];
-    let tagLevel: TagExtractionLevel = ownerChanged
-      ? DEFAULT_TAG_EXTRACTION_LEVEL
-      : snapshot.tagLevel;
 
     try {
-      let [rawOverrides, rawLevel] = await Promise.all([
-        AsyncStorage.getItem(overridesKeyFor(owner)),
-        AsyncStorage.getItem(levelKeyFor(owner)),
-      ]);
-      if (owner === GUEST_OWNER) {
-        if (rawOverrides === null) {
-          const legacyOverrides = await AsyncStorage.getItem(LEGACY_STORAGE_KEY);
-          if (legacyOverrides !== null) {
-            rawOverrides = legacyOverrides;
-            void AsyncStorage.setItem(overridesKeyFor(GUEST_OWNER), legacyOverrides).catch(
-              () => {},
-            );
-          }
-        }
-        if (rawLevel === null) {
-          const legacyLevel = await AsyncStorage.getItem(LEGACY_TAG_LEVEL_STORAGE_KEY);
-          if (legacyLevel !== null) {
-            rawLevel = legacyLevel;
-            void AsyncStorage.setItem(levelKeyFor(GUEST_OWNER), legacyLevel).catch(() => {});
-          }
+      let rawOverrides = await AsyncStorage.getItem(overridesKeyFor(owner));
+      if (owner === GUEST_OWNER && rawOverrides === null) {
+        const legacyOverrides = await AsyncStorage.getItem(LEGACY_STORAGE_KEY);
+        if (legacyOverrides !== null) {
+          rawOverrides = legacyOverrides;
+          void AsyncStorage.setItem(overridesKeyFor(GUEST_OWNER), legacyOverrides).catch(() => {});
         }
       }
       if (rawOverrides) {
@@ -159,11 +124,6 @@ export async function loadHiddenTagStore(options?: { force?: boolean }): Promise
           // 같은 계정 로드 중 먼저 기록된 인메모리 변경분은 보존하고, 계정 전환 시에는 새 계정 기준으로 교체해요.
           overrides = ownerChanged ? nextOverrides : { ...nextOverrides, ...snapshot.overrides };
         }
-      }
-      if (rawLevel !== null && !levelModifiedInMemory) {
-        tagLevel = normalizeTagExtractionLevel(rawLevel);
-      } else if (!ownerChanged && levelModifiedInMemory) {
-        tagLevel = snapshot.tagLevel;
       }
     } catch {
       // 손상된 로컬 JSON이나 테스트 환경에서도 기본값으로 안전하게 진행해요.
@@ -182,7 +142,6 @@ export async function loadHiddenTagStore(options?: { force?: boolean }): Promise
       overrides,
       preferredTags,
       corpusFreq: snapshot.corpusFreq,
-      tagLevel,
     });
   })().finally(() => {
     loadPromise = undefined;
@@ -254,35 +213,39 @@ export async function clearItemManualTags(itemId: string): Promise<void> {
   await persistOverrides(nextOverrides);
 }
 
-/** 현재 설정된 해시태그 자동 추출 강도(1~5단계)를 반환해요. */
+/** 고정된 해시태그 자동 추출 강도(`2`, 적음)를 반환해요. */
 export function getTagExtractionLevel(): TagExtractionLevel {
-  return snapshot.tagLevel;
+  return DEFAULT_TAG_EXTRACTION_LEVEL;
 }
 
-/** 해시태그 자동 추출 강도(1~5단계)를 변경하고 기기에 저장해요. */
-export async function setTagExtractionLevel(level: TagExtractionLevel): Promise<void> {
-  const normalized = normalizeTagExtractionLevel(level);
-  levelModifiedInMemory = true;
-  emit({ ...snapshot, tagLevel: normalized });
-  await persistTagLevel(normalized);
+/** 사용자 카테고리 변경 후 선호 태그 목록만 백그라운드에서 다시 동기화해요. */
+export async function reloadCalendarPreferredTags(): Promise<void> {
+  try {
+    const categories = await listTagCategories();
+    const preferredTags = normalizeTagList(categories.flatMap((category) => category.tags));
+    emit({ ...snapshot, preferredTags });
+  } catch {
+    // 저장소 조회 실패 시 기존 선호 태그를 유지해요.
+  }
 }
 
-/** 해시태그 자동 추출 강도(1~5단계)를 구독하고 바로 변경할 수 있는 React 훅이에요. */
-export function useTagExtractionLevel(): [
-  TagExtractionLevel,
-  (nextLevel: TagExtractionLevel) => Promise<void>,
-] {
+/** 캘린더 시트 등에서 일관된 자동 추출 미리보기를 위해 고정 강도·선호 태그·코퍼스 빈도를 제공해요. */
+export function useCalendarTagContext(): {
+  tagLevel: TagExtractionLevel;
+  preferredTags: readonly string[];
+  corpusFreq: ReadonlyMap<string, number>;
+} {
   const state = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 
   useEffect(() => {
     void loadHiddenTagStore();
   }, []);
 
-  const updateLevel = useCallback(async (nextLevel: TagExtractionLevel) => {
-    await setTagExtractionLevel(nextLevel);
-  }, []);
-
-  return [state.tagLevel, updateLevel];
+  return {
+    tagLevel: DEFAULT_TAG_EXTRACTION_LEVEL,
+    preferredTags: state.preferredTags,
+    corpusFreq: state.corpusFreq,
+  };
 }
 
 /** 일정/할 일 하나에 대해 최종 표시 제목(태그 제거)과 내부 해시태그 목록을 계산해요. */
@@ -301,7 +264,7 @@ export function resolveItemTags(
   const overrides = options?.overrides ?? snapshot.overrides;
   const preferredTags = options?.preferredTags ?? snapshot.preferredTags;
   const corpusFreq = options?.corpusFreq ?? snapshot.corpusFreq;
-  const level = options?.level ?? snapshot.tagLevel;
+  const level = options?.level ?? DEFAULT_TAG_EXTRACTION_LEVEL;
 
   if (itemId && Object.prototype.hasOwnProperty.call(overrides, itemId)) {
     return {
@@ -347,7 +310,7 @@ export function useItemTags(
     () =>
       resolveItemTags(itemId, title, {
         corpusFreq: corpusFreq ?? state.corpusFreq,
-        level: state.tagLevel,
+        level: DEFAULT_TAG_EXTRACTION_LEVEL,
         overrides: state.overrides,
         preferredTags: state.preferredTags,
       }),
@@ -401,7 +364,7 @@ export function useResolvedCalendarTags<T extends { id: string; title: string }>
     const itemsWithTags = items.map((item) => {
       const resolved = resolveItemTags(item.id, item.title, {
         corpusFreq,
-        level: state.tagLevel,
+        level: DEFAULT_TAG_EXTRACTION_LEVEL,
         overrides: state.overrides,
         preferredTags: state.preferredTags,
       });
