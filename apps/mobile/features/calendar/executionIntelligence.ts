@@ -82,8 +82,8 @@ function tagRelevanceWeight(
   }
   if (exactHits > 0) return { weight: 1, matchedTagSpecific: true };
   if (bestSim >= 0.72) return { weight: bestSim * 0.8, matchedTagSpecific: true };
-  // 태그가 완전히 달라도 사용자의 전반적인 시간대 리듬·작업 체력을 약하게 참고해요.
-  return { weight: 0.22, matchedTagSpecific: false };
+  // 태그가 완전히 달라도 사용자의 전반적인 시간대 리듬·작업 체력을 참고해요.
+  return { weight: 0.45, matchedTagSpecific: false };
 }
 
 export interface ChronotypeBucketStat {

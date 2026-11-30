@@ -36,6 +36,12 @@ import { TimeCandidates } from './TimeCandidates';
 import { confirmTask, loadCalendar, refreshCalendar, useCalendar } from './data';
 import { recordQuickTaskDone, useExecutionRecords } from './executionStore';
 import {
+  resetCalendarTestMode,
+  setCalendarTestMode,
+  toggleCalendarTestMode,
+  useCalendarTestMode,
+} from './testMode';
+import {
   dayKey,
   eventsOnDay,
   groupEventsByDay,
@@ -139,6 +145,7 @@ export function CalendarScreen() {
   const [contentTab, setContentTab] = useState<ContentTab>('목록');
   const [timelineSpan, setTimelineSpan] = useState<TimelineSpan>('day');
   const [fullDay, setFullDay] = useState(false);
+  const testMode = useCalendarTestMode();
   const executionRecords = useExecutionRecords();
   const checkedTaskIds = useMemo(() => {
     const latestByCard = new Map<string, string>();
@@ -461,7 +468,43 @@ export function CalendarScreen() {
           >
             <Icon as={HashIcon} size={19} className="text-foreground" />
           </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={testMode ? '테스트 모드 끄기' : '테스트 모드 켜기'}
+            onPress={toggleCalendarTestMode}
+            className={`h-8 items-center justify-center rounded-full border px-2.5 ${
+              testMode ? 'border-primary bg-primary-soft' : 'border-border bg-background'
+            }`}
+          >
+            <Text
+              className={`text-xs font-semibold ${
+                testMode ? 'text-primary-soft-foreground' : 'text-muted-foreground'
+              }`}
+            >
+              {testMode ? '테스트 중' : '테스트'}
+            </Text>
+          </Pressable>
         </View>
+
+        {testMode ? (
+          <View className="flex-row items-center justify-between gap-2 border-b border-border bg-primary-soft/50 px-3 py-1.5">
+            <Text className="flex-1 text-xs font-medium text-primary-soft-foreground">
+              테스트 모드 (임시 예시 데이터, 저장되지 않음)
+            </Text>
+            <View className="flex-row items-center gap-3">
+              <Pressable accessibilityRole="button" onPress={resetCalendarTestMode} hitSlop={6}>
+                <Text className="text-xs font-bold text-primary">초기화</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => setCalendarTestMode(false)}
+                hitSlop={6}
+              >
+                <Text className="text-xs font-semibold text-muted-foreground">끄기</Text>
+              </Pressable>
+            </View>
+          </View>
+        ) : null}
 
         {loading ? (
           <View className="px-4 pt-2">

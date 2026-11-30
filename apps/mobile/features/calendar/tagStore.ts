@@ -12,6 +12,7 @@ import {
   stripInlineHashtags,
   type TagExtractionLevel,
 } from './autoTags';
+import { isCalendarTestMode, onCalendarTestModeChange } from './testMode';
 
 const LEGACY_STORAGE_KEY = 'calendar:hidden-tags:v1';
 const GUEST_OWNER = 'guest';
@@ -34,6 +35,7 @@ let snapshot: StoreSnapshot = {
 };
 
 let loadedOwner: string | null = null;
+let loadedInTestMode = false;
 let loadPromise: Promise<void> | undefined;
 const listeners = new Set<() => void>();
 
@@ -73,6 +75,7 @@ function normalizeTagList(tags: readonly string[]): string[] {
 }
 
 async function persistOverrides(overrides: TagOverrides, owner?: string): Promise<void> {
+  if (isCalendarTestMode()) return;
   try {
     const targetOwner = owner ?? loadedOwner ?? (await resolveOwner());
     await AsyncStorage.setItem(overridesKeyFor(targetOwner), JSON.stringify(overrides));
@@ -83,50 +86,68 @@ async function persistOverrides(overrides: TagOverrides, owner?: string): Promis
 
 /** 기기 저장소의 수동 태그, 사용자 태그 카테고리 목록을 불러와 내부 태그 스토어를 초기화해요. */
 export async function loadHiddenTagStore(options?: { force?: boolean }): Promise<void> {
-  if (!options?.force && snapshot.loaded && !loadPromise) {
+  const testMode = isCalendarTestMode();
+  if (!options?.force && snapshot.loaded && !loadPromise && loadedInTestMode === testMode) {
     const currentOwner = await resolveOwner();
     if (snapshot.loaded && loadedOwner === currentOwner) return;
   }
   if (loadPromise) {
     await loadPromise;
     const currentOwner = await resolveOwner();
-    if (!options?.force && snapshot.loaded && loadedOwner === currentOwner) return;
+    if (
+      !options?.force &&
+      snapshot.loaded &&
+      loadedOwner === currentOwner &&
+      loadedInTestMode === testMode
+    ) {
+      return;
+    }
   }
   if (loadPromise) return loadPromise;
 
   loadPromise = (async () => {
     const owner = await resolveOwner();
+    const activeTestMode = isCalendarTestMode();
     const ownerChanged = loadedOwner !== null && loadedOwner !== owner;
+    const modeChanged = loadedInTestMode !== activeTestMode;
 
-    let overrides: TagOverrides = ownerChanged ? {} : { ...snapshot.overrides };
+    let overrides: TagOverrides =
+      activeTestMode || ownerChanged || modeChanged ? {} : { ...snapshot.overrides };
     let preferredTags: string[] = ownerChanged ? [] : [...snapshot.preferredTags];
 
-    try {
-      let rawOverrides = await AsyncStorage.getItem(overridesKeyFor(owner));
-      if (owner === GUEST_OWNER && rawOverrides === null) {
-        const legacyOverrides = await AsyncStorage.getItem(LEGACY_STORAGE_KEY);
-        if (legacyOverrides !== null) {
-          rawOverrides = legacyOverrides;
-          void AsyncStorage.setItem(overridesKeyFor(GUEST_OWNER), legacyOverrides).catch(() => {});
-        }
-      }
-      if (rawOverrides) {
-        const parsed = JSON.parse(rawOverrides) as unknown;
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          const nextOverrides: TagOverrides = {};
-          for (const [id, list] of Object.entries(parsed as Record<string, unknown>)) {
-            if (Array.isArray(list)) {
-              nextOverrides[id] = normalizeTagList(
-                list.filter((v): v is string => typeof v === 'string'),
-              );
-            }
+    if (!activeTestMode) {
+      try {
+        let rawOverrides = await AsyncStorage.getItem(overridesKeyFor(owner));
+        if (owner === GUEST_OWNER && rawOverrides === null) {
+          const legacyOverrides = await AsyncStorage.getItem(LEGACY_STORAGE_KEY);
+          if (legacyOverrides !== null) {
+            rawOverrides = legacyOverrides;
+            void AsyncStorage.setItem(overridesKeyFor(GUEST_OWNER), legacyOverrides).catch(
+              () => {},
+            );
           }
-          // 같은 계정 로드 중 먼저 기록된 인메모리 변경분은 보존하고, 계정 전환 시에는 새 계정 기준으로 교체해요.
-          overrides = ownerChanged ? nextOverrides : { ...nextOverrides, ...snapshot.overrides };
         }
+        if (rawOverrides) {
+          const parsed = JSON.parse(rawOverrides) as unknown;
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            const nextOverrides: TagOverrides = {};
+            for (const [id, list] of Object.entries(parsed as Record<string, unknown>)) {
+              if (Array.isArray(list)) {
+                nextOverrides[id] = normalizeTagList(
+                  list.filter((v): v is string => typeof v === 'string'),
+                );
+              }
+            }
+            // 같은 계정 로드 중 먼저 기록된 인메모리 변경분은 보존하고, 계정/모드 전환 시에는 교체해요.
+            overrides =
+              ownerChanged || modeChanged
+                ? nextOverrides
+                : { ...nextOverrides, ...snapshot.overrides };
+          }
+        }
+      } catch {
+        // 손상된 로컬 JSON이나 테스트 환경에서도 기본값으로 안전하게 진행해요.
       }
-    } catch {
-      // 손상된 로컬 JSON이나 테스트 환경에서도 기본값으로 안전하게 진행해요.
     }
 
     try {
@@ -137,6 +158,7 @@ export async function loadHiddenTagStore(options?: { force?: boolean }): Promise
     }
 
     loadedOwner = owner;
+    loadedInTestMode = activeTestMode;
     emit({
       loaded: true,
       overrides,
@@ -151,6 +173,9 @@ export async function loadHiddenTagStore(options?: { force?: boolean }): Promise
 }
 
 onAccountChange(() => {
+  void loadHiddenTagStore({ force: true });
+});
+onCalendarTestModeChange(() => {
   void loadHiddenTagStore({ force: true });
 });
 

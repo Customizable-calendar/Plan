@@ -21,11 +21,14 @@ import {
   dayKey,
   HiddenTagDisclosure,
   type RescheduleOption,
+  resetCalendarTestMode,
+  setCalendarTestMode,
   shiftDay,
   splitTitleAndTags,
   suggestSlotsAcrossDays,
   timeLabel,
   useCalendar,
+  useCalendarTestMode,
   useResolvedCalendarTags,
 } from '@/features/calendar';
 
@@ -58,6 +61,7 @@ export function ExecutionScreen() {
       ? date
       : today;
 
+  const testMode = useCalendarTestMode();
   const { events: calendarEvents, tasks: calendarTasks } = useCalendar();
   const [tasks, setTasks] = useState<Card[]>([]);
   const [drafts, setDrafts] = useState<Record<string, ExecutionRecord>>({});
@@ -292,6 +296,26 @@ export function ExecutionScreen() {
       keyboardShouldPersistTaps="handled"
       contentContainerClassName="mx-auto w-full max-w-[960px] gap-4 p-5 pb-12"
     >
+      {testMode ? (
+        <View className="flex-row items-center justify-between gap-2 rounded-lg border border-primary/30 bg-primary-soft/50 px-3 py-2">
+          <Text className="flex-1 text-xs font-medium text-primary-soft-foreground">
+            테스트 모드 (임시 예시 데이터, 저장되지 않음)
+          </Text>
+          <View className="flex-row items-center gap-3">
+            <Pressable accessibilityRole="button" onPress={resetCalendarTestMode} hitSlop={6}>
+              <Text className="text-xs font-bold text-primary">초기화</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => setCalendarTestMode(false)}
+              hitSlop={6}
+            >
+              <Text className="text-xs font-semibold text-muted-foreground">끄기</Text>
+            </Pressable>
+          </View>
+        </View>
+      ) : null}
+
       <View className="flex-row items-end justify-between gap-2">
         <View className="gap-0.5">
           <Text className="text-xs text-muted-foreground">{day} 수행 확인</Text>
