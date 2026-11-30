@@ -11,6 +11,8 @@ import { useEffect, useSyncExternalStore } from 'react';
 import { fromFixture, sourceFor } from '@/lib/data-source';
 import { currentUserId, localFirstTable, onAccountChange } from '@/lib/local-first';
 
+import { isCalendarTestMode, onCalendarTestModeChange } from './testMode';
+
 export const isExecutionRemote = sourceFor('execution') === 'supabase';
 
 const recordTable = localFirstTable<ExecutionRecord>({
@@ -47,6 +49,8 @@ const DEMO_HISTORY_PROFILE: Record<
 let recordsState: ExecutionRecord[] = [];
 let loaded = false;
 let loadedOwner: string | null = null;
+let loadedInTestMode = false;
+let loadRequestId = 0;
 let loadPromise: Promise<ExecutionRecord[]> | undefined;
 const storeListeners = new Set<() => void>();
 const accountListeners = new Set<() => void>();
@@ -64,6 +68,7 @@ async function resolveOwner(): Promise<string> {
 }
 
 async function persistLocalRecords(owner: string, list: readonly ExecutionRecord[]): Promise<void> {
+  if (isCalendarTestMode()) return;
   try {
     await AsyncStorage.setItem(storageKeyFor(owner), JSON.stringify(list));
   } catch {
@@ -73,7 +78,7 @@ async function persistLocalRecords(owner: string, list: readonly ExecutionRecord
 
 function buildDemoSeedRecords(): ExecutionRecord[] {
   const now = Date.now();
-  const baseTemplate = fixtures.executions[0];
+  const { actualMinutes: _a, memo: _m, ...baseTemplate } = fixtures.executions[0];
   return Object.entries(DEMO_HISTORY_PROFILE).map(([cardId, profile]) => ({
     ...baseTemplate,
     id: `exec-${cardId}`,
@@ -99,17 +104,20 @@ async function loadLocalRecords(owner: string): Promise<ExecutionRecord[]> {
   } catch {
     // 손상된 캐시는 무시하고 기본 시드 기록을 불러와요.
   }
-  return fromFixture(buildDemoSeedRecords());
+  return fromFixture(fixtures.executions);
 }
 
-onAccountChange(() => {
+function resetAndReloadRecords() {
   loaded = false;
   loadedOwner = null;
   loadPromise = undefined;
-  void listExecutionRecords().finally(() => {
+  void listExecutionRecords({ force: true }).finally(() => {
     accountListeners.forEach((fn) => fn());
   });
-});
+}
+
+onAccountChange(resetAndReloadRecords);
+onCalendarTestModeChange(resetAndReloadRecords);
 
 /** 로그인·로그아웃으로 계정이 바뀔 때 수행 확인 화면이 다시 불러올 수 있게 알려요. */
 export function onExecutionAccountChange(listener: () => void): () => void {
@@ -124,29 +132,35 @@ export async function listExecutionRecords(options?: {
   force?: boolean;
 }): Promise<ExecutionRecord[]> {
   const owner = await resolveOwner();
-  if (!options?.force && loaded && loadedOwner === owner) {
+  const testMode = isCalendarTestMode();
+  if (!options?.force && loaded && loadedOwner === owner && loadedInTestMode === testMode) {
     return recordsState;
   }
-  if (loadPromise) return loadPromise;
+  if (loadPromise && !options?.force) return loadPromise;
 
-  loadPromise = (async () => {
+  const reqId = ++loadRequestId;
+  const run = (async () => {
     let next: ExecutionRecord[];
-    if (isExecutionRemote) {
+    if (testMode) {
+      next = await fromFixture(buildDemoSeedRecords());
+    } else if (isExecutionRemote) {
       const rows = await recordTable.list();
       next = [...rows].sort((a, b) => b.recordedAt.localeCompare(a.recordedAt));
     } else {
       next = await loadLocalRecords(owner);
     }
+    if (reqId !== loadRequestId) return recordsState;
     recordsState = next;
     loaded = true;
     loadedOwner = owner;
+    loadedInTestMode = testMode;
     notifyAll();
     return next;
-  })().finally(() => {
-    loadPromise = undefined;
-  });
-
-  return loadPromise;
+  })();
+  loadPromise = run;
+  const result = await run;
+  if (loadPromise === run) loadPromise = undefined;
+  return result;
 }
 
 /** 수행 확인 기록을 저장하고 캘린더/수행 확인 구독자 전체에 즉시 반영해요. */
@@ -159,6 +173,27 @@ export async function saveExecutionRecords(records: ExecutionRecord[]): Promise<
   if (records.length === 0) return;
 
   const owner = await resolveOwner();
+  const testMode = isCalendarTestMode();
+
+  if (testMode) {
+    const previous = await listExecutionRecords();
+    const byCard = new Map(previous.map((record) => [record.cardId, record]));
+    const normalized = records.map((record) => ({
+      ...record,
+      id: byCard.get(record.cardId)?.id ?? record.id,
+    }));
+    const updatedIds = new Set(normalized.map((r) => r.cardId));
+    recordsState = await fromFixture(
+      [...previous.filter((old) => !updatedIds.has(old.cardId)), ...normalized].sort((a, b) =>
+        b.recordedAt.localeCompare(a.recordedAt),
+      ),
+    );
+    loaded = true;
+    loadedOwner = owner;
+    loadedInTestMode = true;
+    notifyAll();
+    return;
+  }
 
   if (isExecutionRemote) {
     const existing = await recordTable.list();
@@ -175,6 +210,7 @@ export async function saveExecutionRecords(records: ExecutionRecord[]): Promise<
     ].sort((a, b) => b.recordedAt.localeCompare(a.recordedAt));
     loaded = true;
     loadedOwner = owner;
+    loadedInTestMode = false;
     notifyAll();
     return;
   }
@@ -192,6 +228,7 @@ export async function saveExecutionRecords(records: ExecutionRecord[]): Promise<
   recordsState = await fromFixture(merged);
   loaded = true;
   loadedOwner = owner;
+  loadedInTestMode = false;
   await persistLocalRecords(owner, recordsState);
   notifyAll();
 }
