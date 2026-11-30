@@ -106,6 +106,7 @@ export interface TimeSlot {
   day?: string;
   score?: number;
   matchedTags?: string[];
+  chronotypeRate?: number;
 }
 
 export interface HourAvailability {
@@ -396,6 +397,15 @@ export function suggestSlotsAcrossDays(
     targetTags?: readonly string[];
     itemTagsById?: ReadonlyMap<string, readonly string[]>;
     tagSimilarity?: (tagA: string, tagB: string) => number;
+    chronotypeBonus?: (hourKst: number) =>
+      | {
+          delta: number;
+          label: string;
+          ratePercent: number;
+          sampleCount: number;
+          tagSpecific: boolean;
+        }
+      | undefined;
   },
 ): TimeSlot[] {
   const minute = 60000;
@@ -481,6 +491,14 @@ export function suggestSlotsAcrossDays(
         return targetTags.some((tTag) => options.tagSimilarity!(tTag, rTag) >= 0.72);
       }),
     );
+
+  const hasChronotypeSignal = Boolean(
+    options?.chronotypeBonus &&
+    [8, 10, 14, 19, 21].some((hr) => {
+      const b = options.chronotypeBonus!(hr);
+      return Boolean(b && Math.abs(b.delta) >= 2);
+    }),
+  );
 
   type RankedCandidate = TimeSlot & { rawScore: number };
   const perDayBest = new Map<string, RankedCandidate[]>();
@@ -680,25 +698,37 @@ export function suggestSlotsAcrossDays(
 
         const loadDelta = dayBusyHours >= 5 ? -12 : dayBusyHours < 2 ? 8 : 0;
         const basePosture =
-          !hasAnyTagAffinityRef && !titleCue
+          !hasAnyTagAffinityRef && !titleCue && !hasChronotypeSignal
             ? inCoreHours
               ? 24
               : hourKst >= 18 && hourKst < 20
                 ? 10
                 : 0
-            : inCoreHours
-              ? 8
-              : 0;
+            : hasChronotypeSignal
+              ? 0
+              : inCoreHours
+                ? 8
+                : 0;
         const compactBonus = isCompactGap && archetype !== 'deep' ? 4 : 0;
         const dayDecay = -dayIdx * 3.5;
         const hourTie = -((time - midnight) / hourMs) * 0.12;
+        const chronoAnchorHour = (hourKst + candMidHour) / 2;
+        const chronotypeInfo = options?.chronotypeBonus?.(chronoAnchorHour);
+        const chronotypeDelta = chronotypeInfo
+          ? Math.max(-12, Math.min(22, chronotypeInfo.delta))
+          : 0;
+        const adjustedArchetypeDelta =
+          hasChronotypeSignal && archetypeDelta > 0
+            ? Math.round(archetypeDelta * 0.4)
+            : archetypeDelta;
 
         const rawScore =
           affinityScore +
           clusterBonus +
           bufferDelta +
           cueDelta +
-          archetypeDelta +
+          adjustedArchetypeDelta +
+          chronotypeDelta +
           dueDelta +
           loadDelta +
           basePosture +
@@ -722,9 +752,17 @@ export function suggestSlotsAcrossDays(
           reason = '마감 이후 시간대이지만 비어 있어요.';
         } else if (affinityScore >= 12 && matchedTags.length > 0) {
           const displayHour = Math.min(23, Math.max(0, Math.round(bestMatchHour)));
+          const chronoNote =
+            chronotypeInfo && chronotypeInfo.delta >= 4
+              ? ` (${chronotypeInfo.label} 완료율 ${chronotypeInfo.ratePercent}%)`
+              : '';
           reason = hasExactMatch
-            ? `기존 ${matchedTags.slice(0, 2).join(', ')} 일정과 비슷한 ${displayHour}시 무렵 시간대예요.`
-            : `비슷한 ${matchedTags.slice(0, 2).join(', ')} 일정과 가까운 ${displayHour}시 무렵 시간대예요.`;
+            ? `기존 ${matchedTags.slice(0, 2).join(', ')} 일정과 비슷한 ${displayHour}시 무렵 시간대예요${chronoNote}.`
+            : `비슷한 ${matchedTags.slice(0, 2).join(', ')} 일정과 가까운 ${displayHour}시 무렵 시간대예요${chronoNote}.`;
+        } else if (chronotypeInfo && chronotypeInfo.delta >= 4) {
+          reason = chronotypeInfo.tagSpecific
+            ? `비슷한 작업의 ${chronotypeInfo.label} 완료율이 ${chronotypeInfo.ratePercent}%로 가장 높아요 (표본 ${chronotypeInfo.sampleCount}건).`
+            : `개인 ${chronotypeInfo.label} 완료율이 ${chronotypeInfo.ratePercent}%로 높은 골든아워예요.`;
         } else if (sameDayClusterTag) {
           reason = `같은 날 ${sameDayClusterTag} 일정 전후라 흐름을 이어가기 좋아요.`;
         } else if (titleCue && cueMatched) {
@@ -757,6 +795,7 @@ export function suggestSlotsAcrossDays(
           score: displayScore,
           reason,
           ...(matchedTags.length > 0 ? { matchedTags } : {}),
+          ...(chronotypeInfo ? { chronotypeRate: chronotypeInfo.ratePercent } : {}),
           rawScore,
         });
       }

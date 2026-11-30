@@ -17,6 +17,8 @@ import { Modal, Pressable, ScrollView, View } from 'react-native';
 import { HiddenTagDisclosure } from './HiddenTagDisclosure';
 import { clearTaskTimeSlot, confirmAndSaveTimeSlot, useCalendar } from './data';
 import { computeLexicalSimilarity } from './embeddingMath';
+import { computeChronotypeProfile, estimateRealisticDuration } from './executionIntelligence';
+import { useExecutionRecords } from './executionStore';
 import {
   busyHoursOnDay,
   dayKey,
@@ -32,10 +34,11 @@ import { useResolvedCalendarTags } from './tagStore';
 type RangeScope = 'today' | 'tomorrow' | 'week' | 'target';
 type PickerMode = 'recommend' | 'manual';
 
-const DURATIONS = [30, 60, 120] as const;
+const DURATIONS = [30, 60, 90, 120] as const;
 
 function formatDurationLabel(minutes: number): string {
   if (minutes === 60) return '1시간';
+  if (minutes === 90) return '1시간 30분';
   if (minutes === 120) return '2시간';
   return `${minutes}분`;
 }
@@ -63,6 +66,7 @@ export function TimeCandidates({
   onPressTag?: (tag: string) => void;
 }) {
   const { events, tasks } = useCalendar();
+  const executionRecords = useExecutionRecords();
   const [openedAt] = useState(() => Date.now());
   const today = dayKey(new Date(openedAt));
   const tomorrow = shiftDay(today, 1);
@@ -96,13 +100,47 @@ export function TimeCandidates({
     [task.id, tasks],
   );
 
-  const [durationMinutes, setDurationMinutes] = useState<number>(() => {
+  const [initialPlannedMinutes] = useState<number>(() => {
     if (task.startAt && task.endAt) {
       const diff = Math.round((Date.parse(task.endAt) - Date.parse(task.startAt)) / 60000);
-      if (diff === 30 || diff === 60 || diff === 120) return diff;
+      if (diff === 30 || diff === 60 || diff === 90 || diff === 120) return diff;
     }
     return 60;
   });
+  const [durationMinutes, setDurationMinutes] = useState<number>(initialPlannedMinutes);
+  const [durationHintDismissed, setDurationHintDismissed] = useState(false);
+
+  const chronotypeProfile = useMemo(
+    () =>
+      computeChronotypeProfile(executionRecords, tasks, {
+        targetTags,
+        itemTagsById,
+        tagSimilarity: computeLexicalSimilarity,
+        now: openedAt,
+      }),
+    [executionRecords, itemTagsById, openedAt, targetTags, tasks],
+  );
+
+  const durationEstimate = useMemo(() => {
+    const est = estimateRealisticDuration(initialPlannedMinutes, executionRecords, tasks, {
+      targetTags,
+      itemTagsById,
+      tagSimilarity: computeLexicalSimilarity,
+      now: openedAt,
+    });
+    return {
+      ...est,
+      shouldSuggest: est.shouldSuggest && Math.abs(est.predictedMinutes - durationMinutes) >= 15,
+    };
+  }, [
+    durationMinutes,
+    executionRecords,
+    initialPlannedMinutes,
+    itemTagsById,
+    openedAt,
+    targetTags,
+    tasks,
+  ]);
 
   // 오늘 남은 시간이 전혀 없으면 처음부터 '이번 주 추천'을 펼쳐 빈 후보 화면을 피해요.
   const [scope, setScope] = useState<RangeScope>(() => {
@@ -116,6 +154,7 @@ export function TimeCandidates({
       targetTags,
       itemTagsById,
       tagSimilarity: computeLexicalSimilarity,
+      chronotypeBonus: chronotypeProfile.bonusForHour,
       limit: 1,
     });
     if (initialSlots.length > 0) {
@@ -156,8 +195,10 @@ export function TimeCandidates({
         targetTags,
         itemTagsById,
         tagSimilarity: computeLexicalSimilarity,
+        chronotypeBonus: chronotypeProfile.bonusForHour,
       }),
     [
+      chronotypeProfile,
       durationMinutes,
       events,
       itemTagsById,
@@ -445,6 +486,53 @@ export function TimeCandidates({
                   <Text className="text-[11px] text-muted-foreground">
                     분석 기준 태그: {targetTags.slice(0, 4).join(', ')}
                   </Text>
+                ) : null}
+
+                {chronotypeProfile.bestBucket ? (
+                  <View className="flex-row flex-wrap items-center justify-between gap-1 rounded-lg bg-primary-soft/50 px-3 py-2">
+                    <Text className="text-xs font-semibold text-primary-soft-foreground">
+                      개인 골든아워: {chronotypeProfile.bestBucket.label} 완료율{' '}
+                      {chronotypeProfile.bestBucket.ratePercent}%
+                    </Text>
+                    <Text className="text-[11px] text-muted-foreground">
+                      표본 {chronotypeProfile.bestBucket.sampleCount}건 기준
+                    </Text>
+                  </View>
+                ) : null}
+
+                {durationEstimate.shouldSuggest && !durationHintDismissed ? (
+                  <View className="flex-row flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2.5">
+                    <View className="min-w-[180px] flex-1 gap-0.5">
+                      <Text className="text-xs font-bold text-foreground">
+                        현실 소요 시간 {formatDurationLabel(durationEstimate.predictedMinutes)} 추천
+                      </Text>
+                      <Text className="text-[11px] text-muted-foreground">
+                        {durationEstimate.matchedTags.length > 0
+                          ? `비슷한 ${durationEstimate.matchedTags.join(', ')} 작업 평균`
+                          : '과거 수행 기록'}{' '}
+                        {durationEstimate.sampleCount}건 기준 보통{' '}
+                        {formatDurationLabel(durationEstimate.predictedMinutes)} 걸렸어요.
+                      </Text>
+                    </View>
+                    <View className="flex-row items-center gap-2">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onPress={() => selectDuration(durationEstimate.predictedMinutes)}
+                      >
+                        <Text>
+                          {formatDurationLabel(durationEstimate.predictedMinutes)}으로 변경
+                        </Text>
+                      </Button>
+                      <Pressable
+                        accessibilityRole="button"
+                        hitSlop={6}
+                        onPress={() => setDurationHintDismissed(true)}
+                      >
+                        <Text className="text-[11px] text-muted-foreground">유지</Text>
+                      </Pressable>
+                    </View>
+                  </View>
                 ) : null}
 
                 {candidates.length === 0 ? (

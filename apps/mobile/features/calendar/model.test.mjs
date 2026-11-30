@@ -19,6 +19,13 @@ import {
   tokenizeUnigram,
 } from './embeddingMath.ts';
 import {
+  buildDurationChipOptions,
+  buildRescheduleOptions,
+  computeChronotypeProfile,
+  estimateRealisticDuration,
+  inferRemainingMinutes,
+} from './executionIntelligence.ts';
+import {
   buildHashtagEdges,
   buildHashtagGraph,
   computeHopDistances,
@@ -736,4 +743,228 @@ test('suggestSlotsAcrossDays는 정확히 같은 태그가 없어도 의미가 �
   );
   assert(assignmentSlots[0].matchedTags?.includes('#숙제'));
   assert(assignmentSlots[0].reason.includes('비슷한'));
+});
+
+test('computeChronotypeProfile는 unknown을 제외하고 베이지안 스무딩으로 개인 골든아워를 학습해 추천에 반영해요 (#135)', () => {
+  const now = Date.parse('2026-10-27T23:00:00Z'); // 2026-10-28 08:00 KST
+  const tasks = [
+    {
+      id: 't-m1',
+      status: 'confirmed',
+      title: '알고리즘 연습',
+      startAt: '2026-10-25T01:00:00Z', // 10:00 KST (morning)
+      endAt: '2026-10-25T02:00:00Z',
+    },
+    {
+      id: 't-m2',
+      status: 'confirmed',
+      title: '알고리즘 문제 풀기',
+      startAt: '2026-10-26T01:00:00Z', // 10:00 KST (morning)
+      endAt: '2026-10-26T02:00:00Z',
+    },
+    {
+      id: 't-m3',
+      status: 'confirmed',
+      title: '알고리즘 복습',
+      startAt: '2026-10-27T01:00:00Z', // 10:00 KST (morning)
+      endAt: '2026-10-27T02:00:00Z',
+    },
+    {
+      id: 't-e1',
+      status: 'confirmed',
+      title: '알고리즘 과제',
+      startAt: '2026-10-25T10:00:00Z', // 19:00 KST (evening)
+      endAt: '2026-10-25T11:00:00Z',
+    },
+    {
+      id: 't-e2',
+      status: 'confirmed',
+      title: '알고리즘 스터디',
+      startAt: '2026-10-26T10:00:00Z', // 19:00 KST (evening)
+      endAt: '2026-10-26T11:00:00Z',
+    },
+    {
+      id: 't-e3',
+      status: 'confirmed',
+      title: '알고리즘 정리',
+      startAt: '2026-10-27T10:00:00Z', // 19:00 KST (evening)
+      endAt: '2026-10-27T11:00:00Z',
+    },
+    {
+      id: 't-u1',
+      status: 'confirmed',
+      title: '모름 표본',
+      startAt: '2026-10-27T05:00:00Z', // 14:00 KST
+      endAt: '2026-10-27T06:00:00Z',
+    },
+  ];
+  const records = [
+    { id: 'r1', cardId: 't-m1', result: 'not_done', recordedAt: '2026-10-25T12:00:00Z' },
+    { id: 'r2', cardId: 't-m2', result: 'not_done', recordedAt: '2026-10-26T12:00:00Z' },
+    { id: 'r3', cardId: 't-m3', result: 'not_done', recordedAt: '2026-10-27T12:00:00Z' },
+    { id: 'r4', cardId: 't-e1', result: 'done', recordedAt: '2026-10-25T12:00:00Z' },
+    { id: 'r5', cardId: 't-e2', result: 'done', recordedAt: '2026-10-26T12:00:00Z' },
+    { id: 'r6', cardId: 't-e3', result: 'done', recordedAt: '2026-10-27T12:00:00Z' },
+    { id: 'r7', cardId: 't-u1', result: 'unknown', recordedAt: '2026-10-27T12:00:00Z' },
+  ];
+  const itemTagsById = new Map(tasks.map((t) => [t.id, ['#알고리즘']]));
+
+  const profile = computeChronotypeProfile(records, tasks, {
+    targetTags: ['#알고리즘'],
+    itemTagsById,
+    tagSimilarity: computeLexicalSimilarity,
+    now,
+  });
+  assert.equal(profile.bestBucket?.bucket, 'evening');
+  assert(
+    profile.bestBucket &&
+      profile.bestBucket.ratePercent > 75 &&
+      profile.bestBucket.ratePercent < 100,
+  );
+  assert.equal(profile.avoidBucket?.bucket, 'morning');
+  const afternoonStat = profile.buckets.find((b) => b.bucket === 'afternoon');
+  assert.equal(afternoonStat?.sampleCount, 0);
+
+  const slots = suggestSlotsAcrossDays(['2026-10-28'], [], [], {
+    now,
+    durationMinutes: 60,
+    targetTitle: '그래프 탐색 문제',
+    targetTags: ['#알고리즘'],
+    chronotypeBonus: profile.bonusForHour,
+    limit: 3,
+  });
+  const topHourKst = new Date(Date.parse(slots[0].startAt) + 9 * 3600000).getUTCHours();
+  assert(topHourKst >= 18 && topHourKst < 21, `expected evening golden hour, got ${topHourKst}시`);
+});
+
+test('estimateRealisticDuration과 buildDurationChipOptions는 이상치를 방어하고 15분 단위로 소요 시간을 예측해요 (#136)', () => {
+  const now = Date.parse('2026-10-28T00:00:00Z');
+  const tasks = [
+    {
+      id: 'd1',
+      status: 'confirmed',
+      title: '과제 1',
+      startAt: '2026-10-25T10:00:00Z',
+      endAt: '2026-10-25T11:00:00Z', // 60m planned
+    },
+    {
+      id: 'd2',
+      status: 'confirmed',
+      title: '과제 2',
+      startAt: '2026-10-26T10:00:00Z',
+      endAt: '2026-10-26T11:00:00Z', // 60m planned
+    },
+    {
+      id: 'd3',
+      status: 'confirmed',
+      title: '과제 3 (이상치)',
+      startAt: '2026-10-27T10:00:00Z',
+      endAt: '2026-10-27T11:00:00Z', // 60m planned
+    },
+  ];
+  const itemTagsById = new Map([
+    ['d1', ['#과제']],
+    ['d2', ['#숙제']],
+    ['d3', ['#레포트']],
+  ]);
+
+  const tooFew = estimateRealisticDuration(
+    60,
+    [
+      {
+        id: 'r1',
+        cardId: 'd1',
+        result: 'done',
+        actualMinutes: 90,
+        recordedAt: '2026-10-27T00:00:00Z',
+      },
+    ],
+    tasks,
+    { targetTags: ['#과제'], itemTagsById, tagSimilarity: computeLexicalSimilarity, now },
+  );
+  assert.equal(tooFew.confident, false);
+  assert.equal(tooFew.shouldSuggest, false);
+
+  const estimate = estimateRealisticDuration(
+    60,
+    [
+      {
+        id: 'r1',
+        cardId: 'd1',
+        result: 'done',
+        actualMinutes: 90,
+        recordedAt: '2026-10-27T00:00:00Z',
+      },
+      {
+        id: 'r2',
+        cardId: 'd2',
+        result: 'done',
+        actualMinutes: 88,
+        recordedAt: '2026-10-27T00:00:00Z',
+      },
+      {
+        id: 'r3',
+        cardId: 'd3',
+        result: 'done',
+        actualMinutes: 600,
+        recordedAt: '2026-10-27T00:00:00Z',
+      },
+    ],
+    tasks,
+    { targetTags: ['#과제'], itemTagsById, tagSimilarity: computeLexicalSimilarity, now },
+  );
+  assert.equal(estimate.confident, true);
+  assert.equal(estimate.shouldSuggest, true);
+  assert.equal(estimate.predictedMinutes, 90);
+
+  const chips = buildDurationChipOptions(60);
+  assert.deepEqual(
+    chips.map((c) => c.minutes),
+    [30, 60, 90, 120],
+  );
+});
+
+test('buildRescheduleOptions는 고정 일정을 피하고 통째 이동 및 남은 시간 마무리 대안을 생성해요 (#137)', () => {
+  const now = Date.parse('2026-10-28T05:00:00Z'); // 14:00 KST
+  const events = [
+    {
+      id: 'fixed-ev',
+      startAt: '2026-10-28T05:00:00Z', // 14:00~17:00 KST 고정 일정
+      endAt: '2026-10-28T08:00:00Z',
+    },
+  ];
+  const task = {
+    id: 'rescue-task',
+    title: '기획안 최종 검토',
+    status: 'confirmed',
+    startAt: '2026-10-28T01:00:00Z',
+    endAt: '2026-10-28T02:00:00Z', // 60m planned
+  };
+
+  assert.equal(inferRemainingMinutes(60, 'partial', '거의 다'), 15);
+  assert.equal(inferRemainingMinutes(60, 'partial', '절반쯤'), 30);
+
+  const options = buildRescheduleOptions(task, 'partial', {
+    now,
+    memo: '절반쯤',
+    findSlots: (searchDays, durationMinutes) =>
+      suggestSlotsAcrossDays(searchDays, events, [task], {
+        now,
+        durationMinutes,
+        excludeTaskId: task.id,
+        targetTitle: task.title,
+        limit: 3,
+      }),
+  });
+  assert.equal(options.length, 2);
+  assert.equal(options[0].strategy, 'full_move');
+  assert.equal(options[1].strategy, 'split_finish');
+  assert.equal(options[1].durationMinutes, 30);
+  assert.notEqual(options[0].slot.startAt, options[1].slot.startAt);
+  for (const opt of options) {
+    assert.equal(
+      overlaps(opt.slot.startAt, opt.slot.endAt, events[0].startAt, events[0].endAt),
+      false,
+    );
+  }
 });

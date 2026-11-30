@@ -25,6 +25,8 @@ import { Modal, Pressable, ScrollView, View } from 'react-native';
 import { HiddenTagDisclosure } from './HiddenTagDisclosure';
 import { extractAutoHashtags } from './autoTags';
 import { computeLexicalSimilarity } from './embeddingMath';
+import { computeChronotypeProfile, estimateRealisticDuration } from './executionIntelligence';
+import { useExecutionRecords } from './executionStore';
 import {
   clearTaskTimeSlot,
   confirmAndSaveTimeSlot,
@@ -52,6 +54,7 @@ const HOUR_CHOICES = [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21] a
 const DURATION_OPTIONS = [
   { minutes: 30, label: '30분' },
   { minutes: 60, label: '1시간' },
+  { minutes: 90, label: '1시간 30분' },
   { minutes: 120, label: '2시간' },
 ] as const;
 
@@ -127,6 +130,7 @@ export function CalendarDaySheet({
   const [previewTagsOpen, setPreviewTagsOpen] = useState(false);
   const [allDay, setAllDay] = useState(false);
   const [selectedHour, setSelectedHour] = useState(() => initialHour ?? 9);
+  const [selectedMinute, setSelectedMinute] = useState<0 | 30>(0);
   const [durationMinutes, setDurationMinutes] = useState(60);
   const [busyId, setBusyId] = useState('');
   const [error, setError] = useState('');
@@ -193,6 +197,7 @@ export function CalendarDaySheet({
   }, [dayEvents, dayTasks]);
 
   const { tagLevel, preferredTags, corpusFreq } = useCalendarTagContext();
+  const executionRecords = useExecutionRecords();
   const rawTagItems = useMemo(
     () => [
       ...events.map((item) => ({ id: item.id, title: item.title })),
@@ -217,6 +222,30 @@ export function CalendarDaySheet({
     [corpusFreq, preferredTags, tagLevel, title],
   );
 
+  const chronotypeProfile = useMemo(
+    () =>
+      computeChronotypeProfile(executionRecords, tasks, {
+        targetTags: autoPreviewTags,
+        itemTagsById,
+        tagSimilarity: computeLexicalSimilarity,
+        now: openedAt,
+      }),
+    [autoPreviewTags, executionRecords, itemTagsById, openedAt, tasks],
+  );
+
+  const durationEstimate = useMemo(() => {
+    const est = estimateRealisticDuration(60, executionRecords, tasks, {
+      targetTags: autoPreviewTags,
+      itemTagsById,
+      tagSimilarity: computeLexicalSimilarity,
+      now: openedAt,
+    });
+    return {
+      ...est,
+      shouldSuggest: est.shouldSuggest && Math.abs(est.predictedMinutes - durationMinutes) >= 15,
+    };
+  }, [autoPreviewTags, durationMinutes, executionRecords, itemTagsById, openedAt, tasks]);
+
   const addEventRecommendations = useMemo(() => {
     if (allDay || title.trim().length < 2) return [];
     const dayStartMs = Date.parse(`${day}T00:00:00+09:00`);
@@ -226,11 +255,23 @@ export function CalendarDaySheet({
       targetTags: autoPreviewTags,
       itemTagsById,
       tagSimilarity: computeLexicalSimilarity,
+      chronotypeBonus: chronotypeProfile.bonusForHour,
       durationMinutes,
       limit: 3,
       now: scanStart,
     });
-  }, [allDay, autoPreviewTags, day, durationMinutes, events, itemTagsById, openedAt, tasks, title]);
+  }, [
+    allDay,
+    autoPreviewTags,
+    chronotypeProfile,
+    day,
+    durationMinutes,
+    events,
+    itemTagsById,
+    openedAt,
+    tasks,
+    title,
+  ]);
 
   async function handleConfirm(taskId: string) {
     setBusyId(taskId);
@@ -304,7 +345,7 @@ export function CalendarDaySheet({
     try {
       const startAt = allDay
         ? new Date(`${day}T00:00:00+09:00`).toISOString()
-        : new Date(`${day}T${pad2(selectedHour)}:00:00+09:00`).toISOString();
+        : new Date(`${day}T${pad2(selectedHour)}:${pad2(selectedMinute)}:00+09:00`).toISOString();
       const endAt = allDay
         ? new Date(`${shiftDay(day, 1)}T00:00:00+09:00`).toISOString()
         : new Date(Date.parse(startAt) + durationMinutes * 60000).toISOString();
@@ -777,7 +818,11 @@ export function CalendarDaySheet({
                           {addEventRecommendations.map((slot) => {
                             const startLabel = timeLabel(slot.startAt);
                             const recHour = Number(startLabel.slice(0, 2));
-                            const selected = Number.isFinite(recHour) && selectedHour === recHour;
+                            const recMin: 0 | 30 = startLabel.slice(3, 5) === '30' ? 30 : 0;
+                            const selected =
+                              Number.isFinite(recHour) &&
+                              selectedHour === recHour &&
+                              selectedMinute === recMin;
                             return (
                               <SheetPill
                                 key={slot.startAt}
@@ -786,6 +831,7 @@ export function CalendarDaySheet({
                                 onPress={() => {
                                   if (Number.isFinite(recHour)) {
                                     setSelectedHour(recHour);
+                                    setSelectedMinute(recMin);
                                   }
                                 }}
                               />
@@ -799,16 +845,27 @@ export function CalendarDaySheet({
                     )}
 
                     <View className="gap-1.5">
-                      <View className="flex-row items-center justify-between">
+                      <View className="flex-row items-center justify-between gap-2">
                         <Text className="text-xs font-bold text-muted-foreground">시작 시각</Text>
-                        <Text className="text-[11px] text-muted-foreground">
-                          * 표시 시간은 기존 일정과 겹칠 수 있어요
-                        </Text>
+                        <View className="flex-row items-center gap-1.5">
+                          <SheetPill
+                            label="정시(:00)"
+                            selected={selectedMinute === 0}
+                            onPress={() => setSelectedMinute(0)}
+                          />
+                          <SheetPill
+                            label="30분(:30)"
+                            selected={selectedMinute === 30}
+                            onPress={() => setSelectedMinute(30)}
+                          />
+                        </View>
                       </View>
                       <View className="flex-row flex-wrap gap-1.5">
                         {hourChoices.map((hour) => {
                           const isBusyHour = addHourBusySet.get(hour) ?? false;
-                          const label = isBusyHour ? `${pad2(hour)}:00 *` : `${pad2(hour)}:00`;
+                          const label = isBusyHour
+                            ? `${pad2(hour)}:${pad2(selectedMinute)} *`
+                            : `${pad2(hour)}:${pad2(selectedMinute)}`;
                           return (
                             <SheetPill
                               key={hour}
@@ -822,8 +879,28 @@ export function CalendarDaySheet({
                     </View>
 
                     <View className="gap-1.5">
-                      <Text className="text-xs font-bold text-muted-foreground">소요 시간</Text>
-                      <View className="flex-row gap-2">
+                      <View className="flex-row items-center justify-between gap-2">
+                        <Text className="text-xs font-bold text-muted-foreground">소요 시간</Text>
+                        {durationEstimate.shouldSuggest ? (
+                          <Pressable
+                            accessibilityRole="button"
+                            onPress={() => setDurationMinutes(durationEstimate.predictedMinutes)}
+                          >
+                            <Text className="text-[11px] font-bold text-primary">
+                              비슷한 작업 평균{' '}
+                              {durationEstimate.predictedMinutes === 60
+                                ? '1시간'
+                                : durationEstimate.predictedMinutes === 90
+                                  ? '1시간 30분'
+                                  : durationEstimate.predictedMinutes === 120
+                                    ? '2시간'
+                                    : `${durationEstimate.predictedMinutes}분`}{' '}
+                              적용
+                            </Text>
+                          </Pressable>
+                        ) : null}
+                      </View>
+                      <View className="flex-row flex-wrap gap-2">
                         {DURATION_OPTIONS.map((opt) => (
                           <SheetPill
                             key={opt.minutes}
