@@ -34,6 +34,7 @@ import { CalendarTimeline } from './CalendarTimeline';
 import { HashtagGraphSheet } from './HashtagGraphSheet';
 import { TimeCandidates } from './TimeCandidates';
 import { confirmTask, loadCalendar, refreshCalendar, useCalendar } from './data';
+import { recordQuickTaskDone, useExecutionRecords } from './executionStore';
 import {
   dayKey,
   eventsOnDay,
@@ -138,7 +139,20 @@ export function CalendarScreen() {
   const [contentTab, setContentTab] = useState<ContentTab>('목록');
   const [timelineSpan, setTimelineSpan] = useState<TimelineSpan>('day');
   const [fullDay, setFullDay] = useState(false);
-  const [checkedTaskIds, setCheckedTaskIds] = useState<Set<string>>(() => new Set());
+  const executionRecords = useExecutionRecords();
+  const checkedTaskIds = useMemo(() => {
+    const latestByCard = new Map<string, string>();
+    for (const rec of executionRecords) {
+      if (!latestByCard.has(rec.cardId)) {
+        latestByCard.set(rec.cardId, rec.result);
+      }
+    }
+    const doneSet = new Set<string>();
+    for (const [cardId, result] of latestByCard.entries()) {
+      if (result === 'done') doneSet.add(cardId);
+    }
+    return doneSet;
+  }, [executionRecords]);
   const [quickMenuDay, setQuickMenuDay] = useState<string>();
   const [sheetTarget, setSheetTarget] = useState<{
     day: string;
@@ -321,12 +335,8 @@ export function CalendarScreen() {
       void confirmTask(task.id);
       return;
     }
-    setCheckedTaskIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(task.id)) next.delete(task.id);
-      else next.add(task.id);
-      return next;
-    });
+    const nextDone = !checkedTaskIds.has(task.id);
+    void recordQuickTaskDone(task.id, nextDone);
   };
 
   const handleSelectMonthDate = (dateNum: number) => {

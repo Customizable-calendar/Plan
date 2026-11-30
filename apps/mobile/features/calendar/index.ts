@@ -7,8 +7,23 @@ import { TodayEventsSection } from './TodayEventsSection';
 export { CalendarScreen } from './CalendarScreen';
 export { HiddenTagDisclosure } from './HiddenTagDisclosure';
 export { TodayEventsSection };
-export { listCalendarEvents, listCalendarTasks } from './data';
-export { dayKey, splitTitleAndTags, timeLabel } from './model';
+export { confirmAndSaveTimeSlot, listCalendarEvents, listCalendarTasks, useCalendar } from './data';
+export { computeLexicalSimilarity } from './embeddingMath';
+export {
+  buildDurationChipOptions,
+  buildRescheduleOptions,
+  type DurationChipOption,
+  type RescheduleOption,
+} from './executionIntelligence';
+export {
+  isExecutionRemote,
+  listExecutionRecords,
+  onExecutionAccountChange,
+  saveExecutionRecords,
+  useExecutionRecords,
+} from './executionStore';
+export { dayKey, shiftDay, splitTitleAndTags, suggestSlotsAcrossDays, timeLabel } from './model';
+export { useResolvedCalendarTags } from './tagStore';
 
 // 캘린더는 하단 탭이 아니라 왼쪽 메뉴 빠른 실행과 홈 「전체 보기」로 들어가요.
 export const feature = defineFeature({

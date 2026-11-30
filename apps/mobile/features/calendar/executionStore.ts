@@ -1,0 +1,232 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import {
+  type ExecutionRecord,
+  type ExecutionRecordRow,
+  fixtures,
+  toExecutionRecord,
+  toExecutionRecordInsert,
+} from '@noteapp/shared';
+import { useEffect, useSyncExternalStore } from 'react';
+
+import { fromFixture, sourceFor } from '@/lib/data-source';
+import { currentUserId, localFirstTable, onAccountChange } from '@/lib/local-first';
+
+export const isExecutionRemote = sourceFor('execution') === 'supabase';
+
+const recordTable = localFirstTable<ExecutionRecord>({
+  feature: 'execution',
+  table: 'exec_records',
+  toRow: toExecutionRecordInsert,
+  fromRow: (row) => toExecutionRecord(row as ExecutionRecordRow),
+});
+
+const LOCAL_STORAGE_KEY = 'calendar:exec-records-local:v1';
+const GUEST_OWNER = 'guest';
+const storageKeyFor = (owner: string) => `${LOCAL_STORAGE_KEY}:${owner}`;
+
+// 로컬 데모에서도 골든아워(저녁 학습/아침 운동 완료율)와 현실 소요 시간(+30분) AI가 즉시 동작하도록 이력을 구성해요.
+const DEMO_HISTORY_PROFILE: Record<
+  string,
+  { result: ExecutionRecord['result']; actualMinutes: number; memo?: string; daysAgo: number }
+> = {
+  'calendar-demo-2': { result: 'done', actualMinutes: 60, daysAgo: 1 },
+  'calendar-demo-3': { result: 'not_done', actualMinutes: 0, memo: '급한 일', daysAgo: 0 },
+  'calendar-demo-5': { result: 'partial', actualMinutes: 90, memo: '1시간 더 필요', daysAgo: 4 },
+  'calendar-demo-6': { result: 'done', actualMinutes: 90, daysAgo: 3 },
+  'calendar-demo-7': { result: 'not_done', actualMinutes: 0, memo: '회의가 길어짐', daysAgo: 2 },
+  'calendar-demo-8': { result: 'done', actualMinutes: 90, daysAgo: 1 },
+  'calendar-demo-9': { result: 'done', actualMinutes: 60, daysAgo: 0 },
+  'calendar-demo-10': { result: 'done', actualMinutes: 85, daysAgo: 2 },
+  'calendar-demo-11': { result: 'done', actualMinutes: 95, daysAgo: 3 },
+  'calendar-demo-14': { result: 'done', actualMinutes: 60, daysAgo: 2 },
+  'calendar-demo-15': { result: 'done', actualMinutes: 90, daysAgo: 1 },
+  'calendar-demo-17': { result: 'done', actualMinutes: 90, daysAgo: 4 },
+  'calendar-demo-18': { result: 'done', actualMinutes: 90, daysAgo: 5 },
+};
+
+let recordsState: ExecutionRecord[] = [];
+let loaded = false;
+let loadedOwner: string | null = null;
+let loadPromise: Promise<ExecutionRecord[]> | undefined;
+const storeListeners = new Set<() => void>();
+const accountListeners = new Set<() => void>();
+
+function notifyAll() {
+  storeListeners.forEach((fn) => fn());
+}
+
+async function resolveOwner(): Promise<string> {
+  try {
+    return (await currentUserId()) ?? GUEST_OWNER;
+  } catch {
+    return GUEST_OWNER;
+  }
+}
+
+async function persistLocalRecords(owner: string, list: readonly ExecutionRecord[]): Promise<void> {
+  try {
+    await AsyncStorage.setItem(storageKeyFor(owner), JSON.stringify(list));
+  } catch {
+    // 저장소 실패 시에도 현재 세션의 상태는 유지해요.
+  }
+}
+
+function buildDemoSeedRecords(): ExecutionRecord[] {
+  const now = Date.now();
+  const baseTemplate = fixtures.executions[0];
+  return Object.entries(DEMO_HISTORY_PROFILE).map(([cardId, profile]) => ({
+    ...baseTemplate,
+    id: `exec-${cardId}`,
+    cardId,
+    result: profile.result,
+    ...(profile.actualMinutes > 0 ? { actualMinutes: profile.actualMinutes } : {}),
+    ...(profile.memo ? { memo: profile.memo } : {}),
+    recordedAt: new Date(now - profile.daysAgo * 86400000).toISOString(),
+  }));
+}
+
+async function loadLocalRecords(owner: string): Promise<ExecutionRecord[]> {
+  try {
+    const raw = await AsyncStorage.getItem(storageKeyFor(owner));
+    if (raw) {
+      const parsed = JSON.parse(raw) as unknown;
+      if (Array.isArray(parsed)) {
+        return parsed.filter((r): r is ExecutionRecord =>
+          Boolean(r && typeof r === 'object' && 'cardId' in r && 'result' in r),
+        );
+      }
+    }
+  } catch {
+    // 손상된 캐시는 무시하고 기본 시드 기록을 불러와요.
+  }
+  return fromFixture(buildDemoSeedRecords());
+}
+
+onAccountChange(() => {
+  loaded = false;
+  loadedOwner = null;
+  loadPromise = undefined;
+  void listExecutionRecords().finally(() => {
+    accountListeners.forEach((fn) => fn());
+  });
+});
+
+/** 로그인·로그아웃으로 계정이 바뀔 때 수행 확인 화면이 다시 불러올 수 있게 알려요. */
+export function onExecutionAccountChange(listener: () => void): () => void {
+  accountListeners.add(listener);
+  return () => {
+    accountListeners.delete(listener);
+  };
+}
+
+/** 캘린더와 수행 확인이 공유하는 `exec_records` 목록을 불러와 동기화해요. */
+export async function listExecutionRecords(options?: {
+  force?: boolean;
+}): Promise<ExecutionRecord[]> {
+  const owner = await resolveOwner();
+  if (!options?.force && loaded && loadedOwner === owner) {
+    return recordsState;
+  }
+  if (loadPromise) return loadPromise;
+
+  loadPromise = (async () => {
+    let next: ExecutionRecord[];
+    if (isExecutionRemote) {
+      const rows = await recordTable.list();
+      next = [...rows].sort((a, b) => b.recordedAt.localeCompare(a.recordedAt));
+    } else {
+      next = await loadLocalRecords(owner);
+    }
+    recordsState = next;
+    loaded = true;
+    loadedOwner = owner;
+    notifyAll();
+    return next;
+  })().finally(() => {
+    loadPromise = undefined;
+  });
+
+  return loadPromise;
+}
+
+/** 수행 확인 기록을 저장하고 캘린더/수행 확인 구독자 전체에 즉시 반영해요. */
+export async function saveExecutionRecords(records: ExecutionRecord[]): Promise<void> {
+  if (
+    records.some((record) => !['done', 'partial', 'not_done', 'unknown'].includes(record.result))
+  ) {
+    throw new Error('수행 상태를 확인해 주세요.');
+  }
+  if (records.length === 0) return;
+
+  const owner = await resolveOwner();
+
+  if (isExecutionRemote) {
+    const existing = await recordTable.list();
+    const byCard = new Map(existing.map((record) => [record.cardId, record]));
+    const normalized = records.map((record) => ({
+      ...record,
+      id: byCard.get(record.cardId)?.id ?? record.id,
+    }));
+    await recordTable.put(normalized);
+    const updatedIds = new Set(normalized.map((r) => r.cardId));
+    recordsState = [
+      ...recordsState.filter((old) => !updatedIds.has(old.cardId)),
+      ...normalized,
+    ].sort((a, b) => b.recordedAt.localeCompare(a.recordedAt));
+    loaded = true;
+    loadedOwner = owner;
+    notifyAll();
+    return;
+  }
+
+  const previous = await listExecutionRecords();
+  const byCard = new Map(previous.map((record) => [record.cardId, record]));
+  const normalized = records.map((record) => ({
+    ...record,
+    id: byCard.get(record.cardId)?.id ?? record.id,
+  }));
+  const updatedIds = new Set(normalized.map((record) => record.cardId));
+  const merged = [...previous.filter((old) => !updatedIds.has(old.cardId)), ...normalized].sort(
+    (a, b) => b.recordedAt.localeCompare(a.recordedAt),
+  );
+  recordsState = await fromFixture(merged);
+  loaded = true;
+  loadedOwner = owner;
+  await persistLocalRecords(owner, recordsState);
+  notifyAll();
+}
+
+/** 캘린더 목록의 원형 체크 토글을 `exec_records`와 양방향 동기화해요. */
+export async function recordQuickTaskDone(cardId: string, done: boolean): Promise<void> {
+  const existing = recordsState.find((r) => r.cardId === cardId);
+  await saveExecutionRecords([
+    {
+      id: existing?.id ?? `exec-${cardId}`,
+      cardId,
+      result: done ? 'done' : 'not_done',
+      ...(existing?.actualMinutes ? { actualMinutes: existing.actualMinutes } : {}),
+      ...(existing?.memo ? { memo: existing.memo } : {}),
+      recordedAt: new Date().toISOString(),
+    },
+  ]);
+}
+
+/** 캘린더와 시간 잡기 시트가 수행 기록 변화를 실시간 구독하도록 제공해요. */
+export function useExecutionRecords(): readonly ExecutionRecord[] {
+  const snapshot = useSyncExternalStore(
+    (notify) => {
+      storeListeners.add(notify);
+      return () => {
+        storeListeners.delete(notify);
+      };
+    },
+    () => recordsState,
+    () => recordsState,
+  );
+
+  useEffect(() => {
+    void listExecutionRecords();
+  }, []);
+
+  return snapshot;
+}
