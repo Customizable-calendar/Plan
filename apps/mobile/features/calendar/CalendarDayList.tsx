@@ -7,7 +7,7 @@ import {
   Text,
   type Account,
 } from '@noteapp/ui';
-import { useMemo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import { Pressable, ScrollView, View } from 'react-native';
 
 import { HiddenTagDisclosure } from './HiddenTagDisclosure';
@@ -26,13 +26,14 @@ function resolveCalendarLabel(calendarId?: string): string {
 }
 
 /** 달력 아래 그날 목록(일정, 할 일, 끝낸 일, 미배정 할 일). 상자 대신 구분선과 색 블록을 써요. */
-export function CalendarDayList({
+export const CalendarDayList = memo(function CalendarDayList({
   day,
   today,
   events,
   dayTasks,
   unscheduledTasks,
   checkedTaskIds,
+  extraBottomPadding = 0,
   onToggleTaskCheck,
   onOpenDaySheet,
   onSelectTask,
@@ -46,6 +47,7 @@ export function CalendarDayList({
   dayTasks: readonly Card[];
   unscheduledTasks: readonly Card[];
   checkedTaskIds: ReadonlySet<string>;
+  extraBottomPadding?: number;
   onToggleTaskCheck: (task: Card) => void;
   onOpenDaySheet: (day: string, initialHour?: number, initialTab?: 'agenda' | 'add') => void;
   onSelectTask: (task: Card) => void;
@@ -78,7 +80,11 @@ export function CalendarDayList({
   const scheduleCount = events.length + suggestedDayTasks.length;
 
   return (
-    <ScrollView className="flex-1" contentContainerClassName="gap-2.5 px-4 pb-28 pt-3">
+    <ScrollView
+      className="flex-1"
+      contentContainerClassName="gap-2.5 px-4 pt-3"
+      contentContainerStyle={{ paddingBottom: 112 + extraBottomPadding }}
+    >
       <View className="flex-row items-baseline justify-between gap-2">
         <View className="flex-row items-baseline gap-2">
           <Text accessibilityRole="header" className="text-lg font-bold text-foreground">
@@ -280,4 +286,4 @@ export function CalendarDayList({
       ) : null}
     </ScrollView>
   );
-}
+});
