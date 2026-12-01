@@ -1,7 +1,7 @@
 import type { CalendarEvent, Card } from '@noteapp/shared';
 import { Icon, Text, useHourHeight } from '@noteapp/ui';
 import { SparklesIcon } from 'lucide-react-native';
-import { useMemo } from 'react';
+import { memo, useMemo } from 'react';
 import { Pressable, View } from 'react-native';
 
 import { dayKey, shiftDay, splitTitleAndTags, timeLabel, TIMEZONE } from './model';
@@ -22,7 +22,7 @@ function currentSeoulHour(): number {
   return hour + minute / 60;
 }
 
-export function CalendarTimeline({
+export const CalendarTimeline = memo(function CalendarTimeline({
   days,
   events,
   tasks,
@@ -41,8 +41,8 @@ export function CalendarTimeline({
   onSelectSlot?: (day: string, hour?: number) => void;
   onSelectTask?: (task: Card) => void;
 }) {
-  const today = dayKey(new Date());
-  const nowHour = currentSeoulHour();
+  const today = useMemo(() => dayKey(new Date()), []);
+  const nowHour = useMemo(() => currentSeoulHour(), []);
   const baseHourHeight = useHourHeight();
 
   const { allDayColumns, hasAllDay, columns, earliest, latest } = useMemo(() => {
@@ -310,4 +310,4 @@ export function CalendarTimeline({
       </View>
     </View>
   );
-}
+});

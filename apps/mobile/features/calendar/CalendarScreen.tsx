@@ -24,8 +24,16 @@ import {
   PencilLineIcon,
   PlusIcon,
 } from 'lucide-react-native';
-import { useCallback, useMemo, useState } from 'react';
-import { PanResponder, Pressable, ScrollView, View } from 'react-native';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Animated,
+  type LayoutChangeEvent,
+  PanResponder,
+  Platform,
+  Pressable,
+  ScrollView,
+  View,
+} from 'react-native';
 
 import { CalendarDayList } from './CalendarDayList';
 import { CalendarDaySheet } from './CalendarDaySheet';
@@ -66,15 +74,18 @@ const EMPTY_EVENTS: CalendarEvent[] = [];
 const EMPTY_TASKS: Card[] = [];
 
 const HANDLE_HEIGHT = 24;
-const MONTH_HEADER_HEIGHT = 22;
-const COMPACT_ROW_HEIGHT = 44;
-const MONTH_TOP_PAD = 8;
+const MONTH_HEADER_HEIGHT = 24;
+const COMPACT_ROW_HEIGHT = 45;
+const MONTH_TOP_PAD = 12;
 const EXPAND_GRID_EXTRA_PX = 64;
 const SNAP_TOP_RATIO = 0.14;
 const SNAP_BOTTOM_RATIO = 0.84;
 const SNAP_TOP_MIN_PX = 76;
 const SNAP_BOTTOM_MIN_PX = 96;
 const DRAG_THRESHOLD_PX = 5;
+const USE_NATIVE_DRIVER = Platform.OS !== 'web';
+
+const MemoMonthGrid = memo(MonthGrid);
 
 /** MonthGrid 헤더(일~토)에 맞춰 일요일 시작 주간 배열을 만들어요. */
 function buildSundayMonthWeeks(monthStart: string): string[][] {
@@ -89,38 +100,67 @@ function buildSundayMonthWeeks(monthStart: string): string[][] {
 function createSplitPanResponder({
   restingTopHeight,
   usableHeight,
-  onStart,
-  onMove,
-  onEnd,
+  splitYAnim,
+  onTapCycle,
+  onSnapDay,
+  onSnapMonth,
+  onSnapDual,
   onCancel,
 }: {
   restingTopHeight: number;
   usableHeight: number;
-  onStart: (start: number) => void;
-  onMove: (next: number) => void;
-  onEnd: (finalHeight: number, vy: number, moved: boolean) => void;
+  splitYAnim: Animated.Value;
+  onTapCycle: () => void;
+  onSnapDay: () => void;
+  onSnapMonth: (usable: number) => void;
+  onSnapDual: (ratio: number, targetY: number) => void;
   onCancel: () => void;
 }) {
   let maxAbsDy = 0;
+  let dragStartY = restingTopHeight;
   return PanResponder.create({
     onStartShouldSetPanResponder: () => true,
     onMoveShouldSetPanResponder: () => true,
     onPanResponderTerminationRequest: () => false,
+    onShouldBlockNativeResponder: () => true,
     onPanResponderGrant: () => {
       maxAbsDy = 0;
-      onStart(restingTopHeight);
+      dragStartY = restingTopHeight;
+      splitYAnim.stopAnimation((val) => {
+        if (typeof val === 'number') dragStartY = val;
+      });
     },
     onPanResponderMove: (_, g) => {
       const absDy = Math.abs(g.dy);
       if (absDy > maxAbsDy) maxAbsDy = absDy;
       if (maxAbsDy < DRAG_THRESHOLD_PX) return;
-      const next = Math.max(0, Math.min(usableHeight, Math.round(restingTopHeight + g.dy)));
-      onMove(next);
+      const next = Math.max(0, Math.min(usableHeight, Math.round(dragStartY + g.dy)));
+      splitYAnim.setValue(next);
     },
     onPanResponderRelease: (_, g) => {
-      const moved = maxAbsDy >= DRAG_THRESHOLD_PX;
-      const finalHeight = Math.max(0, Math.min(usableHeight, Math.round(restingTopHeight + g.dy)));
-      onEnd(finalHeight, g.vy, moved);
+      if (maxAbsDy < DRAG_THRESHOLD_PX) {
+        onTapCycle();
+        return;
+      }
+      const finalHeight = Math.max(0, Math.min(usableHeight, Math.round(dragStartY + g.dy)));
+      const topSnapPx = Math.max(SNAP_TOP_MIN_PX, usableHeight * SNAP_TOP_RATIO);
+      const bottomSnapPx = Math.max(SNAP_BOTTOM_MIN_PX, usableHeight * (1 - SNAP_BOTTOM_RATIO));
+      if (finalHeight <= topSnapPx || (g.vy < -0.9 && finalHeight < usableHeight * 0.35)) {
+        onSnapDay();
+        return;
+      }
+      if (
+        usableHeight - finalHeight <= bottomSnapPx ||
+        (g.vy > 0.9 && finalHeight > usableHeight * 0.65)
+      ) {
+        onSnapMonth(usableHeight);
+        return;
+      }
+      const ratio = Math.min(
+        SNAP_BOTTOM_RATIO,
+        Math.max(SNAP_TOP_RATIO, finalHeight / usableHeight),
+      );
+      onSnapDual(ratio, Math.round(ratio * usableHeight));
     },
     onPanResponderTerminate: () => {
       onCancel();
@@ -136,12 +176,11 @@ export function CalendarScreen() {
     }, []),
   );
 
-  const today = dayKey(new Date());
+  const today = useMemo(() => dayKey(new Date()), []);
   const [day, setDay] = useState(() => dayKey(new Date()));
   const [layoutMode, setLayoutMode] = useState<LayoutMode>('dual');
   const [splitHeight, setSplitHeight] = useState(0);
   const [splitRatio, setSplitRatio] = useState<number | null>(null);
-  const [dragHeight, setDragHeight] = useState<number | null>(null);
   const [contentTab, setContentTab] = useState<ContentTab>('목록');
   const [timelineSpan, setTimelineSpan] = useState<TimelineSpan>('day');
   const [fullDay, setFullDay] = useState(false);
@@ -190,57 +229,98 @@ export function CalendarScreen() {
         : splitRatio !== null
           ? Math.round(Math.min(usableHeight, Math.max(0, splitRatio * usableHeight)))
           : defaultDualHeight;
-  const isDragging = dragHeight !== null;
-  const activeTopHeight = isDragging ? dragHeight : restingTopHeight;
-  const showMonthPane = isDragging ? activeTopHeight > 4 : layoutMode !== 'day';
-  const showBottomPane = isDragging ? usableHeight - activeTopHeight > 4 : layoutMode !== 'month';
   const isCompactGrid =
-    !(layoutMode === 'month' && !isDragging) &&
-    activeTopHeight < compactCalendarHeight + EXPAND_GRID_EXTRA_PX;
+    layoutMode !== 'month' && restingTopHeight < compactCalendarHeight + EXPAND_GRID_EXTRA_PX;
+
+  const [splitYAnim] = useState(() => new Animated.Value(0));
+  const hasMeasuredSplitRef = useRef(false);
+  const layoutModeRef = useRef<LayoutMode>(layoutMode);
+
+  const animateSplitTo = useCallback(
+    (toValue: number, immediate = false) => {
+      splitYAnim.stopAnimation();
+      if (immediate) {
+        splitYAnim.setValue(toValue);
+        return;
+      }
+      Animated.spring(splitYAnim, {
+        toValue,
+        useNativeDriver: USE_NATIVE_DRIVER,
+        tension: 220,
+        friction: 26,
+        overshootClamping: true,
+      }).start();
+    },
+    [splitYAnim],
+  );
+
+  useEffect(() => {
+    layoutModeRef.current = layoutMode;
+    if (!hasMeasuredSplitRef.current) {
+      splitYAnim.setValue(restingTopHeight);
+      if (splitHeight > 0) {
+        hasMeasuredSplitRef.current = true;
+      }
+      return;
+    }
+    animateSplitTo(restingTopHeight);
+  }, [animateSplitTo, layoutMode, restingTopHeight, splitHeight, splitYAnim]);
+
+  const handleTapCycle = useCallback(() => {
+    setSplitRatio(null);
+    setLayoutMode((m) => NEXT_LAYOUT[m]);
+  }, []);
+
+  const handleSnapDay = useCallback(() => {
+    setLayoutMode('day');
+    setSplitRatio(null);
+    animateSplitTo(0);
+  }, [animateSplitTo]);
+
+  const handleSnapMonth = useCallback(
+    (usable: number) => {
+      setLayoutMode('month');
+      setSplitRatio(null);
+      animateSplitTo(usable);
+    },
+    [animateSplitTo],
+  );
+
+  const handleSnapDual = useCallback(
+    (ratio: number, targetY: number) => {
+      setLayoutMode('dual');
+      setSplitRatio(ratio);
+      animateSplitTo(targetY);
+    },
+    [animateSplitTo],
+  );
+
+  const handleDragCancel = useCallback(() => {
+    animateSplitTo(restingTopHeight);
+  }, [animateSplitTo, restingTopHeight]);
 
   const splitPanResponder = useMemo(
     () =>
       createSplitPanResponder({
         restingTopHeight,
         usableHeight,
-        onStart: (start) => {
-          setDragHeight(start);
-        },
-        onMove: (next) => {
-          setDragHeight(next);
-        },
-        onEnd: (finalHeight, vy, moved) => {
-          setDragHeight(null);
-          if (!moved) {
-            setSplitRatio(null);
-            setLayoutMode((m) => NEXT_LAYOUT[m]);
-            return;
-          }
-          const topSnapPx = Math.max(SNAP_TOP_MIN_PX, usableHeight * SNAP_TOP_RATIO);
-          const bottomSnapPx = Math.max(SNAP_BOTTOM_MIN_PX, usableHeight * (1 - SNAP_BOTTOM_RATIO));
-          if (finalHeight <= topSnapPx || (vy < -0.9 && finalHeight < usableHeight * 0.35)) {
-            setLayoutMode('day');
-            setSplitRatio(null);
-            return;
-          }
-          if (
-            usableHeight - finalHeight <= bottomSnapPx ||
-            (vy > 0.9 && finalHeight > usableHeight * 0.65)
-          ) {
-            setLayoutMode('month');
-            setSplitRatio(null);
-            return;
-          }
-          setLayoutMode('dual');
-          setSplitRatio(
-            Math.min(SNAP_BOTTOM_RATIO, Math.max(SNAP_TOP_RATIO, finalHeight / usableHeight)),
-          );
-        },
-        onCancel: () => {
-          setDragHeight(null);
-        },
+        splitYAnim,
+        onTapCycle: handleTapCycle,
+        onSnapDay: handleSnapDay,
+        onSnapMonth: handleSnapMonth,
+        onSnapDual: handleSnapDual,
+        onCancel: handleDragCancel,
       }),
-    [restingTopHeight, usableHeight],
+    [
+      handleDragCancel,
+      handleSnapDay,
+      handleSnapDual,
+      handleSnapMonth,
+      handleTapCycle,
+      restingTopHeight,
+      splitYAnim,
+      usableHeight,
+    ],
   );
 
   const monthEventsByDay = useMemo(
@@ -325,41 +405,93 @@ export function CalendarScreen() {
     [events, sheetTarget],
   );
 
-  const openDaySheet = (targetDay: string, initialHour?: number, initialTab?: 'agenda' | 'add') => {
-    setDay(targetDay);
-    setSheetTarget({ day: targetDay, initialHour, initialTab });
-  };
+  const openDaySheet = useCallback(
+    (targetDay: string, initialHour?: number, initialTab?: 'agenda' | 'add') => {
+      setDay(targetDay);
+      setSheetTarget({ day: targetDay, initialHour, initialTab });
+    },
+    [],
+  );
 
-  const openTagGraph = (tag?: string) => {
+  const openTagGraph = useCallback((tag?: string) => {
     setCandidateTask(undefined);
     setSheetTarget(undefined);
     setGraphFocusTag(tag);
     setShowHashtags(true);
-  };
+  }, []);
 
-  const handleToggleTaskCheck = (task: Card) => {
-    if (task.status === 'suggested') {
-      void confirmTask(task.id);
-      return;
-    }
-    const nextDone = !checkedTaskIds.has(task.id);
-    void recordQuickTaskDone(task.id, nextDone);
-  };
+  const handleToggleTaskCheck = useCallback(
+    (task: Card) => {
+      if (task.status === 'suggested') {
+        void confirmTask(task.id);
+        return;
+      }
+      const nextDone = !checkedTaskIds.has(task.id);
+      void recordQuickTaskDone(task.id, nextDone);
+    },
+    [checkedTaskIds],
+  );
 
-  const handleSelectMonthDate = (dateNum: number) => {
-    const nextDay = `${month}-${String(dateNum).padStart(2, '0')}`;
+  const handleSelectMonthDate = useCallback(
+    (dateNum: number) => {
+      const nextDay = `${month}-${String(dateNum).padStart(2, '0')}`;
+      setDay(nextDay);
+      if (layoutModeRef.current === 'month') {
+        setLayoutMode('dual');
+        setSplitRatio(null);
+      }
+    },
+    [month],
+  );
+
+  const handleLongPressMonthDate = useCallback(
+    (dateNum: number) => {
+      const nextDay = `${month}-${String(dateNum).padStart(2, '0')}`;
+      setDay(nextDay);
+      setQuickMenuDay(nextDay);
+    },
+    [month],
+  );
+
+  const handleJumpToday = useCallback(() => {
+    setDay(today);
+  }, [today]);
+
+  const handleOpenExecution = useCallback(() => {
+    router.push({ pathname: '/execution', params: { date: day } });
+  }, [day]);
+
+  const handleSelectTimelineDayHeader = useCallback((nextDay: string) => {
     setDay(nextDay);
-    if (layoutMode === 'month') {
+    setTimelineSpan('day');
+  }, []);
+
+  const handleSelectTimelineSlot = useCallback(
+    (targetDay: string, hr?: number) => {
+      openDaySheet(targetDay, hr);
+    },
+    [openDaySheet],
+  );
+
+  const handleChangeContentTab = useCallback((next: string) => {
+    setContentTab(next as ContentTab);
+    if (layoutModeRef.current === 'month') {
       setLayoutMode('dual');
       setSplitRatio(null);
     }
-  };
+  }, []);
 
-  const handleLongPressMonthDate = (dateNum: number) => {
-    const nextDay = `${month}-${String(dateNum).padStart(2, '0')}`;
-    setDay(nextDay);
-    setQuickMenuDay(nextDay);
-  };
+  const handleSplitLayout = useCallback((e: LayoutChangeEvent) => {
+    const nextH = Math.round(e.nativeEvent.layout.height);
+    if (nextH > 0) {
+      setSplitHeight((prev) => (Math.abs(nextH - prev) > 1 ? nextH : prev));
+    }
+  }, []);
+
+  const selectedMonthDate = day.startsWith(month) ? Number(day.slice(-2)) : undefined;
+  const todayMonthDate = today.startsWith(month) ? Number(today.slice(-2)) : undefined;
+  const singleDayList = useMemo(() => [day], [day]);
+  const timelineDays = timelineSpan === 'week' ? currentWeekDays : singleDayList;
 
   const quickMenuActions = quickMenuDay
     ? [
@@ -431,7 +563,7 @@ export function CalendarScreen() {
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="오늘 날짜로 이동"
-                onPress={() => setDay(today)}
+                onPress={handleJumpToday}
                 className="px-1.5 py-1"
               >
                 <Text
@@ -486,20 +618,14 @@ export function CalendarScreen() {
               <SegmentTabs
                 items={['목록', '시간표']}
                 active={contentTab}
-                onChange={(next) => {
-                  setContentTab(next as ContentTab);
-                  if (layoutMode === 'month') {
-                    setLayoutMode('dual');
-                    setSplitRatio(null);
-                  }
-                }}
+                onChange={handleChangeContentTab}
               />
             </View>
             {day !== today ? (
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="오늘로 이동"
-                onPress={() => setDay(today)}
+                onPress={handleJumpToday}
                 className="h-8 items-center justify-center rounded-full border border-primary/30 bg-primary-soft/60 px-3 active:bg-primary-soft"
               >
                 <Text className="text-xs font-bold text-primary-soft-foreground">오늘</Text>
@@ -546,157 +672,165 @@ export function CalendarScreen() {
         ) : null}
 
         <View
-          className={isDragging ? 'flex-1 overflow-hidden select-none' : 'flex-1 overflow-hidden'}
-          onLayout={(e) => {
-            const nextH = Math.round(e.nativeEvent.layout.height);
-            if (nextH > 0 && Math.abs(nextH - splitHeight) > 1) {
-              setSplitHeight(nextH);
-            }
-          }}
+          className="relative flex-1 overflow-hidden bg-background"
+          onLayout={handleSplitLayout}
         >
-          {showMonthPane ? (
-            <View
-              className={
-                layoutMode === 'month' && !isDragging
-                  ? 'flex-1 overflow-hidden px-2 pt-2'
-                  : 'overflow-hidden px-2 pt-2'
-              }
-              style={
-                layoutMode === 'month' && !isDragging ? undefined : { height: activeTopHeight }
-              }
-            >
-              <MonthGrid
-                weeks={monthGridWeeks}
-                selected={day.startsWith(month) ? Number(day.slice(-2)) : undefined}
-                today={today.startsWith(month) ? Number(today.slice(-2)) : undefined}
-                compact={isCompactGrid}
-                onSelect={handleSelectMonthDate}
-                onLongPress={handleLongPressMonthDate}
-              />
-            </View>
-          ) : null}
-
           <View
-            {...splitPanResponder.panHandlers}
-            accessibilityRole="adjustable"
-            accessibilityLabel="달력 높이 조절 손잡이"
-            accessibilityHint="위아래로 끌어 달력과 목록 비율을 조절하거나 눌러서 보기를 바꿉니다"
-            className={
-              isDragging
-                ? 'cursor-row-resize touch-none select-none bg-primary-soft/50'
-                : 'cursor-row-resize touch-none select-none'
-            }
+            className="flex-1 bg-background"
+            style={{ paddingBottom: HANDLE_HEIGHT }}
+            pointerEvents={layoutMode === 'day' ? 'none' : 'auto'}
           >
-            <View pointerEvents="none">
-              <DualHandle />
-            </View>
+            <ScrollView
+              scrollEnabled={layoutMode === 'month'}
+              showsVerticalScrollIndicator={false}
+              className="flex-1"
+              contentContainerStyle={{ width: '100%' }}
+            >
+              <View className="w-full px-2 pt-2">
+                <MemoMonthGrid
+                  weeks={monthGridWeeks}
+                  selected={selectedMonthDate}
+                  today={todayMonthDate}
+                  compact={isCompactGrid}
+                  onSelect={handleSelectMonthDate}
+                  onLongPress={handleLongPressMonthDate}
+                />
+              </View>
+            </ScrollView>
           </View>
 
-          {showBottomPane ? (
-            <View className="flex-1 overflow-hidden">
-              {contentTab === '목록' ? (
-                <CalendarDayList
-                  day={day}
-                  today={today}
-                  events={selectedDayEvents}
-                  dayTasks={selectedDayTasks}
-                  unscheduledTasks={unscheduledTasks}
-                  checkedTaskIds={checkedTaskIds}
-                  onToggleTaskCheck={handleToggleTaskCheck}
-                  onOpenDaySheet={openDaySheet}
-                  onSelectTask={setCandidateTask}
-                  onPressTag={openTagGraph}
-                  onJumpToday={() => setDay(today)}
-                  onOpenExecution={() =>
-                    router.push({ pathname: '/execution', params: { date: day } })
-                  }
-                />
-              ) : (
-                <ScrollView className="flex-1" contentContainerClassName="pb-24">
-                  <View className="flex-row flex-wrap items-center justify-between gap-2 px-4 pb-2 pt-3">
-                    <View className="flex-row items-center gap-1">
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={timelineSpan === 'week' ? '이전 주' : '이전 날'}
-                        onPress={() => setDay(shiftDay(day, timelineSpan === 'week' ? -7 : -1))}
-                        className="h-8 w-8 items-center justify-center rounded-md active:bg-muted"
-                      >
-                        <Icon as={ChevronLeftIcon} size={16} className="text-foreground" />
-                      </Pressable>
-                      <Text
-                        accessibilityRole="header"
-                        className="text-base font-bold text-foreground"
-                      >
-                        {timetableLabel}
-                      </Text>
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={timelineSpan === 'week' ? '다음 주' : '다음 날'}
-                        onPress={() => setDay(shiftDay(day, timelineSpan === 'week' ? 7 : 1))}
-                        className="h-8 w-8 items-center justify-center rounded-md active:bg-muted"
-                      >
-                        <Icon as={ChevronRightIcon} size={16} className="text-foreground" />
-                      </Pressable>
-                    </View>
+          <Animated.View
+            style={{
+              position: 'absolute',
+              top: 0,
+              left: 0,
+              right: 0,
+              zIndex: 10,
+              height: splitHeight > 0 ? splitHeight : '100%',
+              transform: [{ translateY: splitYAnim }],
+            }}
+          >
+            <View className="flex-1 bg-background">
+              <View
+                {...splitPanResponder.panHandlers}
+                hitSlop={{ top: 10, bottom: 10, left: 0, right: 0 }}
+                accessibilityRole="adjustable"
+                accessibilityLabel="달력 높이 조절 손잡이"
+                accessibilityHint="위아래로 끌어 달력과 목록 비율을 조절하거나 눌러서 보기를 바꿉니다"
+                className="cursor-row-resize touch-none select-none"
+              >
+                <View pointerEvents="none">
+                  <DualHandle />
+                </View>
+              </View>
 
-                    <View className="flex-row items-center gap-2">
-                      <Pressable
-                        accessibilityRole="button"
-                        onPress={() => setTimelineSpan((s) => (s === 'day' ? 'week' : 'day'))}
-                        className="rounded-full border border-border bg-background px-2.5 py-1"
-                      >
-                        <Text className="text-xs font-semibold text-foreground">
-                          {timelineSpan === 'day' ? '주간 보기' : '일간 보기'}
-                        </Text>
-                      </Pressable>
-                      <Pressable
-                        accessibilityRole="button"
-                        onPress={() => setFullDay((v) => !v)}
-                        className={`rounded-full border px-2.5 py-1 ${fullDay ? 'border-primary bg-primary-soft' : 'border-border bg-background'}`}
-                      >
-                        <Text
-                          className={`text-xs font-semibold ${fullDay ? 'text-primary-soft-foreground' : 'text-foreground'}`}
-                        >
-                          {fullDay ? '07~22시' : '24시간'}
-                        </Text>
-                      </Pressable>
-                      <Pressable
-                        accessibilityRole="button"
-                        onPress={() => openDaySheet(day, undefined, 'agenda')}
-                        hitSlop={6}
-                      >
-                        <Text className="text-xs font-bold text-primary">상세</Text>
-                      </Pressable>
-                    </View>
-                  </View>
-
-                  {layoutMode === 'day' && timelineSpan === 'day' ? (
-                    <View className="px-4 pb-2">
-                      <WeekStrip
-                        days={weekStripDays}
-                        selected={selectedWeekIdx}
-                        onSelect={(idx) => setDay(currentWeekDays[idx])}
-                      />
-                    </View>
-                  ) : null}
-
-                  <CalendarTimeline
-                    days={timelineSpan === 'week' ? currentWeekDays : [day]}
-                    events={events}
-                    tasks={tasks}
-                    compact={timelineSpan === 'week'}
-                    fullDay={fullDay}
-                    onSelectDayHeader={(nextDay) => {
-                      setDay(nextDay);
-                      setTimelineSpan('day');
-                    }}
-                    onSelectSlot={(targetDay, hr) => openDaySheet(targetDay, hr)}
+              <View
+                className="flex-1 overflow-hidden bg-background"
+                pointerEvents={layoutMode === 'month' ? 'none' : 'auto'}
+              >
+                {contentTab === '목록' ? (
+                  <CalendarDayList
+                    day={day}
+                    today={today}
+                    events={selectedDayEvents}
+                    dayTasks={selectedDayTasks}
+                    unscheduledTasks={unscheduledTasks}
+                    checkedTaskIds={checkedTaskIds}
+                    extraBottomPadding={restingTopHeight}
+                    onToggleTaskCheck={handleToggleTaskCheck}
+                    onOpenDaySheet={openDaySheet}
                     onSelectTask={setCandidateTask}
+                    onPressTag={openTagGraph}
+                    onJumpToday={handleJumpToday}
+                    onOpenExecution={handleOpenExecution}
                   />
-                </ScrollView>
-              )}
+                ) : (
+                  <ScrollView
+                    className="flex-1"
+                    contentContainerStyle={{ paddingBottom: restingTopHeight + 96 }}
+                  >
+                    <View className="flex-row flex-wrap items-center justify-between gap-2 px-4 pb-2 pt-3">
+                      <View className="flex-row items-center gap-1">
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={timelineSpan === 'week' ? '이전 주' : '이전 날'}
+                          onPress={() => setDay(shiftDay(day, timelineSpan === 'week' ? -7 : -1))}
+                          className="h-8 w-8 items-center justify-center rounded-md active:bg-muted"
+                        >
+                          <Icon as={ChevronLeftIcon} size={16} className="text-foreground" />
+                        </Pressable>
+                        <Text
+                          accessibilityRole="header"
+                          className="text-base font-bold text-foreground"
+                        >
+                          {timetableLabel}
+                        </Text>
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={timelineSpan === 'week' ? '다음 주' : '다음 날'}
+                          onPress={() => setDay(shiftDay(day, timelineSpan === 'week' ? 7 : 1))}
+                          className="h-8 w-8 items-center justify-center rounded-md active:bg-muted"
+                        >
+                          <Icon as={ChevronRightIcon} size={16} className="text-foreground" />
+                        </Pressable>
+                      </View>
+
+                      <View className="flex-row items-center gap-2">
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() => setTimelineSpan((s) => (s === 'day' ? 'week' : 'day'))}
+                          className="rounded-full border border-border bg-background px-2.5 py-1"
+                        >
+                          <Text className="text-xs font-semibold text-foreground">
+                            {timelineSpan === 'day' ? '주간 보기' : '일간 보기'}
+                          </Text>
+                        </Pressable>
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() => setFullDay((v) => !v)}
+                          className={`rounded-full border px-2.5 py-1 ${fullDay ? 'border-primary bg-primary-soft' : 'border-border bg-background'}`}
+                        >
+                          <Text
+                            className={`text-xs font-semibold ${fullDay ? 'text-primary-soft-foreground' : 'text-foreground'}`}
+                          >
+                            {fullDay ? '07~22시' : '24시간'}
+                          </Text>
+                        </Pressable>
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() => openDaySheet(day, undefined, 'agenda')}
+                          hitSlop={6}
+                        >
+                          <Text className="text-xs font-bold text-primary">상세</Text>
+                        </Pressable>
+                      </View>
+                    </View>
+
+                    {layoutMode === 'day' && timelineSpan === 'day' ? (
+                      <View className="px-4 pb-2">
+                        <WeekStrip
+                          days={weekStripDays}
+                          selected={selectedWeekIdx}
+                          onSelect={(idx) => setDay(currentWeekDays[idx])}
+                        />
+                      </View>
+                    ) : null}
+
+                    <CalendarTimeline
+                      days={timelineDays}
+                      events={events}
+                      tasks={tasks}
+                      compact={timelineSpan === 'week'}
+                      fullDay={fullDay}
+                      onSelectDayHeader={handleSelectTimelineDayHeader}
+                      onSelectSlot={handleSelectTimelineSlot}
+                      onSelectTask={setCandidateTask}
+                    />
+                  </ScrollView>
+                )}
+              </View>
             </View>
-          ) : null}
+          </Animated.View>
         </View>
 
         <Pressable
