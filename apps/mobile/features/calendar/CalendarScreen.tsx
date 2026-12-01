@@ -416,74 +416,96 @@ export function CalendarScreen() {
   return (
     <View className="flex-1 bg-background">
       <View className="mx-auto w-full max-w-[960px] flex-1">
-        <View className="h-14 flex-row items-center gap-1.5 border-b border-border px-3">
-          <View className="flex-1 flex-row items-center gap-0.5">
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="이전 달"
-              onPress={() => setDay(shiftMonth(monthStart, -1))}
-              hitSlop={6}
-              className="h-9 w-7 items-center justify-center rounded-md active:bg-muted"
-            >
-              <Icon as={ChevronLeftIcon} size={18} className="text-foreground" />
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="오늘 날짜로 이동"
-              onPress={() => setDay(today)}
-              className="px-1 py-1"
-            >
-              <Text accessibilityRole="header" className="text-base font-bold text-foreground">
-                {yearNum}. {String(monthNum).padStart(2, '0')}
-              </Text>
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="다음 달"
-              onPress={() => setDay(shiftMonth(monthStart, 1))}
-              hitSlop={6}
-              className="h-9 w-7 items-center justify-center rounded-md active:bg-muted"
-            >
-              <Icon as={ChevronRightIcon} size={18} className="text-foreground" />
-            </Pressable>
+        <View className="gap-1.5 border-b border-border px-3 pb-2 pt-1.5">
+          <View className="min-h-[38px] flex-row items-center justify-between gap-2">
+            <View className="shrink-0 flex-row items-center gap-0.5">
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="이전 달"
+                onPress={() => setDay(shiftMonth(monthStart, -1))}
+                hitSlop={6}
+                className="h-9 w-8 items-center justify-center rounded-md active:bg-muted"
+              >
+                <Icon as={ChevronLeftIcon} size={18} className="text-foreground" />
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="오늘 날짜로 이동"
+                onPress={() => setDay(today)}
+                className="px-1.5 py-1"
+              >
+                <Text
+                  numberOfLines={1}
+                  accessibilityRole="header"
+                  className="text-base font-bold text-foreground"
+                >
+                  {yearNum}. {String(monthNum).padStart(2, '0')}
+                </Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="다음 달"
+                onPress={() => setDay(shiftMonth(monthStart, 1))}
+                hitSlop={6}
+                className="h-9 w-8 items-center justify-center rounded-md active:bg-muted"
+              >
+                <Icon as={ChevronRightIcon} size={18} className="text-foreground" />
+              </Pressable>
+            </View>
+
+            <View className="shrink-0 flex-row items-center gap-1.5">
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="해시태그 연결망"
+                onPress={() => openTagGraph()}
+                className="h-9 w-9 items-center justify-center rounded-md active:bg-muted"
+              >
+                <Icon as={HashIcon} size={19} className="text-foreground" />
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={testMode ? '테스트 모드 끄기' : '테스트 모드 켜기'}
+                onPress={toggleCalendarTestMode}
+                className={`h-8 items-center justify-center rounded-full border px-2.5 ${
+                  testMode ? 'border-primary bg-primary-soft' : 'border-border bg-background'
+                }`}
+              >
+                <Text
+                  className={`text-xs font-semibold ${
+                    testMode ? 'text-primary-soft-foreground' : 'text-muted-foreground'
+                  }`}
+                >
+                  {testMode ? '테스트 중' : '테스트'}
+                </Text>
+              </Pressable>
+            </View>
           </View>
 
-          <SegmentTabs
-            items={['목록', '시간표']}
-            active={contentTab}
-            onChange={(next) => {
-              setContentTab(next as ContentTab);
-              if (layoutMode === 'month') {
-                setLayoutMode('dual');
-                setSplitRatio(null);
-              }
-            }}
-          />
-
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="해시태그 연결망"
-            onPress={() => openTagGraph()}
-            className="h-9 w-9 items-center justify-center rounded-md active:bg-muted"
-          >
-            <Icon as={HashIcon} size={19} className="text-foreground" />
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={testMode ? '테스트 모드 끄기' : '테스트 모드 켜기'}
-            onPress={toggleCalendarTestMode}
-            className={`h-8 items-center justify-center rounded-full border px-2.5 ${
-              testMode ? 'border-primary bg-primary-soft' : 'border-border bg-background'
-            }`}
-          >
-            <Text
-              className={`text-xs font-semibold ${
-                testMode ? 'text-primary-soft-foreground' : 'text-muted-foreground'
-              }`}
-            >
-              {testMode ? '테스트 중' : '테스트'}
-            </Text>
-          </Pressable>
+          <View className="flex-row items-center justify-between gap-2">
+            <View className="shrink-0">
+              <SegmentTabs
+                items={['목록', '시간표']}
+                active={contentTab}
+                onChange={(next) => {
+                  setContentTab(next as ContentTab);
+                  if (layoutMode === 'month') {
+                    setLayoutMode('dual');
+                    setSplitRatio(null);
+                  }
+                }}
+              />
+            </View>
+            {day !== today ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="오늘로 이동"
+                onPress={() => setDay(today)}
+                className="h-8 items-center justify-center rounded-full border border-primary/30 bg-primary-soft/60 px-3 active:bg-primary-soft"
+              >
+                <Text className="text-xs font-bold text-primary-soft-foreground">오늘</Text>
+              </Pressable>
+            ) : null}
+          </View>
         </View>
 
         {testMode ? (
