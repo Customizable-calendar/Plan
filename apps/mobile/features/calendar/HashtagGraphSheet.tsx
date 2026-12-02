@@ -1,13 +1,11 @@
-import type { CalendarEvent, Card, TagCategory } from '@noteapp/shared';
+import type { CalendarEvent, Card } from '@noteapp/shared';
 import { Button, DaySectionTitle, Icon, Input, RailCard, SegmentTabs, Text } from '@noteapp/ui';
 import { XIcon } from 'lucide-react-native';
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Modal, Pressable, ScrollView, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { listTagCategories } from '@/lib/tag-categories';
-
-import { embedTagsWithLocalModel, useLocalEmbeddingModel } from './embeddingEngine';
+import { useCalendarTagSimilarity } from './embeddingEngine';
 import { computeSemanticLinks } from './embeddingMath';
 import { EmbeddingModelCard } from './EmbeddingModelCard';
 import { HiddenTagDisclosure } from './HiddenTagDisclosure';
@@ -79,23 +77,7 @@ export function HashtagGraphSheet({
   const [backboneOnly, setBackboneOnly] = useState(true);
   const [zoomIndex, setZoomIndex] = useState(1);
   const [query, setQuery] = useState('');
-  const [modelVectors, setModelVectors] = useState<Map<string, Float32Array> | null>(null);
-  const [categories, setCategories] = useState<TagCategory[]>([]);
   const [categoryVersion, setCategoryVersion] = useState(0);
-  const embeddingModel = useLocalEmbeddingModel();
-
-  useEffect(() => {
-    let active = true;
-    void listTagCategories().then(
-      (list) => {
-        if (active) setCategories(list);
-      },
-      () => {},
-    );
-    return () => {
-      active = false;
-    };
-  }, [categoryVersion]);
 
   const rawItems = useMemo(
     () => [
@@ -133,38 +115,10 @@ export function HashtagGraphSheet({
     [itemsWithTags],
   );
 
-  const tagContextInputs = useMemo(() => {
-    const titlesByTag = new Map<string, string[]>();
-    for (const item of items) {
-      for (const tag of item.tags ?? []) {
-        const list = titlesByTag.get(tag) ?? [];
-        if (list.length < 3) {
-          list.push(item.title);
-          titlesByTag.set(tag, list);
-        }
-      }
-    }
-    return [...titlesByTag.entries()].map(([tag, titles]) => ({
-      tag,
-      contextText: titles.join(' '),
-    }));
-  }, [items]);
-
-  useEffect(() => {
-    if (!embeddingModel.downloaded || tagContextInputs.length === 0) return;
-    let active = true;
-    void embedTagsWithLocalModel(tagContextInputs).then(
-      (vecs) => {
-        if (active) setModelVectors(vecs);
-      },
-      () => {},
-    );
-    return () => {
-      active = false;
-    };
-  }, [embeddingModel.downloaded, tagContextInputs]);
-
-  const activeVectors = embeddingModel.downloaded ? modelVectors : null;
+  const { modelVectors: activeVectors, categories } = useCalendarTagSimilarity(
+    items,
+    categoryVersion,
+  );
   const semanticLinks = useMemo(
     () => computeSemanticLinks(items, { vectors: activeVectors ?? undefined, categories }),
     [items, activeVectors, categories],
