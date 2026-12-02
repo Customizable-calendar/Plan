@@ -9,10 +9,13 @@ import {
   stripInlineHashtags,
 } from './autoTags.ts';
 import {
+  blendTagAndContextVectors,
   buildUnigramIndex,
+  centerAndNormalizeVectors,
   computeLexicalSimilarity,
   computeSemanticLinks,
   cosineSimilarity,
+  createHybridTagSimilarity,
   parseSafetensorsHeader,
   poolQuantizedRows,
   suggestLocalTagCategories,
@@ -998,4 +1001,46 @@ test('extractAutoHashtags는 0-hit 패싯 누수를 차단하고 -하기·수식
 
   const gymTags = extractAutoHashtags('저녁 헬스장 상체 운동');
   assert(gymTags.includes('#헬스장') && gymTags.includes('#운동'), `got ${gymTags}`);
+});
+
+test('확장 유의어, 72/28 벡터 블렌딩, 이방성 보정, 하이브리드 유사도가 일관되게 동작해요', () => {
+  assert(computeLexicalSimilarity('#시험', '#중간고사') >= 0.8);
+  assert(computeLexicalSimilarity('#발표', '#프레젠테이션') >= 0.8);
+  assert(computeLexicalSimilarity('#리팩터링', '#개발') >= 0.8);
+
+  const tagVec = new Float32Array([1, 0, 0, 0]);
+  const ctxVec = new Float32Array([0, 1, 0, 0]);
+  const blended = blendTagAndContextVectors(tagVec, ctxVec, 0.72);
+  assert(blended && cosineSimilarity(blended, tagVec) > 0.85);
+
+  // 공통 축 편향(이방성) 제거 시 무관한 쌍의 코사인 유사도가 크게 낮아져요.
+  const biased = new Map([
+    ['#a1', new Float32Array([0.85, 0.5, 0.1, 0.1])],
+    ['#a2', new Float32Array([0.85, 0.48, 0.12, 0.12])],
+    ['#b1', new Float32Array([0.85, -0.5, 0.1, -0.1])],
+    ['#c1', new Float32Array([0.85, 0.1, 0.5, -0.1])],
+    ['#d1', new Float32Array([0.85, -0.1, -0.5, 0.1])],
+    ['#e1', new Float32Array([0.85, 0.1, -0.1, 0.5])],
+    ['#f1', new Float32Array([0.85, -0.1, 0.1, -0.5])],
+  ]);
+  const rawCos = cosineSimilarity(biased.get('#a1'), biased.get('#b1'));
+  const centered = centerAndNormalizeVectors(biased, 0.85, 6);
+  const centeredCos = cosineSimilarity(centered.get('#a1'), centered.get('#b1'));
+  assert(centeredCos < rawCos - 0.3, `expected anisotropy reduction: ${rawCos} -> ${centeredCos}`);
+  assert(cosineSimilarity(centered.get('#a1'), centered.get('#a2')) > 0.9);
+
+  const sim = createHybridTagSimilarity({
+    categories: [{ tags: ['#토익', '#영작'] }],
+    vectors: new Map([
+      ['#다이어트', new Float32Array([1, 0, 0, 0])],
+      ['#식단', new Float32Array([0.92, 0.39, 0, 0])],
+    ]),
+    items: [
+      { id: 'i1', title: '1', tags: ['#알파', '#허브1', '#허브2'] },
+      { id: 'i2', title: '2', tags: ['#베타', '#허브1', '#허브2'] },
+    ],
+  });
+  assert(sim('#토익', '#영작') >= 0.88);
+  assert(sim('#다이어트', '#식단') >= 0.8);
+  assert(sim('#알파', '#베타') >= 0.72);
 });

@@ -201,11 +201,107 @@ export function cosineSimilarity(a: Float32Array, b: Float32Array): number {
   return Math.max(-1, Math.min(1, dot / denom));
 }
 
+function l2NormalizeVector(vec: Float32Array): Float32Array | null {
+  let normSq = 0;
+  for (let d = 0; d < vec.length; d++) {
+    normSq += vec[d] * vec[d];
+  }
+  const norm = Math.sqrt(normSq);
+  if (!(norm > 1e-6)) return null;
+  const out = new Float32Array(vec.length);
+  for (let d = 0; d < vec.length; d++) {
+    out[d] = vec[d] / norm;
+  }
+  return out;
+}
+
+/** 태그 자체 벡터(72%)와 일정 제목 문맥 벡터(28%)를 고정 비율로 합성하고 L2 정규화해요. */
+export function blendTagAndContextVectors(
+  tagVec: Float32Array | null,
+  contextVec: Float32Array | null,
+  tagWeight = 0.72,
+): Float32Array | null {
+  if (!tagVec && !contextVec) return null;
+  if (!tagVec) return contextVec;
+  if (!contextVec) return tagVec;
+  const dim = Math.min(tagVec.length, contextVec.length);
+  if (dim === 0) return tagVec;
+  const wTag = Math.max(0, Math.min(1, tagWeight));
+  const wCtx = 1 - wTag;
+  const blended = new Float32Array(dim);
+  for (let d = 0; d < dim; d++) {
+    blended[d] = tagVec[d] * wTag + contextVec[d] * wCtx;
+  }
+  return l2NormalizeVector(blended) ?? tagVec;
+}
+
+/**
+ * 정적 임베딩(Model2Vec 등)의 공통 평균 방향(이방성)을 완만하게 제거해
+ * 무관한 한국어 태그 간 기저 코사인 유사도를 낮추고 진짜 의미 이웃을 선명하게 해요.
+ * 표본이 적은 경우(6개 미만)에는 왜곡을 막기 위해 원형 벡터를 그대로 돌려줘요.
+ */
+export function centerAndNormalizeVectors(
+  vectors: ReadonlyMap<string, Float32Array>,
+  shrinkage = 0.5,
+  minCount = 6,
+): Map<string, Float32Array> {
+  if (vectors.size < minCount) {
+    return new Map(vectors);
+  }
+  let dim = 0;
+  for (const vec of vectors.values()) {
+    if (vec.length > 0) {
+      dim = vec.length;
+      break;
+    }
+  }
+  if (dim === 0) return new Map(vectors);
+
+  const mean = new Float32Array(dim);
+  let validCount = 0;
+  for (const vec of vectors.values()) {
+    if (vec.length !== dim) continue;
+    for (let d = 0; d < dim; d++) {
+      mean[d] += vec[d];
+    }
+    validCount += 1;
+  }
+  if (validCount < minCount) {
+    return new Map(vectors);
+  }
+  for (let d = 0; d < dim; d++) {
+    mean[d] /= validCount;
+  }
+
+  const s = Math.max(0, Math.min(1, shrinkage));
+  const out = new Map<string, Float32Array>();
+  for (const [key, vec] of vectors.entries()) {
+    if (vec.length !== dim) {
+      out.set(key, vec);
+      continue;
+    }
+    const centered = new Float32Array(dim);
+    for (let d = 0; d < dim; d++) {
+      centered[d] = vec[d] - s * mean[d];
+    }
+    out.set(key, l2NormalizeVector(centered) ?? vec);
+  }
+  return out;
+}
+
+/** 보정된 임베딩 코사인 유사도를 그래프/추천 임계치 기준 `[0, 0.98]` 점수로 정규화해요. */
+export function calibrateEmbeddingCosine(rawCos: number): number {
+  if (rawCos < 0.2) return 0;
+  return Math.min(0.98, 0.55 + ((rawCos - 0.2) / 0.5) * 0.43);
+}
+
 // ---------- 기본 내장 한국어/영어 유의어 · 형태소 유사도 ----------
 
 export const SYNONYM_GROUPS: readonly (readonly string[])[] = [
   ['과제', '숙제', '레포트', '리포트', '보고서', 'assignment', 'homework', 'report'],
-  ['공부', '학습', '시험', '복습', '예습', '강의', '스터디', '학습일지', '문제'],
+  ['시험', '중간고사', '기말고사', '퀴즈', '모의고사', '필기', '실기', 'exam', 'midterm', 'final'],
+  ['공부', '학습', '시험', '중간고사', '기말고사', '복습', '예습', '강의', '스터디', '학습일지', '문제', 'study'],
+  ['영어', '토익', '토플', '오픽', '회화', '어학', 'english', 'toeic'],
   [
     '운동',
     '헬스',
@@ -220,11 +316,52 @@ export const SYNONYM_GROUPS: readonly (readonly string[])[] = [
     '등산',
     '산책',
     '근력',
+    '근력운동',
+    '코어운동',
+    '웨이트',
+    '클라이밍',
+    '자전거',
+    '라이딩',
+    'workout',
+    'gym',
   ],
   ['회의', '미팅', '스탠드업', '싱크', '면담', '면접', '협의', '주간회의', '체크인'],
   ['점심', '저녁', '식사', '회식', '브런치', '카페', '커피'],
-  ['개발', '코딩', '구현', '프로그래밍', '백엔드', '프론트엔드', 'api', '코드리뷰', '리팩토링'],
-  ['발표', '데모', '리허설', '피칭', '슬라이드', '스토리보드', '세미나'],
+  [
+    '개발',
+    '코딩',
+    '구현',
+    '프로그래밍',
+    '백엔드',
+    '프론트엔드',
+    'api',
+    '코드리뷰',
+    '리팩터링',
+    '리팩토링',
+    '디버깅',
+    '버그',
+    '테스트',
+    'qa',
+  ],
+  ['디자인', 'ui', 'ux', 'ui_ux', '피그마', '시안', '와이어프레임', '프로토타입', '브랜딩', '디자인시스템', 'figma'],
+  ['프로젝트', '캡스톤', '캡스톤디자인', '해커톤', '포트폴리오', '사이드프로젝트'],
+  [
+    '발표',
+    '프레젠테이션',
+    '프리젠테이션',
+    '피피티',
+    'ppt',
+    '중간발표',
+    '기말발표',
+    '최종발표',
+    '데모',
+    '리허설',
+    '피칭',
+    '슬라이드',
+    '스토리보드',
+    '세미나',
+    'presentation',
+  ],
   ['독서', '서적', '책', '논문', '리뷰', '요약'],
   ['병원', '치과', '내과', '검진', '건강', '진료'],
   ['회고', '복기', '회고록', '정리', '피드백'],
@@ -269,6 +406,7 @@ function jamoDiceSimilarity(a: string, b: string): number {
     }
   }
   const dice = (2 * overlap) / (bigramsA.length + (nfdB.length - 1));
+  if (dice < 0.48) return 0;
   return Math.min(0.8, dice * 1.05);
 }
 
@@ -336,21 +474,9 @@ function extractInlineTagsFallback(title: string): string[] {
   return [...seen];
 }
 
-/**
- * 로컬 임베딩 벡터(있을 때), 유의어/자모 유사도, 2-hop 동시 출현 문맥을 결합해
- * 노드당 상위 `maxNeighborsPerNode`개의 의미 유사 연결을 추출해요.
- */
-export function computeSemanticLinks(
+function buildCoNeighbors(
   items: readonly { id: string; title: string; tags?: readonly string[] }[],
-  options?: {
-    vectors?: ReadonlyMap<string, Float32Array>;
-    categories?: readonly Pick<TagCategory, 'tags'>[];
-    minSimilarity?: number;
-    maxNeighborsPerNode?: number;
-  },
-): SemanticTagLink[] {
-  const vectors = options?.vectors;
-
+): Map<string, Set<string>> {
   const coNeighbors = new Map<string, Set<string>>();
   for (const item of items) {
     const tags =
@@ -365,19 +491,114 @@ export function computeSemanticLinks(
       }
     }
   }
+  return coNeighbors;
+}
 
-  // 사용자가 수락한 카테고리 묶음 안의 태그 쌍을 미리 기록해 그래프와 클러스터에 반영해요.
-  const sameCategoryPairs = new Set<string>();
-  for (const category of options?.categories ?? []) {
-    const catTags = normalizeTagList(category.tags).filter((t) => coNeighbors.has(t));
+function buildSameCategoryPairs(
+  categories: readonly Pick<TagCategory, 'tags'>[] | undefined,
+  allowedTags?: ReadonlySet<string> | ReadonlyMap<string, unknown>,
+): Set<string> {
+  const pairs = new Set<string>();
+  for (const category of categories ?? []) {
+    const raw = normalizeTagList(category.tags);
+    const catTags = allowedTags ? raw.filter((t) => allowedTags.has(t)) : raw;
     for (let i = 0; i < catTags.length; i++) {
       for (let j = i + 1; j < catTags.length; j++) {
         const [s, t] =
           catTags[i] < catTags[j] ? [catTags[i], catTags[j]] : [catTags[j], catTags[i]];
-        sameCategoryPairs.add(`${s}:${t}`);
+        pairs.add(`${s}:${t}`);
       }
     }
   }
+  return pairs;
+}
+
+function computeCoNeighborJaccard(
+  nbA: ReadonlySet<string> | undefined,
+  nbB: ReadonlySet<string> | undefined,
+): number {
+  if (!nbA || !nbB || nbA.size === 0 || nbB.size === 0) return 0;
+  let shared = 0;
+  for (const t of nbA) {
+    if (nbB.has(t)) shared += 1;
+  }
+  if (shared < 2) return 0;
+  const unionSize = nbA.size + nbB.size - shared;
+  const jaccard = unionSize > 0 ? shared / unionSize : 0;
+  return 0.55 + jaccard * 0.35;
+}
+
+export interface HybridTagSimilarityOptions {
+  vectors?: ReadonlyMap<string, Float32Array> | null;
+  categories?: readonly Pick<TagCategory, 'tags'>[];
+  items?: readonly { id: string; title: string; tags?: readonly string[] }[];
+}
+
+/**
+ * 사용자 태그 카테고리(0.90), 로컬 INT8 임베딩 벡터(이방성 보정 코사인),
+ * 유의어/자모 어휘 유사도, 2-hop 동시 출현 문맥을 하나로 통합한 태그 유사도 함수를 만들어요.
+ */
+export function createHybridTagSimilarity(
+  options?: HybridTagSimilarityOptions,
+): (tagA: string, tagB: string) => number {
+  const calibratedVectors = options?.vectors ? centerAndNormalizeVectors(options.vectors) : undefined;
+  const sameCategoryPairs = buildSameCategoryPairs(options?.categories);
+  const coNeighbors = options?.items ? buildCoNeighbors(options.items) : undefined;
+
+  return (rawA: string, rawB: string): number => {
+    const wordA = cleanTagWord(rawA);
+    const wordB = cleanTagWord(rawB);
+    if (!wordA || !wordB) return 0;
+    if (wordA === wordB) return 1;
+
+    const a = `#${wordA}`;
+    const b = `#${wordB}`;
+    const pairKey = a < b ? `${a}:${b}` : `${b}:${a}`;
+    const catSim = sameCategoryPairs.has(pairKey) ? 0.9 : 0;
+
+    let embSim = 0;
+    if (calibratedVectors) {
+      const vecA = calibratedVectors.get(a);
+      const vecB = calibratedVectors.get(b);
+      if (vecA && vecB) {
+        embSim = calibrateEmbeddingCosine(cosineSimilarity(vecA, vecB));
+      }
+    }
+
+    const lexSim = computeLexicalSimilarity(a, b);
+    const ctxSim = coNeighbors
+      ? computeCoNeighborJaccard(coNeighbors.get(a), coNeighbors.get(b))
+      : 0;
+
+    const fused =
+      embSim > 0 && lexSim > 0
+        ? Math.min(0.98, Math.max(embSim, lexSim) + 0.05 * Math.min(embSim, lexSim))
+        : Math.max(embSim, lexSim);
+
+    return Math.max(catSim, fused, ctxSim);
+  };
+}
+
+/**
+ * 로컬 임베딩 벡터(있을 때), 유의어/자모 유사도, 2-hop 동시 출현 문맥을 결합해
+ * 노드당 상위 `maxNeighborsPerNode`개의 의미 유사 연결을 추출해요.
+ */
+export function computeSemanticLinks(
+  items: readonly { id: string; title: string; tags?: readonly string[] }[],
+  options?: {
+    vectors?: ReadonlyMap<string, Float32Array>;
+    categories?: readonly Pick<TagCategory, 'tags'>[];
+    minSimilarity?: number;
+    maxNeighborsPerNode?: number;
+  },
+): SemanticTagLink[] {
+  const calibratedVectors = options?.vectors
+    ? centerAndNormalizeVectors(options.vectors)
+    : undefined;
+
+  const coNeighbors = buildCoNeighbors(items);
+  // 사용자가 수락한 카테고리 묶음 안의 태그 쌍을 미리 기록해 그래프와 클러스터에 반영해요.
+  const sameCategoryPairs = buildSameCategoryPairs(options?.categories, coNeighbors);
 
   const allTags = [...coNeighbors.keys()].sort((a, b) => a.localeCompare(b, 'ko'));
   // 태그 수가 많아질수록 기준 유사도를 높이고 노드당 최대 이웃 수를 줄여 그래프가 과밀해지지 않게 자동 조절해요.
@@ -404,29 +625,14 @@ export function computeSemanticLinks(
       }
 
       let modelSim = 0;
-      const vecA = vectors?.get(a);
-      const vecB = vectors?.get(b);
+      const vecA = calibratedVectors?.get(a);
+      const vecB = calibratedVectors?.get(b);
       if (vecA && vecB) {
-        const rawCos = cosineSimilarity(vecA, vecB);
-        if (rawCos >= 0.2) {
-          modelSim = Math.min(0.98, 0.55 + ((rawCos - 0.2) / 0.45) * 0.43);
-        }
+        modelSim = calibrateEmbeddingCosine(cosineSimilarity(vecA, vecB));
       }
 
       const lexicalSim = computeLexicalSimilarity(a, b);
-
-      let contextSim = 0;
-      if (nbA && nbB && nbA.size > 0 && nbB.size > 0) {
-        let shared = 0;
-        for (const t of nbA) {
-          if (nbB.has(t)) shared += 1;
-        }
-        if (shared >= 2) {
-          const unionSize = nbA.size + nbB.size - shared;
-          const jaccard = unionSize > 0 ? shared / unionSize : 0;
-          contextSim = 0.55 + jaccard * 0.35;
-        }
-      }
+      const contextSim = computeCoNeighborJaccard(nbA, nbB);
 
       if (modelSim >= minSimilarity && modelSim >= lexicalSim * 0.95) {
         candidates.push({ source: a, target: b, similarity: modelSim, reason: 'embedding' });
@@ -470,6 +676,9 @@ const CATEGORY_THEME_RULES: readonly { name: string; keywords: readonly string[]
       '공부',
       '학습',
       '시험',
+      '중간고사',
+      '기말고사',
+      '토익',
       '복습',
       '스터디',
       '학업',
@@ -505,6 +714,7 @@ const CATEGORY_THEME_RULES: readonly { name: string; keywords: readonly string[]
       '면담',
       '협의',
       '발표',
+      '프레젠테이션',
       '데모',
       '리허설',
       '멘토링',
@@ -520,6 +730,7 @@ const CATEGORY_THEME_RULES: readonly { name: string; keywords: readonly string[]
       '프론트엔드',
       'api',
       '코드리뷰',
+      '리팩터링',
       '리팩토링',
       '배포',
       '릴리즈',
@@ -539,7 +750,7 @@ const CATEGORY_THEME_RULES: readonly { name: string; keywords: readonly string[]
   },
   {
     name: '기획과 설계',
-    keywords: ['기획', '스펙', '로드맵', '제안서', '요구사항', '설계', '디자인', '시안'],
+    keywords: ['기획', '스펙', '로드맵', '제안서', '요구사항', '설계', '디자인', '시안', '캡스톤', '프로젝트'],
   },
 ];
 
