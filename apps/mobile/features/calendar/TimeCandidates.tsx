@@ -16,8 +16,13 @@ import { Modal, Pressable, ScrollView, View } from 'react-native';
 
 import { HiddenTagDisclosure } from './HiddenTagDisclosure';
 import { clearTaskTimeSlot, confirmAndSaveTimeSlot, useCalendar } from './data';
-import { computeLexicalSimilarity } from './embeddingMath';
-import { computeChronotypeProfile, estimateRealisticDuration } from './executionIntelligence';
+import { useCalendarTagSimilarity } from './embeddingEngine';
+import {
+  computeChronotypeProfile,
+  computeSlotPreferenceBonus,
+  estimateRealisticDuration,
+  getSeoulDayType,
+} from './executionIntelligence';
 import { useExecutionRecords } from './executionStore';
 import {
   busyHoursOnDay,
@@ -29,6 +34,7 @@ import {
   timeLabel,
   type TimeSlot,
 } from './model';
+import { recordSlotChoiceFeedback, useSlotFeedbackEntries } from './slotFeedbackStore';
 import { useResolvedCalendarTags } from './tagStore';
 
 type RangeScope = 'today' | 'tomorrow' | 'week' | 'target';
@@ -82,7 +88,14 @@ export function TimeCandidates({
     ],
     [events, tasks],
   );
-  const { byId: resolvedTagById } = useResolvedCalendarTags(rawTagItems);
+  const { byId: resolvedTagById, itemsWithTags } = useResolvedCalendarTags(rawTagItems);
+  const itemsForSimilarity = useMemo(
+    () => itemsWithTags.map((item) => ({ id: item.id, title: item.cleanTitle, tags: item.tags })),
+    [itemsWithTags],
+  );
+  const { tagSimilarity, embeddingActive } = useCalendarTagSimilarity(itemsForSimilarity);
+  const slotFeedbackEntries = useSlotFeedbackEntries();
+
   const itemTagsById = useMemo(() => {
     const map = new Map<string, readonly string[]>();
     for (const [id, entry] of resolvedTagById.entries()) {
@@ -115,17 +128,27 @@ export function TimeCandidates({
       computeChronotypeProfile(executionRecords, tasks, {
         targetTags,
         itemTagsById,
-        tagSimilarity: computeLexicalSimilarity,
+        tagSimilarity,
         now: openedAt,
       }),
-    [executionRecords, itemTagsById, openedAt, targetTags, tasks],
+    [executionRecords, itemTagsById, openedAt, tagSimilarity, targetTags, tasks],
+  );
+
+  const preferenceBonus = useMemo(
+    () =>
+      computeSlotPreferenceBonus(slotFeedbackEntries, {
+        targetTags,
+        tagSimilarity,
+        now: openedAt,
+      }),
+    [openedAt, slotFeedbackEntries, tagSimilarity, targetTags],
   );
 
   const durationEstimate = useMemo(() => {
     const est = estimateRealisticDuration(initialPlannedMinutes, executionRecords, tasks, {
       targetTags,
       itemTagsById,
-      tagSimilarity: computeLexicalSimilarity,
+      tagSimilarity,
       now: openedAt,
     });
     return {
@@ -138,6 +161,7 @@ export function TimeCandidates({
     initialPlannedMinutes,
     itemTagsById,
     openedAt,
+    tagSimilarity,
     targetTags,
     tasks,
   ]);
@@ -153,8 +177,9 @@ export function TimeCandidates({
       targetTitle: task.title,
       targetTags,
       itemTagsById,
-      tagSimilarity: computeLexicalSimilarity,
+      tagSimilarity,
       chronotypeBonus: chronotypeProfile.bonusForHour,
+      preferenceBonus,
       limit: 1,
     });
     if (initialSlots.length > 0) {
@@ -194,8 +219,9 @@ export function TimeCandidates({
         targetTitle: task.title,
         targetTags,
         itemTagsById,
-        tagSimilarity: computeLexicalSimilarity,
+        tagSimilarity,
         chronotypeBonus: chronotypeProfile.bonusForHour,
+        preferenceBonus,
       }),
     [
       chronotypeProfile,
@@ -203,7 +229,9 @@ export function TimeCandidates({
       events,
       itemTagsById,
       openedAt,
+      preferenceBonus,
       scope,
+      tagSimilarity,
       targetDays,
       targetTags,
       task.dueAt,
@@ -285,6 +313,11 @@ export function TimeCandidates({
     setError('');
     try {
       await confirmAndSaveTimeSlot(task.id, effectiveCandidate, { allowPastDue: true });
+      void recordSlotChoiceFeedback({
+        tags: targetTags,
+        chosenStartAt: effectiveCandidate.startAt,
+        topRecommendedStartAt: candidates[0]?.startAt,
+      });
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : '시간을 저장하지 못했어요.');
@@ -337,6 +370,16 @@ export function TimeCandidates({
     : effectiveCandidate
       ? `${formatDayPill(dayKey(effectiveCandidate.startAt), today, tomorrow)} ${timeLabel(effectiveCandidate.startAt)} ~ ${timeLabel(effectiveCandidate.endAt)}에 저장`
       : '시간을 먼저 골라 주세요';
+
+  const inspectDayType = getSeoulDayType(inspectDay);
+  const displayGoldenBucket =
+    chronotypeProfile.bestBucketForDayType(inspectDayType) ?? chronotypeProfile.bestBucket;
+  const goldenHeaderPrefix =
+    displayGoldenBucket && 'dayTypeSpecific' in displayGoldenBucket && displayGoldenBucket.dayTypeSpecific
+      ? inspectDayType === 'weekend'
+        ? '주말 골든아워'
+        : '평일 골든아워'
+      : '개인 골든아워';
 
   return (
     <Modal visible transparent animationType="slide" onRequestClose={onClose}>
@@ -482,20 +525,24 @@ export function TimeCandidates({
                   </Pressable>
                 </View>
 
-                {targetTags.length > 0 ? (
+                {targetTags.length > 0 || embeddingActive ? (
                   <Text className="text-[11px] text-muted-foreground">
-                    분석 기준 태그: {targetTags.slice(0, 4).join(', ')}
+                    {targetTags.length > 0
+                      ? `분석 기준 태그: ${targetTags.slice(0, 4).join(', ')}`
+                      : ''}
+                    {targetTags.length > 0 && embeddingActive ? ', ' : ''}
+                    {embeddingActive ? '로컬 의미 임베딩 적용 중' : ''}
                   </Text>
                 ) : null}
 
-                {chronotypeProfile.bestBucket ? (
+                {displayGoldenBucket ? (
                   <View className="flex-row flex-wrap items-center justify-between gap-1 rounded-lg bg-primary-soft/50 px-3 py-2">
                     <Text className="text-xs font-semibold text-primary-soft-foreground">
-                      개인 골든아워: {chronotypeProfile.bestBucket.label} 완료율{' '}
-                      {chronotypeProfile.bestBucket.ratePercent}%
+                      {goldenHeaderPrefix}: {displayGoldenBucket.label} 완료율{' '}
+                      {displayGoldenBucket.ratePercent}%
                     </Text>
                     <Text className="text-[11px] text-muted-foreground">
-                      표본 {chronotypeProfile.bestBucket.sampleCount}건 기준
+                      표본 {displayGoldenBucket.sampleCount}건 기준
                     </Text>
                   </View>
                 ) : null}
@@ -511,7 +558,11 @@ export function TimeCandidates({
                           ? `비슷한 ${durationEstimate.matchedTags.join(', ')} 작업 평균`
                           : '과거 수행 기록'}{' '}
                         {durationEstimate.sampleCount}건 기준 보통{' '}
-                        {formatDurationLabel(durationEstimate.predictedMinutes)} 걸렸어요.
+                        {formatDurationLabel(durationEstimate.predictedMinutes)}
+                        {durationEstimate.rangeMinMinutes < durationEstimate.rangeMaxMinutes
+                          ? ` (${formatDurationLabel(durationEstimate.rangeMinMinutes)}~${formatDurationLabel(durationEstimate.rangeMaxMinutes)})`
+                          : ''}{' '}
+                        걸렸어요.
                       </Text>
                     </View>
                     <View className="flex-row items-center gap-2">

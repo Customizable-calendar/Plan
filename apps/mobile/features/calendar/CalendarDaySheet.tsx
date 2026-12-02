@@ -24,9 +24,10 @@ import { Modal, Pressable, ScrollView, View } from 'react-native';
 
 import { HiddenTagDisclosure } from './HiddenTagDisclosure';
 import { extractAutoHashtags } from './autoTags';
-import { computeLexicalSimilarity } from './embeddingMath';
-import { computeChronotypeProfile, estimateRealisticDuration } from './executionIntelligence';
+import { useCalendarTagSimilarity } from './embeddingEngine';
+import { computeChronotypeProfile, computeSlotPreferenceBonus, estimateRealisticDuration } from './executionIntelligence';
 import { useExecutionRecords } from './executionStore';
+import { recordSlotChoiceFeedback, useSlotFeedbackEntries } from './slotFeedbackStore';
 import {
   clearTaskTimeSlot,
   confirmAndSaveTimeSlot,
@@ -205,7 +206,14 @@ export function CalendarDaySheet({
     ],
     [events, tasks],
   );
-  const { byId: resolvedTagById } = useResolvedCalendarTags(rawTagItems);
+  const { byId: resolvedTagById, itemsWithTags } = useResolvedCalendarTags(rawTagItems);
+  const itemsForSimilarity = useMemo(
+    () => itemsWithTags.map((item) => ({ id: item.id, title: item.cleanTitle, tags: item.tags })),
+    [itemsWithTags],
+  );
+  const { tagSimilarity } = useCalendarTagSimilarity(itemsForSimilarity);
+  const slotFeedbackEntries = useSlotFeedbackEntries();
+
   const itemTagsById = useMemo(() => {
     const map = new Map<string, readonly string[]>();
     for (const [id, entry] of resolvedTagById.entries()) {
@@ -227,24 +235,34 @@ export function CalendarDaySheet({
       computeChronotypeProfile(executionRecords, tasks, {
         targetTags: autoPreviewTags,
         itemTagsById,
-        tagSimilarity: computeLexicalSimilarity,
+        tagSimilarity,
         now: openedAt,
       }),
-    [autoPreviewTags, executionRecords, itemTagsById, openedAt, tasks],
+    [autoPreviewTags, executionRecords, itemTagsById, openedAt, tagSimilarity, tasks],
+  );
+
+  const preferenceBonus = useMemo(
+    () =>
+      computeSlotPreferenceBonus(slotFeedbackEntries, {
+        targetTags: autoPreviewTags,
+        tagSimilarity,
+        now: openedAt,
+      }),
+    [autoPreviewTags, openedAt, slotFeedbackEntries, tagSimilarity],
   );
 
   const durationEstimate = useMemo(() => {
     const est = estimateRealisticDuration(60, executionRecords, tasks, {
       targetTags: autoPreviewTags,
       itemTagsById,
-      tagSimilarity: computeLexicalSimilarity,
+      tagSimilarity,
       now: openedAt,
     });
     return {
       ...est,
       shouldSuggest: est.shouldSuggest && Math.abs(est.predictedMinutes - durationMinutes) >= 15,
     };
-  }, [autoPreviewTags, durationMinutes, executionRecords, itemTagsById, openedAt, tasks]);
+  }, [autoPreviewTags, durationMinutes, executionRecords, itemTagsById, openedAt, tagSimilarity, tasks]);
 
   const addEventRecommendations = useMemo(() => {
     if (allDay || title.trim().length < 2) return [];
@@ -254,8 +272,9 @@ export function CalendarDaySheet({
       targetTitle: title,
       targetTags: autoPreviewTags,
       itemTagsById,
-      tagSimilarity: computeLexicalSimilarity,
+      tagSimilarity,
       chronotypeBonus: chronotypeProfile.bonusForHour,
+      preferenceBonus,
       durationMinutes,
       limit: 3,
       now: scanStart,
@@ -269,6 +288,8 @@ export function CalendarDaySheet({
     events,
     itemTagsById,
     openedAt,
+    preferenceBonus,
+    tagSimilarity,
     tasks,
     title,
   ]);
@@ -359,6 +380,13 @@ export function CalendarDaySheet({
         timezone: TIMEZONE,
         source: 'google',
       });
+      if (!allDay) {
+        void recordSlotChoiceFeedback({
+          tags: autoPreviewTags,
+          chosenStartAt: startAt,
+          topRecommendedStartAt: addEventRecommendations[0]?.startAt,
+        });
+      }
       setTitle('');
       setPreviewTagsOpen(false);
       setNotice('새 일정을 저장했어요.');

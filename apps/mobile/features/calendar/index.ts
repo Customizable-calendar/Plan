@@ -8,10 +8,14 @@ export { CalendarScreen } from './CalendarScreen';
 export { HiddenTagDisclosure } from './HiddenTagDisclosure';
 export { TodayEventsSection };
 export { confirmAndSaveTimeSlot, listCalendarEvents, listCalendarTasks, useCalendar } from './data';
-export { computeLexicalSimilarity } from './embeddingMath';
+export { useCalendarTagSimilarity } from './embeddingEngine';
+export { computeLexicalSimilarity, createHybridTagSimilarity } from './embeddingMath';
 export {
   buildDurationChipOptions,
   buildRescheduleOptions,
+  computeChronotypeProfile,
+  computeSlotPreferenceBonus,
+  getSeoulDayType,
   type DurationChipOption,
   type RescheduleOption,
 } from './executionIntelligence';
@@ -23,6 +27,7 @@ export {
   useExecutionRecords,
 } from './executionStore';
 export { dayKey, shiftDay, splitTitleAndTags, suggestSlotsAcrossDays, timeLabel } from './model';
+export { recordSlotChoiceFeedback, useSlotFeedbackEntries } from './slotFeedbackStore';
 export {
   isCalendarTestMode,
   resetCalendarTestMode,

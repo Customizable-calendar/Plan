@@ -16,10 +16,12 @@ import { ActivityIndicator, Pressable, ScrollView, View } from 'react-native';
 import {
   buildDurationChipOptions,
   buildRescheduleOptions,
-  computeLexicalSimilarity,
+  computeChronotypeProfile,
+  computeSlotPreferenceBonus,
   confirmAndSaveTimeSlot,
   dayKey,
   HiddenTagDisclosure,
+  recordSlotChoiceFeedback,
   type RescheduleOption,
   resetCalendarTestMode,
   setCalendarTestMode,
@@ -28,8 +30,11 @@ import {
   suggestSlotsAcrossDays,
   timeLabel,
   useCalendar,
+  useCalendarTagSimilarity,
   useCalendarTestMode,
+  useExecutionRecords,
   useResolvedCalendarTags,
+  useSlotFeedbackEntries,
 } from '@/features/calendar';
 
 import { loadExecution, onExecutionAccountChange, saveExecutionRecords } from './data';
@@ -81,7 +86,15 @@ export function ExecutionScreen() {
     ],
     [calendarEvents, calendarTasks],
   );
-  const { byId: resolvedTagById } = useResolvedCalendarTags(rawTagItems);
+  const { byId: resolvedTagById, itemsWithTags } = useResolvedCalendarTags(rawTagItems);
+  const itemsForSimilarity = useMemo(
+    () => itemsWithTags.map((item) => ({ id: item.id, title: item.cleanTitle, tags: item.tags })),
+    [itemsWithTags],
+  );
+  const { tagSimilarity } = useCalendarTagSimilarity(itemsForSimilarity);
+  const allExecutionRecords = useExecutionRecords();
+  const slotFeedbackEntries = useSlotFeedbackEntries();
+
   const itemTagsById = useMemo(() => {
     const map = new Map<string, readonly string[]>();
     for (const [id, entry] of resolvedTagById.entries()) {
@@ -233,7 +246,7 @@ export function ExecutionScreen() {
     setOpenId(null);
   }
 
-  async function applyRescue(task: Card, opt: RescheduleOption) {
+  async function applyRescue(task: Card, opt: RescheduleOption, topStartAt?: string) {
     const key = `${task.id}:${opt.id}`;
     setReschedulingKey(key);
     setError('');
@@ -253,6 +266,11 @@ export function ExecutionScreen() {
         },
         { allowPastDue: true },
       );
+      void recordSlotChoiceFeedback({
+        tags: itemTagsById.get(task.id) ?? [],
+        chosenStartAt: opt.slot.startAt,
+        topRecommendedStartAt: topStartAt,
+      });
       const slotDay = opt.slot.day ?? dayKey(opt.slot.startAt);
       setMessage(
         `${splitTitleAndTags(task.title).cleanTitle} 일정을 ${formatRescueDay(slotDay, today)} ${timeLabel(opt.slot.startAt)} ~ ${timeLabel(opt.slot.endAt)}로 옮겼어요.`,
@@ -383,19 +401,38 @@ export function ExecutionScreen() {
                 const expanded = openId === task.id;
                 const plannedMin = plannedMinutesOf(task);
                 const durationChips = buildDurationChipOptions(plannedMin);
+                const targetTags = itemTagsById.get(task.id) ?? [];
+                const rescueChrono =
+                  expanded && (record?.result === 'partial' || record?.result === 'not_done')
+                    ? computeChronotypeProfile(allExecutionRecords, calendarTasks, {
+                        targetTags,
+                        itemTagsById,
+                        tagSimilarity,
+                      })
+                    : undefined;
+                const rescuePrefBonus =
+                  expanded && (record?.result === 'partial' || record?.result === 'not_done')
+                    ? computeSlotPreferenceBonus(slotFeedbackEntries, {
+                        targetTags,
+                        tagSimilarity,
+                      })
+                    : undefined;
                 const rescueOptions =
                   expanded && (record?.result === 'partial' || record?.result === 'not_done')
                     ? buildRescheduleOptions(task, record.result, {
                         memo: record.memo,
+                        actualMinutes: record.actualMinutes,
                         findSlots: (searchDays, durationMinutes) =>
                           suggestSlotsAcrossDays(searchDays, calendarEvents, calendarTasks, {
                             dueAt: task.dueAt,
                             durationMinutes,
                             excludeTaskId: task.id,
                             targetTitle: task.title,
-                            targetTags: itemTagsById.get(task.id) ?? [],
+                            targetTags,
                             itemTagsById,
-                            tagSimilarity: computeLexicalSimilarity,
+                            tagSimilarity,
+                            chronotypeBonus: rescueChrono?.bonusForHour,
+                            preferenceBonus: rescuePrefBonus,
                             limit: 3,
                           }),
                       })
@@ -513,7 +550,9 @@ export function ExecutionScreen() {
                                     size="sm"
                                     variant={opt.strategy === 'full_move' ? 'default' : 'outline'}
                                     disabled={busy || Boolean(reschedulingKey)}
-                                    onPress={() => void applyRescue(task, opt)}
+                                    onPress={() =>
+                                      void applyRescue(task, opt, rescueOptions[0]?.slot.startAt)
+                                    }
                                   >
                                     <Text>{busy ? '이동 중' : '옮기기'}</Text>
                                   </Button>
