@@ -1,6 +1,7 @@
 import type { Card, ExecutionRecord, ExecutionResult } from '@noteapp/shared';
 
 export type TimeBucket = 'early' | 'morning' | 'afternoon' | 'evening' | 'night';
+export type DayType = 'weekday' | 'weekend';
 
 export const TIME_BUCKET_LABEL: Record<TimeBucket, string> = {
   early: '이른 아침',
@@ -9,6 +10,16 @@ export const TIME_BUCKET_LABEL: Record<TimeBucket, string> = {
   evening: '저녁',
   night: '밤',
 };
+
+/** 서울 기준 YYYY-MM-DD 또는 ISO 시각이 평일인지 주말인지 판별해요. */
+export function getSeoulDayType(dayOrIso: string | number): DayType {
+  const day =
+    typeof dayOrIso === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dayOrIso)
+      ? dayOrIso
+      : seoulDayKey(dayOrIso);
+  const dow = new Date(`${day}T12:00:00+09:00`).getUTCDay();
+  return dow === 0 || dow === 6 ? 'weekend' : 'weekday';
+}
 
 const SEOUL_DAY_FMT = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'Asia/Seoul',
@@ -105,21 +116,43 @@ export interface ChronotypeSlotBonus {
   ratePercent: number;
   sampleCount: number;
   tagSpecific: boolean;
+  dayType?: DayType;
+  dayTypeSpecific?: boolean;
 }
 
 export interface ChronotypeProfile {
   buckets: ChronotypeBucketStat[];
   bestBucket?: ChronotypeBucketStat;
   avoidBucket?: ChronotypeBucketStat;
-  bonusForHour: (hourKst: number) => ChronotypeSlotBonus | undefined;
+  bonusForHour: (hourKst: number, dayType?: DayType) => ChronotypeSlotBonus | undefined;
+  bestBucketForDayType: (
+    dayType: DayType,
+  ) => (ChronotypeBucketStat & { dayTypeSpecific: boolean }) | undefined;
 }
 
 const PRIOR_RATE = 0.62;
 const PRIOR_STRENGTH = 2.0;
+const DAY_TYPE_SHRINKAGE = 2.0;
+const HOUR_KERNEL_SIGMA = 1.5;
 const BUCKET_ORDER: readonly TimeBucket[] = ['early', 'morning', 'afternoon', 'evening', 'night'];
 
+interface BucketAccumulator {
+  weightedSuccess: number;
+  weightedTotal: number;
+  sampleCount: number;
+  tagSampleCount: number;
+}
+
+function createEmptyBucketMap(): Map<TimeBucket, BucketAccumulator> {
+  const map = new Map<TimeBucket, BucketAccumulator>();
+  for (const b of BUCKET_ORDER) {
+    map.set(b, { weightedSuccess: 0, weightedTotal: 0, sampleCount: 0, tagSampleCount: 0 });
+  }
+  return map;
+}
+
 /**
- * 수행 확인 기록(`ExecutionRecord`)을 해시태그·시간대별로 베이지안 스무딩 집계해
+ * 수행 확인 기록(`ExecutionRecord`)을 해시태그·시간대·요일 유형(평일/주말)별로 계층적 베이지안 스무딩 집계해
  * 개인 골든아워(완료율이 높은 시간대) 프로필을 온디바이스에서 계산해요.
  */
 export function computeChronotypeProfile(
@@ -136,18 +169,18 @@ export function computeChronotypeProfile(
   const targetTags = options?.targetTags ?? [];
   const taskById = new Map(tasks.map((task) => [task.id, task]));
 
-  const acc = new Map<
-    TimeBucket,
-    {
-      weightedSuccess: number;
-      weightedTotal: number;
-      sampleCount: number;
-      tagSampleCount: number;
-    }
-  >();
-  for (const b of BUCKET_ORDER) {
-    acc.set(b, { weightedSuccess: 0, weightedTotal: 0, sampleCount: 0, tagSampleCount: 0 });
-  }
+  const acc = createEmptyBucketMap();
+  const accByDayType: Record<DayType, Map<TimeBucket, BucketAccumulator>> = {
+    weekday: createEmptyBucketMap(),
+    weekend: createEmptyBucketMap(),
+  };
+  const hourSamples: {
+    midHour: number;
+    score: number;
+    weight: number;
+    bucket: TimeBucket;
+    dayType: DayType;
+  }[] = [];
 
   for (const rec of records) {
     if (rec.result === 'unknown') continue;
@@ -160,6 +193,7 @@ export function computeChronotypeProfile(
 
     const midHour = seoulMidHour(task.startAt, task.endAt);
     const bucket = hourToTimeBucket(midHour);
+    const dayType = getSeoulDayType(task.startAt);
     const refTags = options?.itemTagsById?.get(task.id) ?? [];
     const { weight: tagWeight, matchedTagSpecific } = tagRelevanceWeight(
       targetTags,
@@ -169,11 +203,14 @@ export function computeChronotypeProfile(
     const w = recencyWeight(rec.recordedAt, nowMs) * tagWeight;
     const score = rec.result === 'done' ? 1 : rec.result === 'partial' ? 0.5 : 0;
 
-    const entry = acc.get(bucket)!;
-    entry.weightedSuccess += score * w;
-    entry.weightedTotal += w;
-    entry.sampleCount += 1;
-    if (matchedTagSpecific) entry.tagSampleCount += 1;
+    for (const targetMap of [acc, accByDayType[dayType]]) {
+      const entry = targetMap.get(bucket)!;
+      entry.weightedSuccess += score * w;
+      entry.weightedTotal += w;
+      entry.sampleCount += 1;
+      if (matchedTagSpecific) entry.tagSampleCount += 1;
+    }
+    hourSamples.push({ midHour, score, weight: w, bucket, dayType });
   }
 
   const buckets: ChronotypeBucketStat[] = BUCKET_ORDER.map((bucket) => {
@@ -217,19 +254,86 @@ export function computeChronotypeProfile(
 
   const byBucket = new Map(buckets.map((b) => [b.bucket, b]));
 
+  const resolveBucketStatForDayType = (
+    bucket: TimeBucket,
+    dayType?: DayType,
+  ): { stat: ChronotypeBucketStat; dayTypeSpecific: boolean } => {
+    const overallStat = byBucket.get(bucket)!;
+    if (!dayType) return { stat: overallStat, dayTypeSpecific: false };
+    const dt = accByDayType[dayType].get(bucket)!;
+    if (dt.sampleCount < 2 || dt.weightedTotal < 1.2) {
+      return { stat: overallStat, dayTypeSpecific: false };
+    }
+    const pDayType =
+      (dt.weightedSuccess + DAY_TYPE_SHRINKAGE * overallStat.posteriorRate) /
+      (dt.weightedTotal + DAY_TYPE_SHRINKAGE);
+    const dayTypeSpecific = Math.abs(pDayType - overallStat.posteriorRate) >= 0.06;
+    const tagSpecific = dt.tagSampleCount >= 2 || overallStat.tagSpecific;
+    const gain = tagSpecific ? 75 : 48;
+    const rawDelta = (pDayType - PRIOR_RATE) * gain;
+    const scoreDelta = Math.max(-12, Math.min(22, Math.round(rawDelta * 10) / 10));
+    return {
+      stat: {
+        bucket,
+        label: TIME_BUCKET_LABEL[bucket],
+        sampleCount: dt.sampleCount,
+        tagSampleCount: dt.tagSampleCount,
+        effectiveWeight: dt.weightedTotal,
+        posteriorRate: pDayType,
+        ratePercent: Math.round(pDayType * 100),
+        scoreDelta,
+        confident: true,
+        tagSpecific,
+      },
+      dayTypeSpecific,
+    };
+  };
+
   return {
     buckets,
     bestBucket: bestBucket && bestBucket.scoreDelta >= 2 ? bestBucket : undefined,
     avoidBucket: avoidBucket && avoidBucket.scoreDelta <= -2 ? avoidBucket : undefined,
-    bonusForHour: (hourKst: number) => {
-      const stat = byBucket.get(hourToTimeBucket(hourKst));
-      if (!stat || !stat.confident || stat.scoreDelta === 0) return undefined;
+    bestBucketForDayType: (dayType: DayType) => {
+      const candidates = BUCKET_ORDER.map((b) => resolveBucketStatForDayType(b, dayType))
+        .filter((entry) => entry.stat.confident && entry.stat.scoreDelta >= 2)
+        .sort(
+          (a, b) =>
+            b.stat.posteriorRate - a.stat.posteriorRate ||
+            b.stat.sampleCount - a.stat.sampleCount,
+        );
+      if (candidates.length === 0) return undefined;
+      return { ...candidates[0].stat, dayTypeSpecific: candidates[0].dayTypeSpecific };
+    },
+    bonusForHour: (hourKst: number, dayType?: DayType) => {
+      const bucket = hourToTimeBucket(hourKst);
+      const { stat, dayTypeSpecific } = resolveBucketStatForDayType(bucket, dayType);
+      if (!stat.confident) return undefined;
+
+      // 같은 시간대 버킷 안에서도 실제 성공·실패가 몰린 연속 시각을 가우시안 커널로 세밀 보정해요.
+      let num = 0;
+      let den = 0;
+      for (const s of hourSamples) {
+        if (s.bucket !== bucket) continue;
+        const dtMult = dayType && dayTypeSpecific ? (s.dayType === dayType ? 1 : 0.3) : 1;
+        const diff = hourKst - s.midHour;
+        const k = Math.exp(-(diff * diff) / (2 * HOUR_KERNEL_SIGMA * HOUR_KERNEL_SIGMA)) * s.weight * dtMult;
+        num += k * (s.score - stat.posteriorRate);
+        den += k;
+      }
+      const hourResidual = den > 0 ? Math.max(-3.5, Math.min(3.5, (num / (den + 1.5)) * 7)) : 0;
+      const finalDelta = Math.max(
+        -12,
+        Math.min(22, Math.round((stat.scoreDelta + hourResidual) * 10) / 10),
+      );
+      if (finalDelta === 0) return undefined;
+
       return {
-        delta: stat.scoreDelta,
+        delta: finalDelta,
         label: stat.label,
         ratePercent: stat.ratePercent,
         sampleCount: stat.tagSampleCount > 0 ? stat.tagSampleCount : stat.sampleCount,
         tagSpecific: stat.tagSpecific,
+        ...(dayType ? { dayType, dayTypeSpecific } : {}),
       };
     },
   };
@@ -237,6 +341,8 @@ export function computeChronotypeProfile(
 
 export interface DurationEstimate {
   predictedMinutes: number;
+  rangeMinMinutes: number;
+  rangeMaxMinutes: number;
   sampleCount: number;
   medianRatio: number;
   confident: boolean;
@@ -244,9 +350,27 @@ export interface DurationEstimate {
   matchedTags: string[];
 }
 
+function roundTo15Clamped(minutes: number): number {
+  return Math.max(15, Math.min(240, Math.round(minutes / 15) * 15));
+}
+
+function weightedQuantile(
+  sortedSamples: readonly { ratio: number; weight: number }[],
+  totalWeight: number,
+  q: number,
+): number {
+  const target = totalWeight * q;
+  let cumulative = 0;
+  for (const sample of sortedSamples) {
+    cumulative += sample.weight;
+    if (cumulative >= target) return sample.ratio;
+  }
+  return sortedSamples[sortedSamples.length - 1].ratio;
+}
+
 /**
  * 과거 `ExecutionRecord.actualMinutes`와 계획 시간의 비율을 [0.5x, 2.5x]로 클램핑하고
- * 가중 중앙값으로 집계해 현실적인 소요 시간(15분 단위)을 예측해요.
+ * 미완료(right-censored) 왜곡을 제거한 뒤 가중 중앙값·사분위 범위(15분 단위)를 예측해요.
  */
 export function estimateRealisticDuration(
   plannedMinutes: number,
@@ -268,7 +392,7 @@ export function estimateRealisticDuration(
   const matchedTagWeights = new Map<string, number>();
 
   for (const rec of records) {
-    if (rec.result === 'unknown') continue;
+    if (rec.result === 'unknown' || rec.result === 'not_done') continue;
     if (
       typeof rec.actualMinutes !== 'number' ||
       !Number.isFinite(rec.actualMinutes) ||
@@ -283,6 +407,9 @@ export function estimateRealisticDuration(
     const taskPlannedMin = Math.round(plannedMs / 60000);
     if (!Number.isFinite(taskPlannedMin) || taskPlannedMin < 15) continue;
 
+    // 도중에 멈춘 부분 완료(`actualMinutes < planned`)는 실제 총 소요 시간보다 짧아 우측 검열 표본으로 제외해요.
+    if (rec.result === 'partial' && rec.actualMinutes < taskPlannedMin) continue;
+
     const rawRatio = rec.actualMinutes / taskPlannedMin;
     const clampedRatio = Math.max(0.5, Math.min(2.5, rawRatio));
     const refTags = options?.itemTagsById?.get(task.id) ?? [];
@@ -291,7 +418,9 @@ export function estimateRealisticDuration(
       refTags,
       options?.tagSimilarity,
     );
-    const w = recencyWeight(rec.recordedAt, nowMs) * (matchedTagSpecific ? tagWeight : 0.25);
+    const statusMult = rec.result === 'partial' ? 0.85 : 1;
+    const w =
+      recencyWeight(rec.recordedAt, nowMs) * (matchedTagSpecific ? tagWeight : 0.25) * statusMult;
 
     samples.push({ ratio: clampedRatio, weight: w, tags: refTags });
     if (matchedTagSpecific) {
@@ -305,6 +434,8 @@ export function estimateRealisticDuration(
   if (samples.length < 3 || totalWeight < 1.1) {
     return {
       predictedMinutes: safePlanned,
+      rangeMinMinutes: safePlanned,
+      rangeMaxMinutes: safePlanned,
       sampleCount: samples.length,
       medianRatio: 1,
       confident: false,
@@ -314,19 +445,13 @@ export function estimateRealisticDuration(
   }
 
   samples.sort((a, b) => a.ratio - b.ratio);
-  let cumulative = 0;
-  let medianRatio = samples[samples.length - 1].ratio;
-  const half = totalWeight / 2;
-  for (const sample of samples) {
-    cumulative += sample.weight;
-    if (cumulative >= half) {
-      medianRatio = sample.ratio;
-      break;
-    }
-  }
+  const q25Ratio = weightedQuantile(samples, totalWeight, 0.25);
+  const medianRatio = weightedQuantile(samples, totalWeight, 0.5);
+  const q75Ratio = weightedQuantile(samples, totalWeight, 0.75);
 
-  const rawPredicted = safePlanned * medianRatio;
-  const predictedMinutes = Math.max(15, Math.min(240, Math.round(rawPredicted / 15) * 15));
+  const predictedMinutes = roundTo15Clamped(safePlanned * medianRatio);
+  const rangeMinMinutes = Math.min(predictedMinutes, roundTo15Clamped(safePlanned * q25Ratio));
+  const rangeMaxMinutes = Math.max(predictedMinutes, roundTo15Clamped(safePlanned * q75Ratio));
   const shouldSuggest = Math.abs(predictedMinutes - safePlanned) >= 15;
   const matchedTags = [...matchedTagWeights.entries()]
     .sort((a, b) => b[1] - a[1])
@@ -335,11 +460,98 @@ export function estimateRealisticDuration(
 
   return {
     predictedMinutes,
+    rangeMinMinutes,
+    rangeMaxMinutes,
     sampleCount: samples.length,
     medianRatio: Math.round(medianRatio * 100) / 100,
     confident: true,
     shouldSuggest,
     matchedTags,
+  };
+}
+
+export interface SlotFeedbackEntry {
+  id: string;
+  tags: string[];
+  chosenHourKst: number;
+  dayType: DayType;
+  rejectedTopHourKst?: number;
+  recordedAt: string;
+}
+
+/**
+ * 사용자가 추천 슬롯 중 특정 시간대를 직접 골랐거나 1순위 추천을 건너뛴 암묵적 피드백을
+ * 가우시안 커널로 집계해 다음 추천 점수(`-5 ~ +8점`)에 부드럽게 반영해요.
+ */
+export function computeSlotPreferenceBonus(
+  entries: readonly SlotFeedbackEntry[],
+  options?: {
+    targetTags?: readonly string[];
+    tagSimilarity?: (a: string, b: string) => number;
+    now?: number;
+  },
+): (hourKst: number, dayType?: DayType) => number {
+  if (entries.length < 2) return () => 0;
+  const nowMs = options?.now ?? Date.now();
+  const targetTags = options?.targetTags ?? [];
+
+  const prepared: {
+    chosenHourKst: number;
+    rejectedTopHourKst?: number;
+    dayType: DayType;
+    baseWeight: number;
+  }[] = [];
+  let totalBaseWeight = 0;
+
+  for (const entry of entries) {
+    if (!Number.isFinite(entry.chosenHourKst)) continue;
+    const ms = Date.parse(entry.recordedAt);
+    const ageDays = Number.isFinite(ms) ? Math.max(0, (nowMs - ms) / 86400000) : 0;
+    const recency = Math.max(0.15, Math.min(1, Math.pow(0.5, ageDays / 21)));
+    const rel =
+      targetTags.length === 0
+        ? 0.5
+        : (() => {
+            const r = tagRelevanceWeight(targetTags, entry.tags, options?.tagSimilarity);
+            return r.matchedTagSpecific ? r.weight : 0.35;
+          })();
+    const baseWeight = recency * rel;
+    totalBaseWeight += baseWeight;
+    prepared.push({
+      chosenHourKst: entry.chosenHourKst,
+      rejectedTopHourKst: entry.rejectedTopHourKst,
+      dayType: entry.dayType,
+      baseWeight,
+    });
+  }
+
+  if (prepared.length < 2 || totalBaseWeight < 0.7) {
+    return () => 0;
+  }
+
+  return (hourKst: number, dayType?: DayType) => {
+    let pos = 0;
+    let neg = 0;
+    let wSum = 0;
+    for (const e of prepared) {
+      const dtMult = dayType ? (e.dayType === dayType ? 1 : 0.4) : 1;
+      const w = e.baseWeight * dtMult;
+      wSum += w;
+      const dPos = hourKst - e.chosenHourKst;
+      pos += w * Math.exp(-(dPos * dPos) / (2 * HOUR_KERNEL_SIGMA * HOUR_KERNEL_SIGMA));
+      if (
+        e.rejectedTopHourKst !== undefined &&
+        Number.isFinite(e.rejectedTopHourKst) &&
+        Math.abs(e.chosenHourKst - e.rejectedTopHourKst) >= 2
+      ) {
+        const dNeg = hourKst - e.rejectedTopHourKst;
+        neg += 0.35 * w * Math.exp(-(dNeg * dNeg) / (2 * HOUR_KERNEL_SIGMA * HOUR_KERNEL_SIGMA));
+      }
+    }
+    if (wSum <= 0) return 0;
+    const net = (pos - neg) / (wSum + 0.8);
+    const delta = Math.round(net * 10 * 10) / 10;
+    return Math.max(-5, Math.min(8, delta));
   };
 }
 
@@ -379,16 +591,26 @@ export interface RescheduleOption {
   isPastDue: boolean;
 }
 
-/** 부분 완료 사유나 미완료 상태를 바탕으로 남은 예상 작업 분량(분)을 추정해요. */
+/** 부분 완료 사유나 실제 수행 시간, 미완료 상태를 바탕으로 남은 예상 작업 분량(분)을 추정해요. */
 export function inferRemainingMinutes(
   plannedMinutes: number,
   result: ExecutionResult,
   memo?: string,
+  actualMinutes?: number,
 ): number {
   const base = Math.max(30, plannedMinutes);
   if (result === 'partial') {
     if (memo === '거의 다') return Math.max(15, Math.min(30, Math.round((base * 0.35) / 15) * 15));
     if (memo === '1시간 더 필요') return 60;
+    if (
+      !memo &&
+      typeof actualMinutes === 'number' &&
+      Number.isFinite(actualMinutes) &&
+      actualMinutes > 0 &&
+      actualMinutes < base
+    ) {
+      return Math.max(15, Math.min(base, Math.round((base - actualMinutes) / 15) * 15));
+    }
     return Math.max(30, Math.round((base * 0.5) / 15) * 15);
   }
   return base >= 90 ? 60 : 30;
@@ -404,6 +626,7 @@ export function buildRescheduleOptions(
   params: {
     now?: number;
     memo?: string;
+    actualMinutes?: number;
     findSlots: (days: string[], durationMinutes: number) => RescheduleSlotLike[];
   },
 ): RescheduleOption[] {
@@ -433,7 +656,12 @@ export function buildRescheduleOptions(
     });
   }
 
-  const remainingMinutes = inferRemainingMinutes(plannedMinutes, result, params.memo);
+  const remainingMinutes = inferRemainingMinutes(
+    plannedMinutes,
+    result,
+    params.memo,
+    params.actualMinutes,
+  );
   const shouldOfferSplit = result === 'partial' || plannedMinutes >= 60;
   if (shouldOfferSplit && remainingMinutes < plannedMinutes) {
     const splitSlots = params.findSlots(days, remainingMinutes);

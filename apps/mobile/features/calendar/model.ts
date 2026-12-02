@@ -217,6 +217,7 @@ const FALLBACK_PROTECTED_WORDS = new Set([
   '스터디',
   '회고',
   '정리',
+  '정기',
   '요가',
   '휴가',
   '동아리',
@@ -262,8 +263,21 @@ const FALLBACK_NOISE_WORDS = new Set([
   '보내기',
   '하기',
   '잡기',
+  '제출',
+  '검토',
+  '최종',
+  '마무리',
+  '정기',
+  '예약',
+  '체크',
+  '정리',
+  '풀기',
+  '자료',
+  '안건',
+  '기록',
 ]);
 const FALLBACK_JOSA_RE = /(?:에서|으로|까지|부터|을|를|이|가|은|는|에|의|로|와|과|도|만)$/;
+const FALLBACK_VERBAL_SUFFIX_RE = /(?:해보기|해두기|시키기|하기|되기|받기)$/;
 
 function normalizeTagArray(tags: readonly string[]): string[] {
   const result: string[] = [];
@@ -294,8 +308,12 @@ function fallbackTagsFromTitle(title?: string): string[] {
   for (const raw of tokens) {
     let word = raw;
     if (!FALLBACK_PROTECTED_WORDS.has(word)) {
-      const stripped = word.replace(FALLBACK_JOSA_RE, '');
-      if (stripped.length >= 2) word = stripped;
+      const strippedVerbal = word.replace(FALLBACK_VERBAL_SUFFIX_RE, '');
+      if (strippedVerbal.length >= 2) word = strippedVerbal;
+      if (!FALLBACK_PROTECTED_WORDS.has(word)) {
+        const stripped = word.replace(FALLBACK_JOSA_RE, '');
+        if (stripped.length >= 2) word = stripped;
+      }
     }
     if (word.length < 2 || /^\d+(?:km|m|kg|g|시|분|개|회)?$/i.test(word)) continue;
     if (FALLBACK_NOISE_WORDS.has(word)) continue;
@@ -345,24 +363,28 @@ type ActivityArchetype = 'workout' | 'deep' | 'collab' | 'study' | 'general';
 function detectActivityArchetype(tags: readonly string[], title: string): ActivityArchetype {
   const joined = `${tags.join(' ')} ${title.toLowerCase()}`;
   if (
-    /(#운동|#러닝|#달리기|#조깅|#헬스|#요가|#필라테스|#스트레칭|#건강|러닝|조깅|헬스|운동|요가|스트레칭)/.test(
+    /(#운동|#러닝|#달리기|#조깅|#헬스|#헬스장|#요가|#필라테스|#스트레칭|#건강|러닝|조깅|헬스|운동|요가|스트레칭)/.test(
       joined,
     )
   ) {
     return 'workout';
   }
   if (
-    /(#개발|#백엔드|#프론트엔드|#알고리즘|#성능최적화|#아키텍처|#설계|#코드리뷰|#인공지능|#ai)/.test(
+    /(#개발|#백엔드|#프론트엔드|#알고리즘|#성능최적화|#아키텍처|#설계|#코드리뷰|#리팩터링|#리팩토링|#인공지능|#ai|리팩터링|리팩토링)/.test(
       joined,
     )
   ) {
     return 'deep';
   }
-  if (/(#회의|#팀회의|#멘토링|#발표|#기획|#자료검토|견적서|보내기|문의|면담|미팅)/.test(joined)) {
+  if (
+    /(#회의|#팀회의|#멘토링|#발표|#프레젠테이션|#기획|#자료검토|견적서|보내기|문의|면담|미팅|프레젠테이션)/.test(
+      joined,
+    )
+  ) {
     return 'collab';
   }
   if (
-    /(#스터디|#독서|#회고|#학습일지|#강의|#논문리뷰|#학업|#과제|#숙제|#레포트|#리포트|#시험|#복습|과제|숙제|레포트|시험|복습)/.test(
+    /(#스터디|#독서|#회고|#학습일지|#강의|#논문리뷰|#학업|#과제|#숙제|#레포트|#리포트|#시험|#중간고사|#기말고사|#토익|#복습|과제|숙제|레포트|시험|중간고사|기말고사|복습|토익)/.test(
       joined,
     )
   ) {
@@ -378,9 +400,10 @@ interface ReferenceProfile {
   toMs: number;
   midHour: number;
   tags: string[];
+  archetype: ActivityArchetype;
 }
 
-/** 여러 날짜에 걸쳐 해시태그 유사도·시간 맥락·이력을 반영한 맞춤 빈 시간 후보를 추천해요. */
+/** 여러 날짜에 걸쳐 해시태그 유사도·시간 맥락·요일 리듬·인지 피로도를 반영한 맞춤 빈 시간 후보를 추천해요. */
 export function suggestSlotsAcrossDays(
   days: readonly string[],
   events: CalendarEvent[],
@@ -397,15 +420,21 @@ export function suggestSlotsAcrossDays(
     targetTags?: readonly string[];
     itemTagsById?: ReadonlyMap<string, readonly string[]>;
     tagSimilarity?: (tagA: string, tagB: string) => number;
-    chronotypeBonus?: (hourKst: number) =>
+    chronotypeBonus?: (
+      hourKst: number,
+      dayType?: 'weekday' | 'weekend',
+    ) =>
       | {
           delta: number;
           label: string;
           ratePercent: number;
           sampleCount: number;
           tagSpecific: boolean;
+          dayType?: 'weekday' | 'weekend';
+          dayTypeSpecific?: boolean;
         }
       | undefined;
+    preferenceBonus?: (hourKst: number, dayType?: 'weekday' | 'weekend') => number;
   },
 ): TimeSlot[] {
   const minute = 60000;
@@ -467,6 +496,7 @@ export function suggestSlotsAcrossDays(
       toMs,
       midHour,
       tags: refTags,
+      archetype: detectActivityArchetype(refTags, title ?? ''),
     });
   };
 
@@ -492,12 +522,20 @@ export function suggestSlotsAcrossDays(
       }),
     );
 
+  const dayTypesInScope: ('weekday' | 'weekend')[] = [];
+  for (const d of days) {
+    const dow = new Date(`${d}T12:00:00+09:00`).getUTCDay();
+    const dt: 'weekday' | 'weekend' = dow === 0 || dow === 6 ? 'weekend' : 'weekday';
+    if (!dayTypesInScope.includes(dt)) dayTypesInScope.push(dt);
+  }
   const hasChronotypeSignal = Boolean(
     options?.chronotypeBonus &&
-    [8, 10, 14, 19, 21].some((hr) => {
-      const b = options.chronotypeBonus!(hr);
-      return Boolean(b && Math.abs(b.delta) >= 2);
-    }),
+    dayTypesInScope.some((dt) =>
+      [8, 10, 14, 19, 21].some((hr) => {
+        const b = options.chronotypeBonus!(hr, dt);
+        return Boolean(b && Math.abs(b.delta) >= 2);
+      }),
+    ),
   );
 
   type RankedCandidate = TimeSlot & { rawScore: number };
@@ -505,6 +543,8 @@ export function suggestSlotsAcrossDays(
 
   for (let dayIdx = 0; dayIdx < days.length; dayIdx += 1) {
     const day = days[dayIdx];
+    const dow = new Date(`${day}T12:00:00+09:00`).getUTCDay();
+    const dayType: 'weekday' | 'weekend' = dow === 0 || dow === 6 ? 'weekend' : 'weekday';
     const midnight = Date.parse(`${day}T00:00:00+09:00`);
     const dayEndMs = midnight + 24 * hourMs;
     const windowStart = Math.max(midnight + startHour * hourMs, now);
@@ -522,6 +562,13 @@ export function suggestSlotsAcrossDays(
     }
     const dayBusyHours = dayBusyMs / hourMs;
     const dayRefs = references.filter((ref) => ref.day === day);
+    const deepRefs = dayRefs
+      .filter((ref) => ref.archetype === 'deep' || ref.archetype === 'study')
+      .sort((a, b) => a.fromMs - b.fromMs);
+    let dayDeepMinutes = 0;
+    for (const ref of deepRefs) {
+      dayDeepMinutes += (ref.toMs - ref.fromMs) / minute;
+    }
 
     const gaps = findDayGaps(windowStart, windowEnd, busy);
     const dayCandidates: RankedCandidate[] = [];
@@ -713,14 +760,49 @@ export function suggestSlotsAcrossDays(
         const dayDecay = -dayIdx * 3.5;
         const hourTie = -((time - midnight) / hourMs) * 0.12;
         const chronoAnchorHour = (hourKst + candMidHour) / 2;
-        const chronotypeInfo = options?.chronotypeBonus?.(chronoAnchorHour);
+        const chronotypeInfo = options?.chronotypeBonus?.(chronoAnchorHour, dayType);
         const chronotypeDelta = chronotypeInfo
           ? Math.max(-12, Math.min(22, chronotypeInfo.delta))
+          : 0;
+        const prefDelta = options?.preferenceBonus
+          ? Math.max(-5, Math.min(8, options.preferenceBonus(chronoAnchorHour, dayType)))
           : 0;
         const adjustedArchetypeDelta =
           hasChronotypeSignal && archetypeDelta > 0
             ? Math.round(archetypeDelta * 0.4)
             : archetypeDelta;
+
+        // 고집중(개발/학습) 연속 3시간 초과 몰입을 피하고, 운동은 긴 몰입 뒤 회복 시간대에 가산해요.
+        let fatigueDelta = 0;
+        if (archetype === 'deep' || archetype === 'study') {
+          let streakMin = durationMinutes;
+          let chainStart = time;
+          for (let idx = deepRefs.length - 1; idx >= 0; idx -= 1) {
+            const ref = deepRefs[idx];
+            if (ref.toMs <= chainStart && chainStart - ref.toMs <= 15 * minute) {
+              streakMin += (ref.toMs - ref.fromMs) / minute;
+              chainStart = ref.fromMs;
+            }
+          }
+          let chainEnd = endTime;
+          for (let idx = 0; idx < deepRefs.length; idx += 1) {
+            const ref = deepRefs[idx];
+            if (ref.fromMs >= chainEnd && ref.fromMs - chainEnd <= 15 * minute) {
+              streakMin += (ref.toMs - ref.fromMs) / minute;
+              chainEnd = ref.toMs;
+            }
+          }
+          if (streakMin > 180) fatigueDelta -= 7;
+          if (days.length > 1 && dayDeepMinutes >= 240) fatigueDelta -= 6;
+        } else if (archetype === 'workout') {
+          const followsHeavyDeep = deepRefs.some(
+            (ref) =>
+              ref.toMs - ref.fromMs >= 90 * minute &&
+              time - ref.toMs >= 15 * minute &&
+              time - ref.toMs <= 45 * minute,
+          );
+          if (followsHeavyDeep) fatigueDelta += 4;
+        }
 
         const rawScore =
           affinityScore +
@@ -729,6 +811,8 @@ export function suggestSlotsAcrossDays(
           cueDelta +
           adjustedArchetypeDelta +
           chronotypeDelta +
+          prefDelta +
+          fatigueDelta +
           dueDelta +
           loadDelta +
           basePosture +
@@ -747,6 +831,11 @@ export function suggestSlotsAcrossDays(
           fit = 'tight';
         }
 
+        const dayTypePrefix = chronotypeInfo?.dayTypeSpecific
+          ? chronotypeInfo.dayType === 'weekend'
+            ? '주말 '
+            : '평일 '
+          : '';
         let reason = '오후에 여유 있게 배치할 수 있는 시간대예요.';
         if (pastDue) {
           reason = '마감 이후 시간대이지만 비어 있어요.';
@@ -754,15 +843,15 @@ export function suggestSlotsAcrossDays(
           const displayHour = Math.min(23, Math.max(0, Math.round(bestMatchHour)));
           const chronoNote =
             chronotypeInfo && chronotypeInfo.delta >= 4
-              ? ` (${chronotypeInfo.label} 완료율 ${chronotypeInfo.ratePercent}%)`
+              ? ` (${dayTypePrefix}${chronotypeInfo.label} 완료율 ${chronotypeInfo.ratePercent}%)`
               : '';
           reason = hasExactMatch
             ? `기존 ${matchedTags.slice(0, 2).join(', ')} 일정과 비슷한 ${displayHour}시 무렵 시간대예요${chronoNote}.`
             : `비슷한 ${matchedTags.slice(0, 2).join(', ')} 일정과 가까운 ${displayHour}시 무렵 시간대예요${chronoNote}.`;
         } else if (chronotypeInfo && chronotypeInfo.delta >= 4) {
           reason = chronotypeInfo.tagSpecific
-            ? `비슷한 작업의 ${chronotypeInfo.label} 완료율이 ${chronotypeInfo.ratePercent}%로 가장 높아요 (표본 ${chronotypeInfo.sampleCount}건).`
-            : `개인 ${chronotypeInfo.label} 완료율이 ${chronotypeInfo.ratePercent}%로 높은 골든아워예요.`;
+            ? `비슷한 작업의 ${dayTypePrefix}${chronotypeInfo.label} 완료율이 ${chronotypeInfo.ratePercent}%로 가장 높아요 (표본 ${chronotypeInfo.sampleCount}건).`
+            : `${dayTypePrefix || '개인 '}${chronotypeInfo.label} 완료율이 ${chronotypeInfo.ratePercent}%로 높은 골든아워예요.`;
         } else if (sameDayClusterTag) {
           reason = `같은 날 ${sameDayClusterTag} 일정 전후라 흐름을 이어가기 좋아요.`;
         } else if (titleCue && cueMatched) {
