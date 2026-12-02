@@ -968,3 +968,34 @@ test('buildRescheduleOptions는 고정 일정을 피하고 통째 이동 및 남
     );
   }
 });
+
+test('extractAutoHashtags는 0-hit 패싯 누수를 차단하고 -하기·수식어를 걸러 핵심 주제만 남겨요', () => {
+  const quoteTags = extractAutoHashtags('견적서 보내기');
+  assert.deepEqual(quoteTags, ['#견적서']);
+  assert(!quoteTags.includes('#배포'));
+
+  const draftTags = extractAutoHashtags('기획안 최종 검토');
+  assert.deepEqual(draftTags, ['#기획안']);
+  assert(!draftTags.includes('#배포'));
+
+  const hwTags = extractAutoHashtags('운영체제 과제 제출하기');
+  assert(hwTags.includes('#운영체제'), `expected #운영체제 in ${hwTags}`);
+  assert(hwTags.includes('#과제'), `expected #과제 in ${hwTags}`);
+  assert(!hwTags.includes('#제출하기'));
+  assert(!hwTags.includes('#제출'));
+
+  const presTags = extractAutoHashtags('알고리즘 중간발표 자료 마무리');
+  assert(presTags.includes('#알고리즘'), `expected #알고리즘 in ${presTags}`);
+  assert(presTags.includes('#중간발표'), `expected #중간발표 in ${presTags}`);
+  assert(!presTags.includes('#자료'));
+
+  const clinicTags = extractAutoHashtags('치과 정기 검진 예약');
+  assert(clinicTags.includes('#치과') && clinicTags.includes('#검진'), `got ${clinicTags}`);
+  assert(!clinicTags.includes('#정기'));
+
+  const dinnerTags = extractAutoHashtags('주말 가족 저녁 식사');
+  assert.deepEqual(dinnerTags, ['#가족']);
+
+  const gymTags = extractAutoHashtags('저녁 헬스장 상체 운동');
+  assert(gymTags.includes('#헬스장') && gymTags.includes('#운동'), `got ${gymTags}`);
+});
