@@ -9,23 +9,31 @@ import {
   RailCard,
   Scrim,
   SegmentTabs,
+  Switch,
   Text,
 } from '@noteapp/ui';
 import { router } from 'expo-router';
 import {
   ChevronLeftIcon,
   ChevronRightIcon,
+  ClipboardCheckIcon,
   SparklesIcon,
   Trash2Icon,
   XIcon,
 } from 'lucide-react-native';
 import { useMemo, useState } from 'react';
 import { Modal, Pressable, ScrollView, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { HiddenTagDisclosure } from './HiddenTagDisclosure';
+import { formatClock, TimeWheel } from './TimeWheel';
 import { extractAutoHashtags } from './autoTags';
 import { useCalendarTagSimilarity } from './embeddingEngine';
-import { computeChronotypeProfile, computeSlotPreferenceBonus, estimateRealisticDuration } from './executionIntelligence';
+import {
+  computeChronotypeProfile,
+  computeSlotPreferenceBonus,
+  estimateRealisticDuration,
+} from './executionIntelligence';
 import { useExecutionRecords } from './executionStore';
 import { recordSlotChoiceFeedback, useSlotFeedbackEntries } from './slotFeedbackStore';
 import {
@@ -51,13 +59,43 @@ import { useCalendarTagContext, useResolvedCalendarTags } from './tagStore';
 
 type SheetTab = 'agenda' | 'add';
 const WEEKDAY_NAMES = ['일', '월', '화', '수', '목', '금', '토'] as const;
-const HOUR_CHOICES = [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21] as const;
-const DURATION_OPTIONS = [
-  { minutes: 30, label: '30분' },
-  { minutes: 60, label: '1시간' },
-  { minutes: 90, label: '1시간 30분' },
-  { minutes: 120, label: '2시간' },
-] as const;
+const MAX_FREE_RANGES = 4;
+
+/** 「1시간 30분」처럼 읽기 쉬운 길이 */
+function durationLabel(minutes: number): string {
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  if (h === 0) return `${m}분`;
+  return m === 0 ? `${h}시간` : `${h}시간 ${m}분`;
+}
+
+/** 시작, 종료 한 줄. 누르면 아래에 시각 휠이 열려요 */
+function TimeRow({
+  label,
+  value,
+  open,
+  onPress,
+}: {
+  label: string;
+  value: string;
+  open: boolean;
+  onPress: () => void;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ expanded: open }}
+      accessibilityLabel={`${label} ${value}`}
+      onPress={onPress}
+      className="h-12 flex-row items-center justify-between"
+    >
+      <Text className="text-[15px] text-foreground">{label}</Text>
+      <Text className={`text-[15px] font-semibold ${open ? 'text-primary' : 'text-foreground'}`}>
+        {value}
+      </Text>
+    </Pressable>
+  );
+}
 
 function pad2(value: number): string {
   return String(value).padStart(2, '0');
@@ -131,7 +169,10 @@ export function CalendarDaySheet({
   const [previewTagsOpen, setPreviewTagsOpen] = useState(false);
   const [allDay, setAllDay] = useState(false);
   const [selectedHour, setSelectedHour] = useState(() => initialHour ?? 9);
-  const [selectedMinute, setSelectedMinute] = useState<0 | 30>(0);
+  const [selectedMinute, setSelectedMinute] = useState(0);
+  // 시작, 종료 중 어느 휠이 열려 있는지
+  const [openPicker, setOpenPicker] = useState<'start' | 'end' | null>(null);
+  const insets = useSafeAreaInsets();
   const [durationMinutes, setDurationMinutes] = useState(60);
   const [busyId, setBusyId] = useState('');
   const [error, setError] = useState('');
@@ -145,18 +186,36 @@ export function CalendarDaySheet({
     () => busyHoursOnDay(day, events, tasks, { startHour: 8, endHour: 21 }),
     [day, events, tasks],
   );
-  const addHourBusySet = useMemo(() => {
-    const map = new Map<number, boolean>();
-    for (const h of busyHoursOnDay(day, events, tasks, { startHour: 7, endHour: 21 })) {
-      map.set(h.hour, h.busy);
+  // 비어 있는 시간을 「9시 ~ 12시」처럼 이어진 구간으로 묶어요. 누르면 그 시각으로 새 일정을 써요.
+  const freeRanges = useMemo(() => {
+    const ranges: { start: number; end: number }[] = [];
+    for (const slot of timelineHours) {
+      if (slot.busy) continue;
+      const last = ranges[ranges.length - 1];
+      if (last && last.end === slot.hour) last.end = slot.hour + 1;
+      else ranges.push({ start: slot.hour, end: slot.hour + 1 });
     }
-    return map;
-  }, [day, events, tasks]);
+    return ranges.slice(0, MAX_FREE_RANGES);
+  }, [timelineHours]);
 
-  const hourChoices = useMemo(
-    () => [...new Set<number>([...HOUR_CHOICES, selectedHour])].sort((a, b) => a - b),
-    [selectedHour],
-  );
+  const startMinutes = selectedHour * 60 + selectedMinute;
+  const endMinutes = startMinutes + durationMinutes;
+
+  // 고른 시간이 다른 일정이나 시간 잡은 할 일과 겹치는지 (종일 일정은 빼요)
+  const overlapsOther = useMemo(() => {
+    if (allDay) return false;
+    const startMs = Date.parse(`${day}T${pad2(selectedHour)}:${pad2(selectedMinute)}:00+09:00`);
+    if (!Number.isFinite(startMs)) return false;
+    const startAt = new Date(startMs).toISOString();
+    const endAt = new Date(startMs + durationMinutes * 60000).toISOString();
+    return busyItems.some(
+      (item) =>
+        !('allDay' in item && item.allDay) &&
+        item.startAt &&
+        item.endAt &&
+        overlaps(startAt, endAt, item.startAt, item.endAt),
+    );
+  }, [allDay, busyItems, day, durationMinutes, selectedHour, selectedMinute]);
 
   // 타임라인 빈 시간 칸을 눌렀을 때 1시간 빠른 배정이 가능한지 미리 계산해요.
   const quickHourSlot = useMemo<TimeSlot | undefined>(() => {
@@ -262,7 +321,15 @@ export function CalendarDaySheet({
       ...est,
       shouldSuggest: est.shouldSuggest && Math.abs(est.predictedMinutes - durationMinutes) >= 15,
     };
-  }, [autoPreviewTags, durationMinutes, executionRecords, itemTagsById, openedAt, tagSimilarity, tasks]);
+  }, [
+    autoPreviewTags,
+    durationMinutes,
+    executionRecords,
+    itemTagsById,
+    openedAt,
+    tagSimilarity,
+    tasks,
+  ]);
 
   const addEventRecommendations = useMemo(() => {
     if (allDay || title.trim().length < 2) return [];
@@ -403,8 +470,8 @@ export function CalendarDaySheet({
     router.push({ pathname: '/execution', params: { date: day } });
   }
 
-  const agendaTabLabel = `일정과 할 일 (${dayEvents.length + dayTasks.length})`;
-  const addTabLabel = '새 일정 추가';
+  const agendaTabLabel = `일정 ${dayEvents.length + dayTasks.length}`;
+  const addTabLabel = '새 일정';
 
   return (
     <Modal visible transparent animationType="slide" onRequestClose={onClose}>
@@ -496,17 +563,19 @@ export function CalendarDaySheet({
                           {pad2(initialHour)}:00{' '}
                           {quickHourSlot ? '빈 시간 빠른 배정' : '선택한 시간대'}
                         </Text>
-                        <Text className="text-[11px] text-muted-foreground">
-                          {quickHourSlot
-                            ? '할 일을 바로 끼워 넣거나 새 일정을 추가할 수 있어요.'
-                            : '이미 지나갔거나 다른 일정과 겹치는 시간대예요.'}
-                        </Text>
+                        {quickHourSlot ? null : (
+                          <Text className="text-[11px] text-muted-foreground">
+                            이미 지나갔거나 다른 일정과 겹치는 시간대예요.
+                          </Text>
+                        )}
                       </View>
                       <Button
                         size="sm"
                         onPress={() => {
                           setSelectedHour(initialHour);
+                          setSelectedMinute(0);
                           setAllDay(false);
+                          setOpenPicker(null);
                           setTab('add');
                         }}
                       >
@@ -548,59 +617,37 @@ export function CalendarDaySheet({
                   </View>
                 )}
 
-                <View className="gap-2 rounded-lg bg-muted/40 p-3">
-                  <View className="flex-row items-center justify-between">
-                    <Text className="text-xs font-bold text-foreground">
-                      시간대 한눈에 보기 (08시 ~ 21시)
+                <View className="gap-2">
+                  <Text className="text-[13px] font-bold text-muted-foreground">빈 시간</Text>
+                  {freeRanges.length === 0 ? (
+                    <Text className="text-xs text-muted-foreground">
+                      08시 ~ 22시 사이에 빈 시간이 없어요.
                     </Text>
-                    <Text className="text-[11px] text-muted-foreground">
-                      빈 칸 누르면 일정 추가
-                    </Text>
-                  </View>
-                  <View className="flex-row gap-1">
-                    {timelineHours.map((slot) => {
-                      const highlighted = initialHour === slot.hour;
-                      return (
-                        <Pressable
-                          key={slot.hour}
+                  ) : (
+                    <View className="flex-row flex-wrap gap-1.5">
+                      {freeRanges.map((range) => (
+                        <SheetPill
+                          key={range.start}
+                          label={`${range.start}시 ~ ${range.end}시`}
                           onPress={() => {
-                            setSelectedHour(slot.hour);
+                            setSelectedHour(range.start);
+                            setSelectedMinute(0);
+                            setDurationMinutes(Math.min(60, (range.end - range.start) * 60));
                             setAllDay(false);
+                            setOpenPicker(null);
                             setTab('add');
                           }}
-                          className="flex-1 items-center gap-1"
-                        >
-                          <View
-                            className={`h-5 w-full rounded border ${
-                              highlighted
-                                ? 'border-primary bg-primary'
-                                : slot.busy
-                                  ? 'border-secondary/35 bg-secondary-soft'
-                                  : 'border-task/35 bg-task-soft'
-                            }`}
-                          />
-                          <Text className="text-[10px] font-medium text-muted-foreground">
-                            {String(slot.hour).padStart(2, '0')}
-                          </Text>
-                        </Pressable>
-                      );
-                    })}
-                  </View>
+                        />
+                      ))}
+                    </View>
+                  )}
                 </View>
 
                 <View className="gap-2">
-                  <DaySectionTitle
-                    label="오늘 일정 및 배정된 할 일"
-                    count={timelineItems.length}
-                    action="새 일정 추가"
-                    onAction={() => setTab('add')}
-                  />
+                  <DaySectionTitle label="일정" count={timelineItems.length} />
 
                   {timelineItems.length === 0 ? (
-                    <Text className="py-2 text-xs text-muted-foreground">
-                      이 날은 아직 비어 있어요. 새 일정을 추가하거나 아래 할 일에서 시간을 잡아
-                      보세요.
-                    </Text>
+                    <Text className="py-2 text-xs text-muted-foreground">일정이 없어요.</Text>
                   ) : (
                     <View className="gap-2">
                       {timelineItems.map((entry, idx) => {
@@ -706,12 +753,7 @@ export function CalendarDaySheet({
                 </View>
 
                 <View className="gap-1">
-                  <DaySectionTitle
-                    label="시간 안 잡은 할 일"
-                    count={unscheduled.length}
-                    action="수행 기록 열기"
-                    onAction={goExecution}
-                  />
+                  <DaySectionTitle label="시간 안 잡은 할 일" count={unscheduled.length} />
 
                   {unscheduled.length === 0 ? (
                     <Text className="py-1 text-xs text-muted-foreground">
@@ -772,6 +814,16 @@ export function CalendarDaySheet({
                     })
                   )}
                 </View>
+
+                <Pressable
+                  accessibilityRole="link"
+                  onPress={goExecution}
+                  className="h-12 flex-row items-center gap-3 border-t border-border"
+                >
+                  <Icon as={ClipboardCheckIcon} size={18} className="text-muted-foreground" />
+                  <Text className="flex-1 text-[15px] text-foreground">수행 기록</Text>
+                  <Icon as={ChevronRightIcon} size={18} className="text-muted-foreground" />
+                </Pressable>
               </View>
             )}
 
@@ -826,27 +878,30 @@ export function CalendarDaySheet({
                   )}
                 </View>
 
-                <SegmentTabs
-                  items={['시간 지정', '종일']}
-                  active={allDay ? '종일' : '시간 지정'}
-                  onChange={(nextLabel) => setAllDay(nextLabel === '종일')}
-                />
+                <View className="h-12 flex-row items-center justify-between">
+                  <Text className="text-[15px] text-foreground">종일</Text>
+                  <Switch
+                    checked={allDay}
+                    onCheckedChange={(next) => {
+                      setAllDay(next);
+                      setOpenPicker(null);
+                    }}
+                  />
+                </View>
 
                 {!allDay && (
                   <>
                     {addEventRecommendations.length > 0 && (
-                      <View className="gap-1.5 rounded-lg bg-primary-soft/50 p-3">
+                      <View className="gap-1.5">
                         <View className="flex-row items-center gap-1.5">
                           <Icon as={SparklesIcon} size={13} className="text-ai" />
-                          <Text className="text-xs font-bold text-primary-soft-foreground">
-                            맞춤 시간 추천
-                          </Text>
+                          <Text className="text-xs font-bold text-ai">맞춤 시간 추천</Text>
                         </View>
                         <View className="flex-row flex-wrap gap-1.5">
                           {addEventRecommendations.map((slot) => {
                             const startLabel = timeLabel(slot.startAt);
                             const recHour = Number(startLabel.slice(0, 2));
-                            const recMin: 0 | 30 = startLabel.slice(3, 5) === '30' ? 30 : 0;
+                            const recMin = Number(startLabel.slice(3, 5));
                             const selected =
                               Number.isFinite(recHour) &&
                               selectedHour === recHour &&
@@ -854,10 +909,10 @@ export function CalendarDaySheet({
                             return (
                               <SheetPill
                                 key={slot.startAt}
-                                label={`${startLabel} 추천`}
+                                label={formatClock(recHour * 60 + recMin)}
                                 selected={selected}
                                 onPress={() => {
-                                  if (Number.isFinite(recHour)) {
+                                  if (Number.isFinite(recHour) && Number.isFinite(recMin)) {
                                     setSelectedHour(recHour);
                                     setSelectedMinute(recMin);
                                   }
@@ -872,73 +927,63 @@ export function CalendarDaySheet({
                       </View>
                     )}
 
-                    <View className="gap-1.5">
-                      <View className="flex-row items-center justify-between gap-2">
-                        <Text className="text-xs font-bold text-muted-foreground">시작 시각</Text>
-                        <View className="flex-row items-center gap-1.5">
-                          <SheetPill
-                            label="정시(:00)"
-                            selected={selectedMinute === 0}
-                            onPress={() => setSelectedMinute(0)}
-                          />
-                          <SheetPill
-                            label="30분(:30)"
-                            selected={selectedMinute === 30}
-                            onPress={() => setSelectedMinute(30)}
+                    <View className="border-y border-border">
+                      <TimeRow
+                        label="시작"
+                        value={formatClock(startMinutes)}
+                        open={openPicker === 'start'}
+                        onPress={() => setOpenPicker(openPicker === 'start' ? null : 'start')}
+                      />
+                      {openPicker === 'start' ? (
+                        <View className="pb-3">
+                          <TimeWheel
+                            minutes={startMinutes}
+                            onChange={(m) => {
+                              setSelectedHour(Math.floor(m / 60));
+                              setSelectedMinute(m % 60);
+                            }}
                           />
                         </View>
-                      </View>
-                      <View className="flex-row flex-wrap gap-1.5">
-                        {hourChoices.map((hour) => {
-                          const isBusyHour = addHourBusySet.get(hour) ?? false;
-                          const label = isBusyHour
-                            ? `${pad2(hour)}:${pad2(selectedMinute)} *`
-                            : `${pad2(hour)}:${pad2(selectedMinute)}`;
-                          return (
-                            <SheetPill
-                              key={hour}
-                              label={label}
-                              selected={selectedHour === hour}
-                              onPress={() => setSelectedHour(hour)}
-                            />
-                          );
-                        })}
-                      </View>
+                      ) : null}
+                      <View className="h-px bg-border" />
+                      <TimeRow
+                        label="종료"
+                        value={formatClock(endMinutes)}
+                        open={openPicker === 'end'}
+                        onPress={() => setOpenPicker(openPicker === 'end' ? null : 'end')}
+                      />
+                      {openPicker === 'end' ? (
+                        <View className="pb-3">
+                          <TimeWheel
+                            minutes={Math.min(endMinutes, 23 * 60 + 55)}
+                            onChange={(m) => setDurationMinutes(Math.max(5, m - startMinutes))}
+                          />
+                        </View>
+                      ) : null}
                     </View>
 
-                    <View className="gap-1.5">
-                      <View className="flex-row items-center justify-between gap-2">
-                        <Text className="text-xs font-bold text-muted-foreground">소요 시간</Text>
-                        {durationEstimate.shouldSuggest ? (
-                          <Pressable
-                            accessibilityRole="button"
-                            onPress={() => setDurationMinutes(durationEstimate.predictedMinutes)}
-                          >
-                            <Text className="text-[11px] font-bold text-primary">
-                              비슷한 작업 평균{' '}
-                              {durationEstimate.predictedMinutes === 60
-                                ? '1시간'
-                                : durationEstimate.predictedMinutes === 90
-                                  ? '1시간 30분'
-                                  : durationEstimate.predictedMinutes === 120
-                                    ? '2시간'
-                                    : `${durationEstimate.predictedMinutes}분`}{' '}
-                              적용
-                            </Text>
-                          </Pressable>
-                        ) : null}
-                      </View>
-                      <View className="flex-row flex-wrap gap-2">
-                        {DURATION_OPTIONS.map((opt) => (
-                          <SheetPill
-                            key={opt.minutes}
-                            label={opt.label}
-                            selected={durationMinutes === opt.minutes}
-                            onPress={() => setDurationMinutes(opt.minutes)}
-                          />
-                        ))}
-                      </View>
+                    <View className="flex-row flex-wrap items-center justify-between gap-2">
+                      <Text className="text-xs text-muted-foreground">
+                        {durationLabel(durationMinutes)}
+                      </Text>
+                      {durationEstimate.shouldSuggest ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          hitSlop={8}
+                          onPress={() => setDurationMinutes(durationEstimate.predictedMinutes)}
+                        >
+                          <Text className="text-xs font-bold text-primary">
+                            비슷한 일은 보통 {durationLabel(durationEstimate.predictedMinutes)}
+                          </Text>
+                        </Pressable>
+                      ) : null}
                     </View>
+
+                    {overlapsOther ? (
+                      <Text className="text-xs font-semibold text-secondary">
+                        다른 일정과 시간이 겹쳐요
+                      </Text>
+                    ) : null}
                   </>
                 )}
               </View>
@@ -956,6 +1001,8 @@ export function CalendarDaySheet({
               </Button>
             </View>
           ) : null}
+          {/* 갤럭시 아래 버튼 줄에 저장 버튼이 가려지지 않게 그만큼 띄워요 */}
+          <View style={{ height: insets.bottom }} />
         </BottomSheet>
       </View>
     </Modal>
