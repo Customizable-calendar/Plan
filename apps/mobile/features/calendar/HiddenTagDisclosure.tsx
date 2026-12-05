@@ -1,5 +1,5 @@
 import { Text } from '@noteapp/ui';
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { Pressable, TextInput, View } from 'react-native';
 
 import { normalizeHashtag } from './autoTags';
@@ -18,7 +18,7 @@ interface HiddenTagDisclosureProps {
  * 평소에는 제목 옆 작은 토글 배지(`태그 N`)로 접혀 있다가,
  * 사용자가 눌렀을 때만 내부 해시태그 목록과 편집 컨트롤을 펼쳐 보여줘요.
  */
-export function HiddenTagDisclosure({
+export const HiddenTagDisclosure = memo(function HiddenTagDisclosure({
   itemId,
   title,
   corpusFreq,
@@ -154,4 +154,4 @@ export function HiddenTagDisclosure({
       )}
     </View>
   );
-}
+});
