@@ -34,7 +34,7 @@ export const feature = defineFeature({
       order: 10,
       label: '확인 대기',
       icon: { ios: 'tray', android: 'inbox', web: 'inbox' },
-      href: '/cards',
+      href: '/cards?review=1',
       useCount: useWaitingCount,
       emphasis: true,
     },
