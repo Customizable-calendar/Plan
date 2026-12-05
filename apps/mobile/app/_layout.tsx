@@ -1,15 +1,16 @@
 import '../global.css';
 
-import { Icon, palette, Text } from '@noteapp/ui';
+import { Icon, Text } from '@noteapp/ui';
 import { Stack } from 'expo-router';
-import { DefaultTheme, ThemeProvider } from 'expo-router/react-navigation';
+import { DarkTheme, DefaultTheme, ThemeProvider } from 'expo-router/react-navigation';
 import { StatusBar } from 'expo-status-bar';
 import { XIcon } from 'lucide-react-native';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Linking, Pressable, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { stackScreens } from '@/features/registry';
+import { useThemeColors } from '@/lib/theme';
 import { useLatestUpdate, useNewApkNotice } from '@/lib/updates';
 import { Lnb } from '@/shell/Lnb';
 import { LnbProvider } from '@/shell/LnbContext';
@@ -24,19 +25,25 @@ export const unstable_settings = {
   anchor: '(tabs)',
 };
 
-// 상단 바·탭 바 색을 디자인 시스템 색으로 맞춰요.
-const navTheme = {
-  ...DefaultTheme,
-  colors: {
-    ...DefaultTheme.colors,
-    background: palette.muted,
-    border: palette.border,
-    card: palette.card,
-    notification: palette.destructive,
-    primary: palette.primary,
-    text: palette.foreground,
-  },
-};
+// 상단 바, 탭 바 색을 디자인 시스템 색으로 맞춰요. 다크 모드에서는 어두운 색으로 바뀌어요.
+function useNavTheme() {
+  const { dark, colors } = useThemeColors();
+  return useMemo(() => {
+    const base = dark ? DarkTheme : DefaultTheme;
+    return {
+      ...base,
+      colors: {
+        ...base.colors,
+        background: colors.muted,
+        border: colors.border,
+        card: colors.card,
+        notification: colors.destructive,
+        primary: colors.primary,
+        text: colors.foreground,
+      },
+    };
+  }, [dark, colors]);
+}
 
 function NewApkBanner() {
   const apkUrl = useNewApkNotice();
@@ -75,11 +82,13 @@ function NewApkBanner() {
 // 로그인은 설정의 계정 칸에서 열어요. 개발일지·퀴즈처럼 계정이 꼭 필요한 화면은 그 화면에서 로그인을 안내해요.
 export default function RootLayout() {
   useLatestUpdate(); // 머지된 새 버전을 켤 때 바로 적용해요 (lib/updates.ts)
+  const navTheme = useNavTheme();
+  const { dark } = useThemeColors();
 
   return (
     <ThemeProvider value={navTheme}>
       <LnbProvider>
-        <StatusBar style="dark" />
+        <StatusBar style={dark ? 'light' : 'dark'} />
         <NewApkBanner />
         <Stack>
           <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
