@@ -41,12 +41,12 @@ export function HomeBanner() {
         lead={lead}
         title={title}
         detail={detail}
-        onPress={() => router.push(waiting > 0 ? '/cards' : '/draft')}
+        onPress={() => router.push(waiting > 0 ? '/cards?review=1' : '/draft')}
       />
       <View className="flex-row items-center gap-4">
         {waiting > 0 ? (
           <Pressable
-            onPress={() => router.push('/cards')}
+            onPress={() => router.push('/cards?review=1')}
             accessibilityRole="button"
             className="h-9 justify-center"
           >
