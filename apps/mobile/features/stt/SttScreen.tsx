@@ -14,6 +14,7 @@ import {
 import { CheckIcon, MicIcon, Trash2Icon } from 'lucide-react-native';
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Platform, Pressable, ScrollView, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { findCardsFromTranscript } from '@/features/cards';
 import { listTagCategories } from '@/lib/tag-categories';
@@ -66,6 +67,7 @@ export function SttScreen() {
 }
 
 function SttMain() {
+  const insets = useSafeAreaInsets();
   const { rows, error, download, stop, remove, available } = useModels();
   const [picked, setPicked] = useState<SttModelId | null>(null);
 
@@ -94,7 +96,11 @@ function SttMain() {
 
   if (available && model) return <Recorder key={model.id} model={model} models={models} />;
   return (
-    <ScrollView className="flex-1 bg-background" contentContainerClassName="gap-6 p-5 pb-12">
+    <ScrollView
+      className="flex-1 bg-background"
+      contentContainerClassName="gap-6 p-5"
+      contentContainerStyle={{ paddingBottom: insets.bottom + 48 }}
+    >
       <Intro />
       {!available ? (
         <View className="gap-1 border-t border-border pt-3">
@@ -174,6 +180,7 @@ function ModelItem({
 }
 
 function Recorder({ model, models }: { model: SttModel; models: ReactNode }) {
+  const insets = useSafeAreaInsets();
   const [found, setFound] = useState<Found | null>(null);
   // 앱이 꺼져서 다 못 받아쓴 녹음(초). 없으면 null
   const [left, setLeft] = useState(() => leftoverSeconds());
@@ -307,7 +314,11 @@ function Recorder({ model, models }: { model: SttModel; models: ReactNode }) {
 
   return (
     <View className="flex-1 bg-background">
-      <ScrollView className="flex-1" contentContainerClassName="gap-6 p-5 pb-40">
+      <ScrollView
+        className="flex-1"
+        contentContainerClassName="gap-6 p-5"
+        contentContainerStyle={{ paddingBottom: insets.bottom + 160 }}
+      >
         <Intro />
 
         {left !== null && state.phase !== 'recording' && state.phase !== 'transcribing' ? (
@@ -452,13 +463,14 @@ function RecordSheet({
   onCancel: () => void;
   onFinish: () => void;
 }) {
+  const insets = useSafeAreaInsets();
   const [mini, setMini] = useState(false);
   const [memo, setMemo] = useState<string | null>(null);
   const time = clock(seconds);
 
   if (mini)
     return (
-      <View className="absolute bottom-6 left-4 right-4">
+      <View className="absolute left-4 right-4" style={{ bottom: insets.bottom + 24 }}>
         <RecordMiniBar
           time={time}
           paused={paused}
@@ -514,6 +526,8 @@ function RecordSheet({
                 : '화면을 켜 두고 앱을 나가지 마세요.'}
               {keepAudio ? ' 녹음 원본도 이 기기에 남겨요.' : ''}
             </Text>
+            {/* 아래 버튼 줄에 가려지지 않게 그만큼 띄워요 */}
+            <View style={{ height: insets.bottom }} />
           </BottomSheet>
         </Pressable>
       </View>

@@ -3,6 +3,7 @@ import { palette } from '@noteapp/ui';
 import { SymbolView } from 'expo-symbols';
 import { useState, type ReactNode } from 'react';
 import { Modal, Pressable, Text, TextInput, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import {
   dayKeyOf,
@@ -28,11 +29,15 @@ export function Sheet({
   onClose: () => void;
   children: ReactNode;
 }) {
+  const insets = useSafeAreaInsets();
   return (
     // Modal: 화면 위에 겹쳐 뜨는 창이에요. transparent면 뒤 화면이 비쳐 보여요.
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
       <Pressable className="flex-1 bg-foreground/30" onPress={onClose} accessibilityLabel="닫기" />
-      <View className="gap-2 rounded-t-xl bg-popover p-4 pb-8">
+      <View
+        className="gap-2 rounded-t-xl bg-popover p-4"
+        style={{ paddingBottom: insets.bottom + 32 }}
+      >
         <Text className="text-base font-bold text-popover-foreground">{title}</Text>
         {children}
       </View>

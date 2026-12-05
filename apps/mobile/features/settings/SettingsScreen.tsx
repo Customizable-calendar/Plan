@@ -1,11 +1,17 @@
 import { ComingSoon } from '@noteapp/ui';
 import { ScrollView } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AccountSection } from './AccountSection';
 
 export function SettingsScreen() {
+  const insets = useSafeAreaInsets();
   return (
-    <ScrollView className="flex-1 bg-background" contentContainerClassName="gap-4 p-5">
+    <ScrollView
+      className="flex-1 bg-background"
+      contentContainerClassName="gap-4 p-5"
+      contentContainerStyle={{ paddingBottom: insets.bottom + 20 }}
+    >
       <AccountSection />
       <ComingSoon
         variant="section"

@@ -1,14 +1,20 @@
 import { ScrollView, Pressable, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { formatTime } from './format';
 import { useTrash } from './useNotes';
 
 /** 휴지통: 왼쪽으로 넘긴 메모를 모아 둬요. 되돌리거나 완전히 지울 수 있어요. */
 export function TrashScreen() {
+  const insets = useSafeAreaInsets();
   const { trash, restore, erase } = useTrash();
 
   return (
-    <ScrollView className="flex-1 bg-background" contentContainerClassName="gap-2 p-4 pb-10">
+    <ScrollView
+      className="flex-1 bg-background"
+      contentContainerClassName="gap-2 p-4"
+      contentContainerStyle={{ paddingBottom: insets.bottom + 40 }}
+    >
       {trash.length === 0 ? (
         <Text className="text-center text-[13px] text-muted-foreground">휴지통이 비어 있어요.</Text>
       ) : (

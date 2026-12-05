@@ -14,6 +14,7 @@ import {
 import { CheckIcon } from 'lucide-react-native';
 import { useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { cardDetail, useCards } from '@/features/cards';
 
@@ -24,6 +25,7 @@ type Result = { text: string; request: AiRequest };
 
 // AI 초안 화면. 디자인 시스템 개편안(양식 칩, 상자 없는 카드 줄, 주 버튼 하나)을 따라요.
 export function DraftScreen() {
+  const insets = useSafeAreaInsets();
   const { cards, loading } = useCards();
   const [templateId, setTemplateId] = useState(templates[0].id);
   // 확인한 카드는 기본으로 모두 보내요. 뺀 카드만 기억해요.
@@ -62,7 +64,11 @@ export function DraftScreen() {
   const blocked = busy || selected.length === 0;
 
   return (
-    <ScrollView className="flex-1 bg-background" contentContainerClassName="gap-6 pb-16 pt-4">
+    <ScrollView
+      className="flex-1 bg-background"
+      contentContainerClassName="gap-6 pt-4"
+      contentContainerStyle={{ paddingBottom: insets.bottom + 64 }}
+    >
       <View className="gap-2">
         <View className="px-5">
           <DaySectionTitle label="양식" />

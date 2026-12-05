@@ -12,6 +12,7 @@ import {
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import {
   buildDurationChipOptions,
@@ -57,6 +58,7 @@ function plannedMinutesOf(task: Card): number {
 
 // 수행 확인 시트. 상태 선택, 1탭 실제 소요 시간(#136), 미완료 도미노 재조정(#137)을 함께 제공해요.
 export function ExecutionScreen() {
+  const insets = useSafeAreaInsets();
   const { date } = useLocalSearchParams<{ date?: string }>();
   const today = dayKey(new Date());
   const day =
@@ -312,7 +314,8 @@ export function ExecutionScreen() {
     <ScrollView
       className="flex-1 bg-background"
       keyboardShouldPersistTaps="handled"
-      contentContainerClassName="mx-auto w-full max-w-[960px] gap-4 p-5 pb-12"
+      contentContainerClassName="mx-auto w-full max-w-[960px] gap-4 p-5"
+      contentContainerStyle={{ paddingBottom: insets.bottom + 48 }}
     >
       {testMode ? (
         <View className="flex-row items-center justify-between gap-2 rounded-lg border border-primary/30 bg-primary-soft/50 px-3 py-2">
