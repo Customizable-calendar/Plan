@@ -34,6 +34,8 @@ export const CalendarDayList = memo(function CalendarDayList({
   unscheduledTasks,
   checkedTaskIds,
   extraBottomPadding = 0,
+  scrollEnabled = true,
+  onScrollY,
   onToggleTaskCheck,
   onOpenDaySheet,
   onSelectTask,
@@ -48,6 +50,10 @@ export const CalendarDayList = memo(function CalendarDayList({
   unscheduledTasks: readonly Card[];
   checkedTaskIds: ReadonlySet<string>;
   extraBottomPadding?: number;
+  /** 달력과 반반일 때는 끄고, 목록만 볼 때 켜요. 반반에서는 끌기가 화면 높이 조절이에요 */
+  scrollEnabled?: boolean;
+  /** 목록을 얼마나 내렸는지 알려 줘요. 맨 위에서 아래로 끌면 달력이 다시 나오게 하려고 써요 */
+  onScrollY?: (y: number) => void;
   onToggleTaskCheck: (task: Card) => void;
   onOpenDaySheet: (day: string, initialHour?: number, initialTab?: 'agenda' | 'add') => void;
   onSelectTask: (task: Card) => void;
@@ -84,6 +90,9 @@ export const CalendarDayList = memo(function CalendarDayList({
       className="flex-1"
       contentContainerClassName="gap-2.5 px-4 pt-3"
       contentContainerStyle={{ paddingBottom: 112 + extraBottomPadding }}
+      scrollEnabled={scrollEnabled}
+      scrollEventThrottle={16}
+      onScroll={(e) => onScrollY?.(e.nativeEvent.contentOffset.y)}
     >
       <View className="flex-row items-baseline justify-between gap-2">
         <View className="flex-row items-baseline gap-2">

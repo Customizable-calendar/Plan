@@ -29,6 +29,7 @@ import {
   Animated,
   type LayoutChangeEvent,
   PanResponder,
+  type PanResponderGestureState,
   Platform,
   Pressable,
   ScrollView,
@@ -83,6 +84,8 @@ const SNAP_BOTTOM_RATIO = 0.84;
 const SNAP_TOP_MIN_PX = 76;
 const SNAP_BOTTOM_MIN_PX = 96;
 const DRAG_THRESHOLD_PX = 5;
+// 손잡이가 아닌 곳에서는 세로로 이만큼 움직여야 높이 조절로 봐요. 가로 넘기기와 누르기를 방해하지 않게요.
+const AREA_DRAG_START_PX = 8;
 const USE_NATIVE_DRIVER = Platform.OS !== 'web';
 
 const MemoMonthGrid = memo(MonthGrid);
@@ -97,6 +100,11 @@ function buildSundayMonthWeeks(monthStart: string): string[][] {
   ).filter((w) => w[0] < nextMonth);
 }
 
+/** 가로보다 세로로 뚜렷하게 끈 경우만 높이 조절로 봐요. */
+function isVerticalDrag(g: PanResponderGestureState) {
+  return Math.abs(g.dy) > AREA_DRAG_START_PX && Math.abs(g.dy) > Math.abs(g.dx) * 1.5;
+}
+
 function createSplitPanResponder({
   restingTopHeight,
   usableHeight,
@@ -106,6 +114,7 @@ function createSplitPanResponder({
   onSnapMonth,
   onSnapDual,
   onCancel,
+  shouldCapture,
 }: {
   restingTopHeight: number;
   usableHeight: number;
@@ -115,12 +124,19 @@ function createSplitPanResponder({
   onSnapMonth: (usable: number) => void;
   onSnapDual: (ratio: number, targetY: number) => void;
   onCancel: () => void;
+  /**
+   * 손잡이가 아닌 넓은 영역(달력, 목록)에 붙일 때만 넘겨요.
+   * 세로로 끌기 시작했을 때만 잡아서, 안쪽의 누르기와 가로 넘기기는 그대로 둬요.
+   */
+  shouldCapture?: (g: PanResponderGestureState) => boolean;
 }) {
   let maxAbsDy = 0;
   let dragStartY = restingTopHeight;
+  const area = !!shouldCapture;
   return PanResponder.create({
-    onStartShouldSetPanResponder: () => true,
-    onMoveShouldSetPanResponder: () => true,
+    onStartShouldSetPanResponder: () => !area,
+    onMoveShouldSetPanResponder: () => !area,
+    onMoveShouldSetPanResponderCapture: (_, g) => (shouldCapture ? shouldCapture(g) : false),
     onPanResponderTerminationRequest: () => false,
     onShouldBlockNativeResponder: () => true,
     onPanResponderGrant: () => {
@@ -139,7 +155,9 @@ function createSplitPanResponder({
     },
     onPanResponderRelease: (_, g) => {
       if (maxAbsDy < DRAG_THRESHOLD_PX) {
-        onTapCycle();
+        // 손잡이는 누르면 보기를 바꾸고, 넓은 영역은 아무 일도 하지 않아요.
+        if (area) onCancel();
+        else onTapCycle();
         return;
       }
       const finalHeight = Math.max(0, Math.min(usableHeight, Math.round(dragStartY + g.dy)));
@@ -235,6 +253,10 @@ export function CalendarScreen() {
   const [splitYAnim] = useState(() => new Animated.Value(0));
   const hasMeasuredSplitRef = useRef(false);
   const layoutModeRef = useRef<LayoutMode>(layoutMode);
+  // 아래 목록을 얼마나 내렸는지, 달력이 화면보다 긴지. 끌기를 잡을지 정할 때 봐요.
+  const listScrollYRef = useRef(0);
+  const monthViewportRef = useRef(0);
+  const monthContentRef = useRef(0);
 
   const animateSplitTo = useCallback(
     (toValue: number, immediate = false) => {
@@ -299,18 +321,18 @@ export function CalendarScreen() {
     animateSplitTo(restingTopHeight);
   }, [animateSplitTo, restingTopHeight]);
 
-  const splitPanResponder = useMemo(
-    () =>
-      createSplitPanResponder({
-        restingTopHeight,
-        usableHeight,
-        splitYAnim,
-        onTapCycle: handleTapCycle,
-        onSnapDay: handleSnapDay,
-        onSnapMonth: handleSnapMonth,
-        onSnapDual: handleSnapDual,
-        onCancel: handleDragCancel,
-      }),
+  // 네이버 캘린더처럼 손잡이가 아니어도 화면 아무 곳에서나 위아래로 끌어 높이를 바꿔요.
+  const splitHandlers = useMemo(
+    () => ({
+      restingTopHeight,
+      usableHeight,
+      splitYAnim,
+      onTapCycle: handleTapCycle,
+      onSnapDay: handleSnapDay,
+      onSnapMonth: handleSnapMonth,
+      onSnapDual: handleSnapDual,
+      onCancel: handleDragCancel,
+    }),
     [
       handleDragCancel,
       handleSnapDay,
@@ -322,6 +344,45 @@ export function CalendarScreen() {
       usableHeight,
     ],
   );
+
+  // 달력 쪽: 반반일 때는 언제나, 달력만 볼 때는 달력이 화면 안에 다 들어올 때만 잡아요(길면 달력 스크롤이 먼저).
+  const monthAreaPan = useMemo(
+    () =>
+      createSplitPanResponder({
+        ...splitHandlers,
+        shouldCapture: (g) => {
+          if (!isVerticalDrag(g)) return false;
+          const mode = layoutModeRef.current;
+          if (mode === 'dual') return true;
+          if (mode === 'month') return monthContentRef.current <= monthViewportRef.current + 1;
+          return false;
+        },
+      }),
+    [splitHandlers],
+  );
+
+  // 목록 쪽: 반반일 때는 위로 끌면 목록이 커지고 아래로 끌면 달력이 커져요.
+  // 목록만 볼 때는 목록 스크롤이 먼저이고, 맨 위에서 아래로 끌 때만 달력이 다시 나와요.
+  const listAreaPan = useMemo(
+    () =>
+      createSplitPanResponder({
+        ...splitHandlers,
+        shouldCapture: (g) => {
+          if (!isVerticalDrag(g)) return false;
+          const mode = layoutModeRef.current;
+          if (mode === 'dual') return true;
+          if (mode === 'day') return listScrollYRef.current <= 0 && g.dy > 0;
+          return false;
+        },
+      }),
+    [splitHandlers],
+  );
+
+  const splitPanResponder = useMemo(() => createSplitPanResponder(splitHandlers), [splitHandlers]);
+
+  const handleListScrollY = useCallback((y: number) => {
+    listScrollYRef.current = y;
+  }, []);
 
   const monthEventsByDay = useMemo(
     () => groupEventsByDay(events, monthWeeks.flat()),
@@ -474,6 +535,7 @@ export function CalendarScreen() {
   );
 
   const handleChangeContentTab = useCallback((next: string) => {
+    listScrollYRef.current = 0; // 탭을 바꾸면 목록이 맨 위에서 다시 시작해요
     setContentTab(next as ContentTab);
     if (layoutModeRef.current === 'month') {
       setLayoutMode('dual');
@@ -676,6 +738,7 @@ export function CalendarScreen() {
           onLayout={handleSplitLayout}
         >
           <View
+            {...monthAreaPan.panHandlers}
             className="flex-1 bg-background"
             style={{ paddingBottom: HANDLE_HEIGHT }}
             pointerEvents={layoutMode === 'day' ? 'none' : 'auto'}
@@ -685,6 +748,12 @@ export function CalendarScreen() {
               showsVerticalScrollIndicator={false}
               className="flex-1"
               contentContainerStyle={{ width: '100%' }}
+              onLayout={(e) => {
+                monthViewportRef.current = e.nativeEvent.layout.height;
+              }}
+              onContentSizeChange={(_, h) => {
+                monthContentRef.current = h;
+              }}
             >
               <View className="w-full px-2 pt-2">
                 <MemoMonthGrid
@@ -725,6 +794,7 @@ export function CalendarScreen() {
               </View>
 
               <View
+                {...listAreaPan.panHandlers}
                 className="flex-1 overflow-hidden bg-background"
                 pointerEvents={layoutMode === 'month' ? 'none' : 'auto'}
               >
@@ -737,6 +807,8 @@ export function CalendarScreen() {
                     unscheduledTasks={unscheduledTasks}
                     checkedTaskIds={checkedTaskIds}
                     extraBottomPadding={restingTopHeight}
+                    scrollEnabled={layoutMode === 'day'}
+                    onScrollY={handleListScrollY}
                     onToggleTaskCheck={handleToggleTaskCheck}
                     onOpenDaySheet={openDaySheet}
                     onSelectTask={setCandidateTask}
@@ -748,6 +820,9 @@ export function CalendarScreen() {
                   <ScrollView
                     className="flex-1"
                     contentContainerStyle={{ paddingBottom: restingTopHeight + 96 }}
+                    scrollEnabled={layoutMode === 'day'}
+                    scrollEventThrottle={16}
+                    onScroll={(e) => handleListScrollY(e.nativeEvent.contentOffset.y)}
                   >
                     <View className="flex-row flex-wrap items-center justify-between gap-2 px-4 pb-2 pt-3">
                       <View className="flex-row items-center gap-1">
