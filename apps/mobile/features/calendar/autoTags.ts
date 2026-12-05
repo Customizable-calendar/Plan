@@ -3,7 +3,7 @@
 
 export type TagExtractionLevel = 1 | 2 | 3 | 4 | 5;
 
-export const DEFAULT_TAG_EXTRACTION_LEVEL: TagExtractionLevel = 3;
+export const DEFAULT_TAG_EXTRACTION_LEVEL: TagExtractionLevel = 2;
 
 export const TAG_LEVEL_CONFIG: Record<
   TagExtractionLevel,
@@ -243,6 +243,15 @@ const NOISE_WORDS = new Set([
   '생성',
   '구현',
   '작업',
+  '제출',
+  '보내기',
+  '마무리',
+  '방문',
+  '예약',
+  '풀기',
+  '체크',
+  '범위',
+  '중간',
   '하기',
   '해보기',
   '잡기',
@@ -284,7 +293,63 @@ const NOISE_WORDS = new Set([
   'draft',
   'today',
   'tomorrow',
+  '정기',
+  '비정기',
+  '임시',
+  '수시',
+  '긴급',
+  '필수',
+  '선택',
+  '상시',
+  '마감',
+  '예상',
+  '실제',
 ]);
+
+// 중심 주제 명사 대신 수식어나 일반적인 보조 역할을 하는 단어는 낮은 추출 강도에서 우선순위를 낮춰요.
+const WEAK_MODIFIER_WORDS = new Set([
+  '자료',
+  '기록',
+  '안건',
+  '단어',
+  '암기',
+  '식사',
+  '상체',
+  '하체',
+  '전신',
+  '유산소',
+  '기초',
+  '심화',
+  '실전',
+  '연습',
+  '문제',
+  '풀이',
+  '요약',
+  '피드백',
+  '세션',
+  '루틴',
+  '패턴',
+  '방식',
+  '이슈',
+  '문서',
+  '파일',
+  '메모',
+  '노트',
+  '계획',
+  '목표',
+  '방향',
+  '상태',
+  '현황',
+  '관리',
+  '운영',
+  '지원',
+  '대응',
+  '안내',
+  '요청',
+  '리허설',
+]);
+
+const VERBAL_NOMINALIZER_SUFFIXES = ['해보기', '해두기', '시키기', '하기', '되기', '받기'] as const;
 
 // 한국어 어말 조사/어미 목록이에요 (긴 접미사부터 먼저 검사해요).
 const MULTI_JOSA_SUFFIXES = [
@@ -343,6 +408,22 @@ const COMPOUND_RULES: readonly (readonly [string, string, string])[] = [
   ['다크', '모드', '다크모드'],
   ['학습', '일지', '학습일지'],
   ['데모', '시나리오', '데모'],
+  ['중간', '발표', '중간발표'],
+  ['중간', '고사', '중간고사'],
+  ['기말', '고사', '기말고사'],
+  ['코딩', '테스트', '코딩테스트'],
+  ['페어', '코딩', '페어코딩'],
+  ['클린', '아키텍처', '클린아키텍처'],
+  ['지식', '그래프', '지식그래프'],
+  ['신경망', '그래프', '신경망그래프'],
+  ['코어', '운동', '코어운동'],
+  ['근력', '운동', '근력운동'],
+  ['기술', '면접', '기술면접'],
+  ['기말', '발표', '기말발표'],
+  ['최종', '발표', '최종발표'],
+  ['단위', '테스트', '단위테스트'],
+  ['통합', '테스트', '통합테스트'],
+  ['캡스톤', '디자인', '캡스톤디자인'],
 ];
 
 // 도메인별 대표 상위 태그 추론 규칙이에요.
@@ -354,6 +435,34 @@ interface DomainFacetRule {
 
 const DOMAIN_FACET_RULES: readonly DomainFacetRule[] = [
   {
+    tag: '학업',
+    keywords: [
+      '과제',
+      '숙제',
+      '레포트',
+      '리포트',
+      '보고서',
+      '시험',
+      '중간고사',
+      '기말고사',
+      '퀴즈',
+      '모의고사',
+      '토익',
+      '토플',
+      '오픽',
+      '영어',
+      '알고리즘',
+      '데이터베이스',
+      '운영체제',
+      '복습',
+      '예습',
+      '실험',
+      '강의',
+      '논문',
+    ],
+    minScore: 1.35,
+  },
+  {
     tag: '개발',
     keywords: [
       'api',
@@ -361,10 +470,15 @@ const DOMAIN_FACET_RULES: readonly DomainFacetRule[] = [
       '구현',
       '코드',
       '코드리뷰',
+      '리팩터링',
+      '리팩토링',
+      '디버깅',
       '버그',
       '디버그',
+      '프론트',
       '프론트엔드',
       '백엔드',
+      '코딩',
       'db',
       'sql',
       'expo',
@@ -427,7 +541,18 @@ const DOMAIN_FACET_RULES: readonly DomainFacetRule[] = [
   },
   {
     tag: '발표',
-    keywords: ['발표', '슬라이드', '데모', '피칭', '중간발표'],
+    keywords: [
+      '발표',
+      '프레젠테이션',
+      '피피티',
+      'ppt',
+      '기말발표',
+      '최종발표',
+      '슬라이드',
+      '데모',
+      '피칭',
+      '중간발표',
+    ],
     minScore: 1.5,
   },
   {
@@ -458,6 +583,13 @@ const DOMAIN_FACET_RULES: readonly DomainFacetRule[] = [
       '러닝',
       '달리기',
       '헬스',
+      '헬스장',
+      '근력',
+      '웨이트',
+      '클라이밍',
+      '자전거',
+      '코어운동',
+      '근력운동',
       '요가',
       '필라테스',
       '수영',
@@ -491,6 +623,36 @@ const DOMAIN_FACET_RULES: readonly DomainFacetRule[] = [
     minScore: 1.3,
   },
 ];
+
+// 일정에서 핵심 주제를 대변하는 도메인 앵커 키워드는 약한 수식어보다 우선 점수를 받아요.
+const DOMAIN_ANCHOR_WORDS = new Set<string>([
+  ...DOMAIN_FACET_RULES.flatMap((rule) => [rule.tag, ...rule.keywords]),
+  ...COMPOUND_RULES.map(([, , compound]) => compound),
+  '점심',
+  '브런치',
+  '카페',
+  '커피',
+  '치과',
+  '병원',
+  '내과',
+  '검진',
+  '진료',
+  '토익',
+  '영어',
+  '수학',
+  '프로젝트',
+  '캡스톤',
+  '고객사',
+  '도서관',
+  '한강',
+  '헬스장',
+  '리팩터링',
+  '리팩토링',
+  '프레젠테이션',
+  '기말고사',
+  '중간고사',
+  '중간발표',
+]);
 
 /** 입력 문자열을 `#소문자_태그` 형태로 정규화해요. 유효하지 않으면 빈 문자열을 돌려줘요. */
 export function normalizeHashtag(raw: string): string {
@@ -546,6 +708,19 @@ function stemKoreanToken(rawToken: string): string {
       if (stem.length >= 2 && !PROTECTED_WORDS.has(token)) {
         token = stem;
         break;
+      }
+    }
+  }
+
+  // 한국어 동사성 명사화 접미사(`-하기`, `-되기` 등)를 떼어내 핵심 행위/대상을 살리고 서술어 불용어를 걸러요.
+  if (!PROTECTED_WORDS.has(token)) {
+    for (const suffix of VERBAL_NOMINALIZER_SUFFIXES) {
+      if (token.endsWith(suffix)) {
+        const stem = token.slice(0, token.length - suffix.length);
+        if (stem.length >= 2) {
+          token = stem;
+          break;
+        }
       }
     }
   }
@@ -608,10 +783,13 @@ function tokenizeCleanText(cleanTitle: string): {
       .filter(Boolean);
 
     let currentPhrase: string[] = [];
-    const chunkStemmed: string[] = [];
+    const chunkRawStemmed: string[] = [];
 
     for (const raw of rawWords) {
       const stemmed = stemKoreanToken(raw);
+      if (stemmed) {
+        chunkRawStemmed.push(stemmed);
+      }
       if (isNoiseToken(stemmed)) {
         if (currentPhrase.length > 0) {
           phrases.push(currentPhrase);
@@ -621,17 +799,16 @@ function tokenizeCleanText(cleanTitle: string): {
       }
       currentPhrase.push(stemmed);
       allTokens.push(stemmed);
-      chunkStemmed.push(stemmed);
     }
 
     if (currentPhrase.length > 0) {
       phrases.push(currentPhrase);
     }
 
-    // 인접 바이그램으로 복합 키워드를 탐지해요.
-    for (let i = 0; i < chunkStemmed.length - 1; i += 1) {
-      const first = chunkStemmed[i];
-      const second = chunkStemmed[i + 1];
+    // 불용어로 걸러지기 전 원형 어간 쌍으로도 복합 키워드(예: 중간 + 발표 -> 중간발표)를 탐지해요.
+    for (let i = 0; i < chunkRawStemmed.length - 1; i += 1) {
+      const first = chunkRawStemmed[i];
+      const second = chunkRawStemmed[i + 1];
       for (const [left, right, compound] of COMPOUND_RULES) {
         if (first === left && second === right && !seenCompounds.has(compound)) {
           seenCompounds.add(compound);
@@ -747,9 +924,16 @@ export function extractAutoHashtags(title: string, options: AutoTagOptions = {})
     const tokenDeg = deg.get(token) ?? tokenFreq;
     const rake = tokenDeg / tokenFreq;
     const posIdx = firstIndex.get(token) ?? 0;
-    // 한국어 일정 제목은 핵심 목적 명사가 중앙~후반에 위치하는 경우가 많아 완만한 위치 가중을 줘요.
-    const positionBonus = totalTokens > 1 ? 0.15 + (posIdx / totalTokens) * 0.25 : 0.2;
+    // 한국어 일정 제목은 핵심 대상·주제 명사가 앞쪽(0번)에 오는 경우가 많아 앞쪽 가중을 줘요.
+    const positionBonus = totalTokens > 1 ? 0.34 * (1 - posIdx / totalTokens) : 0.25;
     let score = rake + tokenFreq * 0.4 + positionBonus;
+    if (DOMAIN_ANCHOR_WORDS.has(token)) {
+      score += 0.35;
+    }
+    if (WEAK_MODIFIER_WORDS.has(token) && !preferredSet.has(`#${token}`)) {
+      const weakPenalty = level <= 2 ? 1.25 : level === 3 ? 0.65 : 0.15;
+      score -= weakPenalty;
+    }
 
     const asTag = `#${token}`;
     if (preferredSet.has(asTag)) {
@@ -782,9 +966,9 @@ export function extractAutoHashtags(title: string, options: AutoTagOptions = {})
       for (const kw of rule.keywords) {
         if (tokenSet.has(kw)) hits += 1;
       }
-      const allowFacet = level === 2 ? hits >= 2 || allTokens.length <= 1 : hits > 0;
+      const allowFacet = hits > 0 && (level === 2 ? hits >= 2 || allTokens.length <= 1 : true);
       if (allowFacet) {
-        let facetScore = rule.minScore + (hits - 1) * 0.7 + (level >= 4 ? 0.35 : 0);
+        let facetScore = rule.minScore + (hits - 1) * 0.45 + (level >= 4 ? 0.35 : 0);
         const asTag = `#${rule.tag}`;
         if (preferredSet.has(asTag)) facetScore += 1.5;
         const corpusCount = options.corpusFreq?.get(asTag) ?? 0;

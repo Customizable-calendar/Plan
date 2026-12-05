@@ -3,10 +3,33 @@ import test from 'node:test';
 
 import {
   buildCorpusFrequency,
+  DEFAULT_TAG_EXTRACTION_LEVEL,
   extractAutoHashtags,
   normalizeHashtag,
   stripInlineHashtags,
 } from './autoTags.ts';
+import {
+  blendTagAndContextVectors,
+  buildUnigramIndex,
+  centerAndNormalizeVectors,
+  computeLexicalSimilarity,
+  computeSemanticLinks,
+  cosineSimilarity,
+  createHybridTagSimilarity,
+  parseSafetensorsHeader,
+  poolQuantizedRows,
+  suggestLocalTagCategories,
+  tokenizeUnigram,
+} from './embeddingMath.ts';
+import {
+  buildDurationChipOptions,
+  buildRescheduleOptions,
+  computeChronotypeProfile,
+  computeSlotPreferenceBonus,
+  estimateRealisticDuration,
+  getSeoulDayType,
+  inferRemainingMinutes,
+} from './executionIntelligence.ts';
 import {
   buildHashtagEdges,
   buildHashtagGraph,
@@ -276,8 +299,12 @@ test('stripInlineHashtags는 본문과 정규화된 태그를 분리해요', () 
   assert.equal(normalizeHashtag('123'), '');
 });
 
-test('extractAutoHashtags는 조사 분리·보호어·불용어 제거·복합어 결합으로 자동 추출해요', () => {
-  const meetingTags = extractAutoHashtags('주간 회의에서 스터디와 회고 정리');
+test('extractAutoHashtags는 기본 적음(2단계) 및 조사 분리·보호어·불용어 제거·복합어 결합으로 자동 추출해요', () => {
+  assert.equal(DEFAULT_TAG_EXTRACTION_LEVEL, 2);
+  const defaultTags = extractAutoHashtags('주간 회의에서 스터디와 회고 정리');
+  assert(defaultTags.length >= 1 && defaultTags.length <= 2);
+
+  const meetingTags = extractAutoHashtags('주간 회의에서 스터디와 회고 정리', { level: 3 });
   assert(meetingTags.includes('#회의'), `expected #회의 in ${meetingTags}`);
   assert(meetingTags.includes('#스터디'), `expected #스터디 in ${meetingTags}`);
   assert(meetingTags.includes('#회고'), `expected #회고 in ${meetingTags}`);
@@ -475,4 +502,702 @@ test('validateCalendarEventInput은 DB 제약 조건(제목 1~200자, 종료 >= 
       endAt: '2026-10-28T02:00:00Z',
     }),
   );
+});
+
+test('parseSafetensorsHeader와 Unigram 토크나이저는 INT8 정적 임베딩 행을 역양자화해요', () => {
+  const headerJson = JSON.stringify({
+    weights: { dtype: 'F32', shape: [6], data_offsets: [0, 24] },
+    embeddings: { dtype: 'I8', shape: [6, 4], data_offsets: [24, 48] },
+  });
+  const headerBytes = new TextEncoder().encode(headerJson);
+  const buf = new ArrayBuffer(8 + headerBytes.byteLength);
+  new DataView(buf).setUint32(0, headerBytes.byteLength, true);
+  new DataView(buf).setUint32(4, 0, true);
+  new Uint8Array(buf, 8).set(headerBytes);
+
+  const layout = parseSafetensorsHeader(buf);
+  assert.equal(layout.vocabSize, 6);
+  assert.equal(layout.dim, 4);
+  assert.equal(layout.weightsOffset, 8 + headerBytes.byteLength);
+  assert.equal(layout.embeddingsOffset, 8 + headerBytes.byteLength + 24);
+
+  const tokIndex = buildUnigramIndex(
+    JSON.stringify({
+      model: {
+        vocab: [
+          ['[PAD]', -10],
+          ['[UNK]', -10],
+          ['[CLS]', -10],
+          ['[SEP]', -10],
+          ['▁', -5],
+          ['▁과제', -2.1],
+          ['▁숙제', -2.3],
+          ['제출', -2.5],
+        ],
+      },
+    }),
+  );
+
+  // 공백 마커(id <= 4)는 건너뛰고 유효 서브워드 ID만 반환해요.
+  assert.deepEqual(tokenizeUnigram('과제 제출', tokIndex), [5, 7]);
+  assert.deepEqual(tokenizeUnigram('숙제', tokIndex), [6]);
+
+  const vecA = poolQuantizedRows(
+    [
+      { scale: 0.5, values: new Int8Array([20, 0, 10, 0]) },
+      { scale: 0.25, values: new Int8Array([0, 40, 0, 0]) },
+    ],
+    4,
+  );
+  const vecB = poolQuantizedRows([{ scale: 1.0, values: new Int8Array([10, 10, 5, 0]) }], 4);
+  const vecOther = poolQuantizedRows([{ scale: 1.0, values: new Int8Array([0, 0, 0, 20]) }], 4);
+
+  assert(cosineSimilarity(vecA, vecB) > 0.99);
+  assert.equal(Math.round(cosineSimilarity(vecA, vecOther) * 1000), 0);
+});
+
+test('computeLexicalSimilarity와 computeSemanticLinks는 비슷한 태그(#과제, #숙제, #레포트)를 연결해요', () => {
+  assert(computeLexicalSimilarity('#과제', '#숙제') >= 0.8);
+  assert(computeLexicalSimilarity('#레포트', '#리포트') >= 0.6);
+  assert(computeLexicalSimilarity('#과제', '#러닝') < 0.3);
+
+  const vectors = new Map([
+    ['#치과', new Float32Array([1, 0, 0, 0])],
+    ['#병원', new Float32Array([0.92, 0.39, 0, 0])],
+    ['#발표', new Float32Array([0, 0, 1, 0])],
+  ]);
+
+  const links = computeSemanticLinks(
+    [
+      { id: 'e1', title: '운영체제 과제 제출', tags: ['#운영체제', '#과제'] },
+      { id: 'e2', title: '영어 숙제 마무리', tags: ['#영어', '#숙제'] },
+      { id: 'e3', title: '데이터베이스 레포트 작성', tags: ['#데이터베이스', '#레포트'] },
+      { id: 'e4', title: '아침 한강 러닝', tags: ['#한강', '#러닝'] },
+      { id: 'e5', title: '치과 검진', tags: ['#치과'] },
+      { id: 'e6', title: '병원 방문', tags: ['#병원'] },
+      { id: 'e7', title: '중간 발표 준비', tags: ['#발표'] },
+    ],
+    { vectors, maxNeighborsPerNode: 2 },
+  );
+
+  const hasPair = (a, b) =>
+    links.some((l) => (l.source === a && l.target === b) || (l.source === b && l.target === a));
+  assert(hasPair('#과제', '#숙제'));
+  assert(hasPair('#과제', '#레포트'));
+  assert(hasPair('#치과', '#병원'));
+  assert(!hasPair('#과제', '#러닝'));
+});
+
+test('buildHashtagGraph와 layoutHashtagGraph는 동시 출현이 없어도 의미 유사 간선과 군집을 반영해요', () => {
+  const items = [
+    { id: '1', title: '운영체제 과제 제출', tags: ['#과제'] },
+    { id: '2', title: '영어 숙제 마무리', tags: ['#숙제'] },
+    { id: '3', title: '한강 러닝', tags: ['#러닝'] },
+  ];
+  const semanticLinks = computeSemanticLinks(items);
+  const graph = buildHashtagGraph(items, { semanticLinks });
+
+  const hwNode = graph.find((n) => n.tag === '#과제');
+  const assignNode = graph.find((n) => n.tag === '#숙제');
+  const runNode = graph.find((n) => n.tag === '#러닝');
+  assert(hwNode && assignNode && runNode);
+  assert.equal(hwNode.links.size, 0);
+  assert(hwNode.semanticLinks?.has('#숙제'));
+  assert.equal(hwNode.cluster, assignNode.cluster);
+
+  const hops = computeHopDistances(graph, '#과제');
+  assert.equal(hops.get('#숙제'), 1);
+  assert.equal(hops.get('#러닝'), Infinity);
+
+  const edges = buildHashtagEdges(graph);
+  const semanticEdge = edges.find(
+    (e) =>
+      e.kind === 'semantic' &&
+      ((e.source === '#과제' && e.target === '#숙제') ||
+        (e.source === '#숙제' && e.target === '#과제')),
+  );
+  assert(semanticEdge);
+
+  const layout = layoutHashtagGraph(graph, {
+    width: 480,
+    height: 360,
+    focusTag: '#과제',
+    backboneOnly: true,
+  });
+  assert(layout.edges.some((e) => e.kind === 'semantic' && e.backbone));
+});
+
+test('computeSemanticLinks는 태그 수가 많아지면 임계치와 이웃 수(최대 2개)를 자동으로 조여요', () => {
+  const items = [
+    { id: 's1', title: '운영체제 과제 제출', tags: ['#과제'] },
+    { id: 's2', title: '영어 숙제 마무리', tags: ['#숙제'] },
+    { id: 's3', title: '실험 레포트 작성', tags: ['#레포트'] },
+    { id: 's4', title: '중간 보고서 제출', tags: ['#보고서'] },
+    { id: 's5', title: '주간 assignment 정리', tags: ['#assignment'] },
+  ];
+  for (let i = 0; i < 65; i++) {
+    items.push({
+      id: `n-${i}`,
+      title: `고유 주제 ${i}`,
+      tags: [`#토픽_${i}`],
+    });
+  }
+
+  const links = computeSemanticLinks(items);
+  const assignmentNeighbors = links.filter((l) => l.source === '#과제' || l.target === '#과제');
+  assert(assignmentNeighbors.length >= 1 && assignmentNeighbors.length <= 2);
+  assert(links.every((l) => l.similarity >= 0.74));
+});
+
+test('extractAutoHashtags는 캘린더 서술어 불용어를 거르고 중간+발표 같은 복합어를 우선 추출해요', () => {
+  const hwTags = extractAutoHashtags('운영체제 과제 제출', { level: 3 });
+  assert(hwTags.includes('#과제'));
+  assert(hwTags.includes('#운영체제'));
+  assert(!hwTags.includes('#제출'));
+
+  const demoTags = extractAutoHashtags('중간 발표 리허설 및 피드백', { level: 3 });
+  assert(demoTags.includes('#중간발표'));
+  assert(!demoTags.includes('#중간'));
+
+  const examTags = extractAutoHashtags('중간 고사 시험 범위 복습', { level: 4 });
+  assert(examTags.includes('#중간고사'));
+  assert(examTags.includes('#학업'));
+  assert(!examTags.includes('#범위'));
+});
+
+test('computeSemanticLinks와 suggestLocalTagCategories는 사용자 카테고리와 로컬 묶기 추천을 연결해요', () => {
+  const categories = [
+    {
+      id: 'cat-health',
+      name: '건강 관리',
+      tags: ['#치과', '#병원'],
+      order: 0,
+      createdAt: '2026-11-29T00:00:00Z',
+      updatedAt: '2026-11-29T00:00:00Z',
+    },
+  ];
+  const items = [
+    { id: '1', title: '치과 정기 검진', tags: ['#치과'] },
+    { id: '2', title: '내과 병원 방문', tags: ['#병원', '#내과'] },
+    { id: '3', title: '운영체제 과제', tags: ['#과제'] },
+    { id: '4', title: '영어 숙제', tags: ['#숙제'] },
+  ];
+
+  const semanticLinks = computeSemanticLinks(items, { categories });
+  assert(
+    semanticLinks.some(
+      (l) =>
+        l.reason === 'category' &&
+        ((l.source === '#치과' && l.target === '#병원') ||
+          (l.source === '#병원' && l.target === '#치과')),
+    ),
+  );
+
+  const suggestions = suggestLocalTagCategories(
+    ['#치과', '#병원', '#내과', '#과제', '#숙제'],
+    semanticLinks,
+    categories,
+  );
+  assert(
+    suggestions.some(
+      (s) => s.kind === 'assign' && s.tag === '#내과' && s.categoryId === 'cat-health',
+    ),
+  );
+  const hwGroup = suggestions.find(
+    (s) => s.kind === 'group' && s.tags.includes('#과제') && s.tags.includes('#숙제'),
+  );
+  assert(hwGroup);
+  assert.equal(hwGroup.name, '학업과 과제');
+});
+
+test('suggestSlotsAcrossDays는 정확히 같은 태그가 없어도 의미가 비슷한 태그(#과제, #숙제) 시간대를 추천해요', () => {
+  const now = Date.parse('2026-10-27T23:00:00Z'); // 2026-10-28 08:00 KST
+  const events = [
+    {
+      id: 'ev-hw',
+      title: '영어 작문 숙제 마무리',
+      startAt: '2026-10-27T11:00:00Z', // 20:00 KST
+      endAt: '2026-10-27T12:00:00Z', // 21:00 KST
+    },
+    {
+      id: 'ev-sync',
+      title: '클라이언트 요구사항 미팅',
+      startAt: '2026-10-27T01:30:00Z', // 10:30 KST
+      endAt: '2026-10-27T02:30:00Z', // 11:30 KST
+    },
+  ];
+  const itemTagsById = new Map([
+    ['ev-hw', ['#영어', '#숙제']],
+    ['ev-sync', ['#클라이언트', '#미팅']],
+  ]);
+
+  const assignmentSlots = suggestSlotsAcrossDays(['2026-10-28'], events, [], {
+    now,
+    durationMinutes: 60,
+    targetTitle: '운영체제 과제 제출',
+    targetTags: ['#운영체제', '#과제'],
+    itemTagsById,
+    tagSimilarity: computeLexicalSimilarity,
+    limit: 3,
+  });
+  assert(assignmentSlots.length > 0);
+  const topHourKst = new Date(Date.parse(assignmentSlots[0].startAt) + 9 * 3600000).getUTCHours();
+  assert(
+    topHourKst >= 19 && topHourKst <= 21,
+    `expected evening slot matching 20시 #숙제 via semantic similarity, got ${topHourKst}시 (${assignmentSlots[0].reason})`,
+  );
+  assert(assignmentSlots[0].matchedTags?.includes('#숙제'));
+  assert(assignmentSlots[0].reason.includes('비슷한'));
+});
+
+test('computeChronotypeProfile는 unknown을 제외하고 베이지안 스무딩으로 개인 골든아워를 학습해 추천에 반영해요 (#135)', () => {
+  const now = Date.parse('2026-10-27T23:00:00Z'); // 2026-10-28 08:00 KST
+  const tasks = [
+    {
+      id: 't-m1',
+      status: 'confirmed',
+      title: '알고리즘 연습',
+      startAt: '2026-10-25T01:00:00Z', // 10:00 KST (morning)
+      endAt: '2026-10-25T02:00:00Z',
+    },
+    {
+      id: 't-m2',
+      status: 'confirmed',
+      title: '알고리즘 문제 풀기',
+      startAt: '2026-10-26T01:00:00Z', // 10:00 KST (morning)
+      endAt: '2026-10-26T02:00:00Z',
+    },
+    {
+      id: 't-m3',
+      status: 'confirmed',
+      title: '알고리즘 복습',
+      startAt: '2026-10-27T01:00:00Z', // 10:00 KST (morning)
+      endAt: '2026-10-27T02:00:00Z',
+    },
+    {
+      id: 't-e1',
+      status: 'confirmed',
+      title: '알고리즘 과제',
+      startAt: '2026-10-25T10:00:00Z', // 19:00 KST (evening)
+      endAt: '2026-10-25T11:00:00Z',
+    },
+    {
+      id: 't-e2',
+      status: 'confirmed',
+      title: '알고리즘 스터디',
+      startAt: '2026-10-26T10:00:00Z', // 19:00 KST (evening)
+      endAt: '2026-10-26T11:00:00Z',
+    },
+    {
+      id: 't-e3',
+      status: 'confirmed',
+      title: '알고리즘 정리',
+      startAt: '2026-10-27T10:00:00Z', // 19:00 KST (evening)
+      endAt: '2026-10-27T11:00:00Z',
+    },
+    {
+      id: 't-u1',
+      status: 'confirmed',
+      title: '모름 표본',
+      startAt: '2026-10-27T05:00:00Z', // 14:00 KST
+      endAt: '2026-10-27T06:00:00Z',
+    },
+  ];
+  const records = [
+    { id: 'r1', cardId: 't-m1', result: 'not_done', recordedAt: '2026-10-25T12:00:00Z' },
+    { id: 'r2', cardId: 't-m2', result: 'not_done', recordedAt: '2026-10-26T12:00:00Z' },
+    { id: 'r3', cardId: 't-m3', result: 'not_done', recordedAt: '2026-10-27T12:00:00Z' },
+    { id: 'r4', cardId: 't-e1', result: 'done', recordedAt: '2026-10-25T12:00:00Z' },
+    { id: 'r5', cardId: 't-e2', result: 'done', recordedAt: '2026-10-26T12:00:00Z' },
+    { id: 'r6', cardId: 't-e3', result: 'done', recordedAt: '2026-10-27T12:00:00Z' },
+    { id: 'r7', cardId: 't-u1', result: 'unknown', recordedAt: '2026-10-27T12:00:00Z' },
+  ];
+  const itemTagsById = new Map(tasks.map((t) => [t.id, ['#알고리즘']]));
+
+  const profile = computeChronotypeProfile(records, tasks, {
+    targetTags: ['#알고리즘'],
+    itemTagsById,
+    tagSimilarity: computeLexicalSimilarity,
+    now,
+  });
+  assert.equal(profile.bestBucket?.bucket, 'evening');
+  assert(
+    profile.bestBucket &&
+      profile.bestBucket.ratePercent > 75 &&
+      profile.bestBucket.ratePercent < 100,
+  );
+  assert.equal(profile.avoidBucket?.bucket, 'morning');
+  const afternoonStat = profile.buckets.find((b) => b.bucket === 'afternoon');
+  assert.equal(afternoonStat?.sampleCount, 0);
+
+  const slots = suggestSlotsAcrossDays(['2026-10-28'], [], [], {
+    now,
+    durationMinutes: 60,
+    targetTitle: '그래프 탐색 문제',
+    targetTags: ['#알고리즘'],
+    chronotypeBonus: profile.bonusForHour,
+    limit: 3,
+  });
+  const topHourKst = new Date(Date.parse(slots[0].startAt) + 9 * 3600000).getUTCHours();
+  assert(topHourKst >= 18 && topHourKst < 21, `expected evening golden hour, got ${topHourKst}시`);
+});
+
+test('estimateRealisticDuration과 buildDurationChipOptions는 이상치를 방어하고 15분 단위로 소요 시간을 예측해요 (#136)', () => {
+  const now = Date.parse('2026-10-28T00:00:00Z');
+  const tasks = [
+    {
+      id: 'd1',
+      status: 'confirmed',
+      title: '과제 1',
+      startAt: '2026-10-25T10:00:00Z',
+      endAt: '2026-10-25T11:00:00Z', // 60m planned
+    },
+    {
+      id: 'd2',
+      status: 'confirmed',
+      title: '과제 2',
+      startAt: '2026-10-26T10:00:00Z',
+      endAt: '2026-10-26T11:00:00Z', // 60m planned
+    },
+    {
+      id: 'd3',
+      status: 'confirmed',
+      title: '과제 3 (이상치)',
+      startAt: '2026-10-27T10:00:00Z',
+      endAt: '2026-10-27T11:00:00Z', // 60m planned
+    },
+  ];
+  const itemTagsById = new Map([
+    ['d1', ['#과제']],
+    ['d2', ['#숙제']],
+    ['d3', ['#레포트']],
+  ]);
+
+  const tooFew = estimateRealisticDuration(
+    60,
+    [
+      {
+        id: 'r1',
+        cardId: 'd1',
+        result: 'done',
+        actualMinutes: 90,
+        recordedAt: '2026-10-27T00:00:00Z',
+      },
+    ],
+    tasks,
+    { targetTags: ['#과제'], itemTagsById, tagSimilarity: computeLexicalSimilarity, now },
+  );
+  assert.equal(tooFew.confident, false);
+  assert.equal(tooFew.shouldSuggest, false);
+
+  const estimate = estimateRealisticDuration(
+    60,
+    [
+      {
+        id: 'r1',
+        cardId: 'd1',
+        result: 'done',
+        actualMinutes: 90,
+        recordedAt: '2026-10-27T00:00:00Z',
+      },
+      {
+        id: 'r2',
+        cardId: 'd2',
+        result: 'done',
+        actualMinutes: 88,
+        recordedAt: '2026-10-27T00:00:00Z',
+      },
+      {
+        id: 'r3',
+        cardId: 'd3',
+        result: 'done',
+        actualMinutes: 600,
+        recordedAt: '2026-10-27T00:00:00Z',
+      },
+    ],
+    tasks,
+    { targetTags: ['#과제'], itemTagsById, tagSimilarity: computeLexicalSimilarity, now },
+  );
+  assert.equal(estimate.confident, true);
+  assert.equal(estimate.shouldSuggest, true);
+  assert.equal(estimate.predictedMinutes, 90);
+
+  const chips = buildDurationChipOptions(60);
+  assert.deepEqual(
+    chips.map((c) => c.minutes),
+    [30, 60, 90, 120],
+  );
+});
+
+test('buildRescheduleOptions는 고정 일정을 피하고 통째 이동 및 남은 시간 마무리 대안을 생성해요 (#137)', () => {
+  const now = Date.parse('2026-10-28T05:00:00Z'); // 14:00 KST
+  const events = [
+    {
+      id: 'fixed-ev',
+      startAt: '2026-10-28T05:00:00Z', // 14:00~17:00 KST 고정 일정
+      endAt: '2026-10-28T08:00:00Z',
+    },
+  ];
+  const task = {
+    id: 'rescue-task',
+    title: '기획안 최종 검토',
+    status: 'confirmed',
+    startAt: '2026-10-28T01:00:00Z',
+    endAt: '2026-10-28T02:00:00Z', // 60m planned
+  };
+
+  assert.equal(inferRemainingMinutes(60, 'partial', '거의 다'), 15);
+  assert.equal(inferRemainingMinutes(60, 'partial', '절반쯤'), 30);
+
+  const options = buildRescheduleOptions(task, 'partial', {
+    now,
+    memo: '절반쯤',
+    findSlots: (searchDays, durationMinutes) =>
+      suggestSlotsAcrossDays(searchDays, events, [task], {
+        now,
+        durationMinutes,
+        excludeTaskId: task.id,
+        targetTitle: task.title,
+        limit: 3,
+      }),
+  });
+  assert.equal(options.length, 2);
+  assert.equal(options[0].strategy, 'full_move');
+  assert.equal(options[1].strategy, 'split_finish');
+  assert.equal(options[1].durationMinutes, 30);
+  assert.notEqual(options[0].slot.startAt, options[1].slot.startAt);
+  for (const opt of options) {
+    assert.equal(
+      overlaps(opt.slot.startAt, opt.slot.endAt, events[0].startAt, events[0].endAt),
+      false,
+    );
+  }
+});
+
+test('extractAutoHashtags는 0-hit 패싯 누수를 차단하고 -하기·수식어를 걸러 핵심 주제만 남겨요', () => {
+  const quoteTags = extractAutoHashtags('견적서 보내기');
+  assert.deepEqual(quoteTags, ['#견적서']);
+  assert(!quoteTags.includes('#배포'));
+
+  const draftTags = extractAutoHashtags('기획안 최종 검토');
+  assert.deepEqual(draftTags, ['#기획안']);
+  assert(!draftTags.includes('#배포'));
+
+  const hwTags = extractAutoHashtags('운영체제 과제 제출하기');
+  assert(hwTags.includes('#운영체제'), `expected #운영체제 in ${hwTags}`);
+  assert(hwTags.includes('#과제'), `expected #과제 in ${hwTags}`);
+  assert(!hwTags.includes('#제출하기'));
+  assert(!hwTags.includes('#제출'));
+
+  const presTags = extractAutoHashtags('알고리즘 중간발표 자료 마무리');
+  assert(presTags.includes('#알고리즘'), `expected #알고리즘 in ${presTags}`);
+  assert(presTags.includes('#중간발표'), `expected #중간발표 in ${presTags}`);
+  assert(!presTags.includes('#자료'));
+
+  const clinicTags = extractAutoHashtags('치과 정기 검진 예약');
+  assert(clinicTags.includes('#치과') && clinicTags.includes('#검진'), `got ${clinicTags}`);
+  assert(!clinicTags.includes('#정기'));
+
+  const dinnerTags = extractAutoHashtags('주말 가족 저녁 식사');
+  assert.deepEqual(dinnerTags, ['#가족']);
+
+  const gymTags = extractAutoHashtags('저녁 헬스장 상체 운동');
+  assert(gymTags.includes('#헬스장') && gymTags.includes('#운동'), `got ${gymTags}`);
+});
+
+test('확장 유의어, 72/28 벡터 블렌딩, 이방성 보정, 하이브리드 유사도가 일관되게 동작해요', () => {
+  assert(computeLexicalSimilarity('#시험', '#중간고사') >= 0.8);
+  assert(computeLexicalSimilarity('#발표', '#프레젠테이션') >= 0.8);
+  assert(computeLexicalSimilarity('#리팩터링', '#개발') >= 0.8);
+
+  const tagVec = new Float32Array([1, 0, 0, 0]);
+  const ctxVec = new Float32Array([0, 1, 0, 0]);
+  const blended = blendTagAndContextVectors(tagVec, ctxVec, 0.72);
+  assert(blended && cosineSimilarity(blended, tagVec) > 0.85);
+
+  // 공통 축 편향(이방성) 제거 시 무관한 쌍의 코사인 유사도가 크게 낮아져요.
+  const biased = new Map([
+    ['#a1', new Float32Array([0.85, 0.5, 0.1, 0.1])],
+    ['#a2', new Float32Array([0.85, 0.48, 0.12, 0.12])],
+    ['#b1', new Float32Array([0.85, -0.5, 0.1, -0.1])],
+    ['#c1', new Float32Array([0.85, 0.1, 0.5, -0.1])],
+    ['#d1', new Float32Array([0.85, -0.1, -0.5, 0.1])],
+    ['#e1', new Float32Array([0.85, 0.1, -0.1, 0.5])],
+    ['#f1', new Float32Array([0.85, -0.1, 0.1, -0.5])],
+  ]);
+  const rawCos = cosineSimilarity(biased.get('#a1'), biased.get('#b1'));
+  const centered = centerAndNormalizeVectors(biased, 0.85, 6);
+  const centeredCos = cosineSimilarity(centered.get('#a1'), centered.get('#b1'));
+  assert(centeredCos < rawCos - 0.3, `expected anisotropy reduction: ${rawCos} -> ${centeredCos}`);
+  assert(cosineSimilarity(centered.get('#a1'), centered.get('#a2')) > 0.9);
+
+  const sim = createHybridTagSimilarity({
+    categories: [
+      { tags: ['#토익', '#영작'] },
+    ],
+    vectors: new Map([
+      ['#다이어트', new Float32Array([1, 0, 0, 0])],
+      ['#식단', new Float32Array([0.92, 0.39, 0, 0])],
+    ]),
+    items: [
+      { id: 'i1', title: '1', tags: ['#알파', '#허브1', '#허브2'] },
+      { id: 'i2', title: '2', tags: ['#베타', '#허브1', '#허브2'] },
+    ],
+  });
+  assert(sim('#토익', '#영작') >= 0.88);
+  assert(sim('#다이어트', '#식단') >= 0.8);
+  assert(sim('#알파', '#베타') >= 0.72);
+});
+
+test('계층적 평일/주말 골든아워와 버킷 내부 시간 커널이 요일별 리듬을 구분해요', () => {
+  // 2026-10-26(월), 27(화), 28(수), 31(토), 11-01(일)
+  assert.equal(getSeoulDayType('2026-10-28'), 'weekday');
+  assert.equal(getSeoulDayType('2026-10-31'), 'weekend');
+
+  const now = Date.parse('2026-11-01T23:00:00Z'); // 2026-11-02 08:00 KST (월)
+  const makeTaskAt = (id, day, hourKst) => ({
+    id,
+    status: 'confirmed',
+    title: '알고리즘 학습',
+    startAt: new Date(Date.parse(`${day}T00:00:00+09:00`) + hourKst * 3600000).toISOString(),
+    endAt: new Date(Date.parse(`${day}T00:00:00+09:00`) + (hourKst + 1) * 3600000).toISOString(),
+  });
+  const tasks = [
+    // 평일: 오전(10시) 실패, 저녁(19시) 성공
+    makeTaskAt('wd-m1', '2026-10-26', 10),
+    makeTaskAt('wd-m2', '2026-10-27', 10),
+    makeTaskAt('wd-m3', '2026-10-28', 10),
+    makeTaskAt('wd-e1', '2026-10-26', 19),
+    makeTaskAt('wd-e2', '2026-10-27', 19),
+    makeTaskAt('wd-e3', '2026-10-28', 19),
+    // 주말: 오전(10시) 성공, 저녁(19시) 실패
+    makeTaskAt('we-m1', '2026-10-24', 10),
+    makeTaskAt('we-m2', '2026-10-25', 10),
+    makeTaskAt('we-m3', '2026-10-31', 10),
+    makeTaskAt('we-e1', '2026-10-24', 19),
+    makeTaskAt('we-e2', '2026-10-25', 19),
+    makeTaskAt('we-e3', '2026-10-31', 19),
+  ];
+  const records = [
+    ...['wd-m1', 'wd-m2', 'wd-m3'].map((id) => ({ id: `r-${id}`, cardId: id, result: 'not_done', recordedAt: '2026-10-28T12:00:00Z' })),
+    ...['wd-e1', 'wd-e2', 'wd-e3'].map((id) => ({ id: `r-${id}`, cardId: id, result: 'done', recordedAt: '2026-10-28T12:00:00Z' })),
+    ...['we-m1', 'we-m2', 'we-m3'].map((id) => ({ id: `r-${id}`, cardId: id, result: 'done', recordedAt: '2026-10-31T12:00:00Z' })),
+    ...['we-e1', 'we-e2', 'we-e3'].map((id) => ({ id: `r-${id}`, cardId: id, result: 'not_done', recordedAt: '2026-10-31T12:00:00Z' })),
+  ];
+  const itemTagsById = new Map(tasks.map((t) => [t.id, ['#알고리즘']]));
+
+  const profile = computeChronotypeProfile(records, tasks, {
+    targetTags: ['#알고리즘'],
+    itemTagsById,
+    now,
+  });
+
+  // 수요일(2026-11-04)에는 저녁 추천, 토요일(2026-11-07)에는 오전 추천
+  const wedSlots = suggestSlotsAcrossDays(['2026-11-04'], [], [], {
+    now,
+    durationMinutes: 60,
+    targetTitle: '그래프 탐색 연습',
+    targetTags: ['#알고리즘'],
+    chronotypeBonus: profile.bonusForHour,
+    limit: 2,
+  });
+  const satSlots = suggestSlotsAcrossDays(['2026-11-07'], [], [], {
+    now,
+    durationMinutes: 60,
+    targetTitle: '그래프 탐색 연습',
+    targetTags: ['#알고리즘'],
+    chronotypeBonus: profile.bonusForHour,
+    limit: 2,
+  });
+  const wedHour = new Date(Date.parse(wedSlots[0].startAt) + 9 * 3600000).getUTCHours();
+  const satHour = new Date(Date.parse(satSlots[0].startAt) + 9 * 3600000).getUTCHours();
+  assert(wedHour >= 18, `expected weekday evening, got ${wedHour}시`);
+  assert(satHour >= 9 && satHour < 12, `expected weekend morning, got ${satHour}시`);
+
+  // 버킷 내부 커널: afternoon(12~18) 안에서 16시 성공 / 13시 실패 구분
+  const aftTasks = [
+    makeTaskAt('af-13-1', '2026-10-26', 13),
+    makeTaskAt('af-13-2', '2026-10-27', 13),
+    makeTaskAt('af-16-1', '2026-10-26', 16),
+    makeTaskAt('af-16-2', '2026-10-27', 16),
+  ];
+  const aftRecords = [
+    { id: 'ra1', cardId: 'af-13-1', result: 'not_done', recordedAt: '2026-10-27T12:00:00Z' },
+    { id: 'ra2', cardId: 'af-13-2', result: 'not_done', recordedAt: '2026-10-27T12:00:00Z' },
+    { id: 'ra3', cardId: 'af-16-1', result: 'done', recordedAt: '2026-10-27T12:00:00Z' },
+    { id: 'ra4', cardId: 'af-16-2', result: 'done', recordedAt: '2026-10-27T12:00:00Z' },
+  ];
+  const aftTags = new Map(aftTasks.map((t) => [t.id, ['#딥워크']]));
+  const aftProfile = computeChronotypeProfile(aftRecords, aftTasks, {
+    targetTags: ['#딥워크'],
+    itemTagsById: aftTags,
+    now,
+  });
+  const b16 = aftProfile.bonusForHour(16);
+  const b13 = aftProfile.bonusForHour(13);
+  assert(b16 && b13 && b16.delta > b13.delta, `expected 16h(${b16?.delta}) > 13h(${b13?.delta})`);
+});
+
+test('우측 검열된 partial 표본을 배제하고 사분위 소요 시간 범위를 함께 반환해요', () => {
+  const now = Date.parse('2026-10-28T00:00:00Z');
+  const tasks = [
+    { id: 'p1', status: 'confirmed', title: '코딩 1', startAt: '2026-10-24T10:00:00Z', endAt: '2026-10-24T11:00:00Z' },
+    { id: 'p2', status: 'confirmed', title: '코딩 2', startAt: '2026-10-25T10:00:00Z', endAt: '2026-10-25T11:00:00Z' },
+    { id: 'p3', status: 'confirmed', title: '코딩 3', startAt: '2026-10-26T10:00:00Z', endAt: '2026-10-26T11:00:00Z' },
+    { id: 'p4', status: 'confirmed', title: '코딩 중단 1', startAt: '2026-10-27T10:00:00Z', endAt: '2026-10-27T11:00:00Z' },
+    { id: 'p5', status: 'confirmed', title: '코딩 중단 2', startAt: '2026-10-27T12:00:00Z', endAt: '2026-10-27T13:00:00Z' },
+  ];
+  const records = [
+    { id: 'pr1', cardId: 'p1', result: 'done', actualMinutes: 90, recordedAt: '2026-10-24T12:00:00Z' },
+    { id: 'pr2', cardId: 'p2', result: 'done', actualMinutes: 85, recordedAt: '2026-10-25T12:00:00Z' },
+    { id: 'pr3', cardId: 'p3', result: 'done', actualMinutes: 105, recordedAt: '2026-10-26T12:00:00Z' },
+    { id: 'pr4', cardId: 'p4', result: 'partial', actualMinutes: 20, recordedAt: '2026-10-27T12:00:00Z' },
+    { id: 'pr5', cardId: 'p5', result: 'partial', actualMinutes: 25, recordedAt: '2026-10-27T14:00:00Z' },
+  ];
+  const tags = new Map(tasks.map((t) => [t.id, ['#코딩']]));
+  const est = estimateRealisticDuration(60, records, tasks, {
+    targetTags: ['#코딩'],
+    itemTagsById: tags,
+    now,
+  });
+  assert.equal(est.predictedMinutes, 90);
+  assert.equal(est.sampleCount, 3);
+  assert(est.rangeMinMinutes <= est.predictedMinutes);
+  assert(est.predictedMinutes <= est.rangeMaxMinutes);
+  assert.equal(inferRemainingMinutes(60, 'partial', undefined, 45), 15);
+});
+
+test('암묵적 슬롯 선택 피드백과 연속 몰입 피로도 분산이 추천 순서에 반영돼요', () => {
+  const now = Date.parse('2026-10-27T23:00:00Z'); // 2026-10-28 08:00 KST
+
+  const singlePref = computeSlotPreferenceBonus(
+    [{ id: 'f1', tags: ['#개발'], chosenHourKst: 19, dayType: 'weekday', recordedAt: '2026-10-27T10:00:00Z' }],
+    { targetTags: ['#개발'], now },
+  );
+  assert.equal(singlePref(19, 'weekday'), 0);
+
+  const pref = computeSlotPreferenceBonus(
+    [
+      { id: 'f1', tags: ['#개발'], chosenHourKst: 19, dayType: 'weekday', rejectedTopHourKst: 10, recordedAt: '2026-10-25T10:00:00Z' },
+      { id: 'f2', tags: ['#개발'], chosenHourKst: 19.5, dayType: 'weekday', rejectedTopHourKst: 10, recordedAt: '2026-10-26T10:00:00Z' },
+      { id: 'f3', tags: ['#개발'], chosenHourKst: 19, dayType: 'weekday', rejectedTopHourKst: 10, recordedAt: '2026-10-27T10:00:00Z' },
+    ],
+    { targetTags: ['#개발'], now },
+  );
+  assert(pref(19, 'weekday') > 4);
+  assert(pref(10, 'weekday') < 0);
+
+  // 09~12시 연속 3시간 고집중 #개발 일정 뒤에는 12시(4시간 연속)보다 휴식을 두고 13시 이후를 우선 추천해요.
+  const events = [
+    { id: 'd1', title: '백엔드 설계 #개발', startAt: '2026-10-28T00:00:00Z', endAt: '2026-10-28T03:00:00Z' },
+  ];
+  const slots = suggestSlotsAcrossDays(['2026-10-28'], events, [], {
+    now,
+    durationMinutes: 60,
+    targetTitle: '알고리즘 구현',
+    targetTags: ['#개발'],
+    limit: 4,
+  });
+  const topHour = new Date(Date.parse(slots[0].startAt) + 9 * 3600000).getUTCHours();
+  assert(topHour >= 13, `expected break after 3h deep block instead of 12:00, got ${topHour}시`);
 });

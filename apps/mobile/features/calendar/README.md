@@ -35,7 +35,7 @@
 
 ## 최근 개선 사항 (내부 해시태그 · 자동 추출 · 직관적 시간 배정)
 
-- **내부 해시태그 관리 (`tagStore.ts`, `HiddenTagDisclosure.tsx`, `HashtagLevelBar.tsx`, `CalendarSettingsSheet.tsx`)**: 일정·할 일 제목에서 `#태그`가 드러나지 않도록 분리해 내부적으로만 보관하고, 사용자가 `태그 N` 배지를 눌렀을 때만 태그 목록 확인, 추가/삭제, 자동 추출 복원 기능을 펼쳐 보여줘요. 수동 변경 이력과 자동 추출 강도(`1~5단계`, 기본 `3단계`)는 기기 `AsyncStorage`(`calendar:hidden-tags:v1`, `calendar:tag-level:v1`)에 저장하며, 캘린더 상단 `해시태그 설정` 버튼과 `해시태그 연결망` 상단 바에서 조절할 수 있어요.
+- **내부 해시태그 관리 (`tagStore.ts`, `HiddenTagDisclosure.tsx`)**: 일정·할 일 제목에서 `#태그`가 드러나지 않도록 분리해 내부적으로만 보관하고, 사용자가 `태그 N` 배지를 눌렀을 때만 태그 목록 확인, 추가/삭제, 자동 추출 복원 기능을 펼쳐 보여줘요. 자동 추출 기본 강도는 `적음(2단계)`으로 고정되어 있으며, 수동 변경 이력은 기기 `AsyncStorage`(`calendar:hidden-tags:v1`)에 저장해요.
 - **자동 해시태그 추출 (`autoTags.ts`)**: 자연어 제목만 입력해도 한국어 어말 조사 분리(고유 명사 보호), 시간·수량 불용어 제거, 복합 키워드 결합, RAKE 공동 출현 점수, 사용자 카테고리 선호 태그(`@/lib/tag-categories`) 및 코퍼스 빈도 가중치를 조합해 내부 해시태그를 자동 추천·연결해요.
 - **직관적 할 일 시간 배정 & 맞춤 추천 (`model.ts`, `TimeCandidates.tsx`, `CalendarDaySheet.tsx`, `CalendarTimeline.tsx`, `CalendarScreen.tsx`)**:
   - `suggestSlotsAcrossDays`가 다른 일정·할 일과의 해시태그 유사도, 시간대 근접도, 같은 날 연관 클러스터, 제목의 시간 단서, 활동 유형(운동·집중·협업·학습), 마감 긴급도, 하루 밀집도를 함께 계산해 맞춤 시간 후보와 추천 사유를 우선순위로 제시해요.
@@ -46,7 +46,7 @@
 - **Supabase 실연동 · 포커스 동기화 · 에디터 API (`data.ts`, `index.ts`, `tagStore.ts`, `CalendarDaySheet.tsx`)**:
   - `listCalendarEvents()`를 `index.ts`에서 공개해 에디터 `//` 일정 넣기 등 외부 기능에서 실제 Supabase/로컬 일정 목록을 바로 가져올 수 있게 했어요.
   - `CalendarScreen`, `HomeSchedule`, `TodayEventsSection`, `ExecutionScreen`에 포커스 진입 시 백그라운드 갱신(`useFocusEffect`)을 붙여 카드/노트 확정 변경이 즉시 반영되게 했어요.
-  - `tagStore.ts` 저장 키를 계정 ID별로 분리하고 `onAccountChange` 구독을 연결해(게스트는 기존 로컬 키 자동 이관) 계정 전환 시 수동 태그·추출 레벨이 섞이지 않게 했으며, `saveCalendarEvent`와 입력 시트에 `calendar_events` DB 제약(`title` 최대 200자, `end_at >= start_at`) 검증을 추가했어요.
+  - `tagStore.ts` 저장 키를 계정 ID별로 분리하고 `onAccountChange` 구독을 연결해(게스트는 기존 로컬 키 자동 이관) 계정 전환 시 수동 태그가 섞이지 않게 했으며, `saveCalendarEvent`와 입력 시트에 `calendar_events` DB 제약(`title` 최대 200자, `end_at >= start_at`) 검증을 추가했어요.
 
 ### 검증
 
