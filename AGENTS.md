@@ -68,6 +68,7 @@ Claude Code, Codex, Cursor 등 어떤 AI 코딩 도구를 쓰든 이 파일을 �
 
 - 브랜치: `feat/<기능>/<설명>`, `fix/<기능>/<설명>`, `contract/<설명>`. 모두 `stage`에서 따고 `stage`로 PR을 올려요.
 - 커밋: `<종류>(<기능>): <한글 설명>`. 종류는 feat · fix · contract · refactor · test · docs · chore
+- 이슈: `.github/ISSUE_TEMPLATE/`의 템플릿 중 하나로 만들고, 제목은 그 템플릿의 앞머리로 시작해요. `[기능]` · `[버그]` · `[개선]` · `[TASK]` · `[공통 타입]`. 본문은 템플릿의 칸만 짧게 채워요. 자세한 건 `docs/conventions.md`의 "이슈"
 - 끝내기 전에 `pnpm lint && pnpm typecheck && pnpm test`를 통과시켜요.
 - 코드를 만든 뒤에는 무엇을 왜 바꿨는지 짧게 설명해요. 작성자가 이해하고 PR 본문 "무엇을 했나요"에 적을 수 있게요.
 - UI 글자는 한국어, 코드의 이름(변수·함수·파일)은 영어로 써요. 주석은 한국어로 써도 돼요.
