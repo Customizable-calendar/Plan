@@ -91,6 +91,8 @@ export const CalendarDayList = memo(function CalendarDayList({
       contentContainerClassName="gap-2.5 px-4 pt-3"
       contentContainerStyle={{ paddingBottom: 112 + extraBottomPadding }}
       scrollEnabled={scrollEnabled}
+      bounces={false}
+      overScrollMode="never"
       scrollEventThrottle={16}
       onScroll={(e) => onScrollY?.(e.nativeEvent.contentOffset.y)}
     >
