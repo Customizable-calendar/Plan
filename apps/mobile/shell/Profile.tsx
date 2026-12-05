@@ -1,10 +1,10 @@
-import { palette } from '@noteapp/ui';
 import { SymbolView } from 'expo-symbols';
 import { useEffect, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 
 import { getSession } from '@/lib/auth';
 import { dataSource } from '@/lib/data-source';
+import { useThemeColors } from '@/lib/theme';
 
 // 왼쪽 메뉴 맨 위 회원 정보. 누르면 설정으로 가요.
 // 예시 데이터로 돌 때(fixtures)는 「로그인 필요」로 보여요.
@@ -17,6 +17,7 @@ const guest: Who = { name: '로그인 필요', detail: '설정에서 로그인�
 
 export function Profile({ onNavigate }: { onNavigate: (href: string) => void }) {
   const [who, setWho] = useState<Who>(guest);
+  const { colors } = useThemeColors();
 
   useEffect(() => {
     if (dataSource !== 'supabase') return;
@@ -40,7 +41,7 @@ export function Profile({ onNavigate }: { onNavigate: (href: string) => void }) 
           <SymbolView
             name={{ ios: 'person.fill', android: 'person', web: 'person' }}
             size={20}
-            tintColor={palette.primary}
+            tintColor={colors.primary}
           />
         ) : (
           <Text className="font-bold text-primary-soft-foreground">{who.name.slice(0, 1)}</Text>

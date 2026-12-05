@@ -1,4 +1,3 @@
-import { palette } from '@noteapp/ui';
 import { type Href, router } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
 import { Modal, Pressable, ScrollView, Text, View } from 'react-native';
@@ -6,6 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { lnbEntries } from '@/features/registry';
 import type { FeatureLnbBlock, FeatureLnbItem, LnbSection } from '@/lib/feature';
+import { useThemeColors } from '@/lib/theme';
 
 import { useLnb } from './LnbContext';
 import { Profile } from './Profile';
@@ -37,13 +37,14 @@ function Count({ use, emphasis }: { use: () => number | undefined; emphasis?: bo
 }
 
 function Item({ item, onNavigate }: { item: FeatureLnbItem; onNavigate: (href: string) => void }) {
+  const { colors } = useThemeColors();
   return (
     <Pressable
       onPress={() => onNavigate(item.href)}
       accessibilityRole="link"
       className="h-11 flex-row items-center gap-3 rounded-md px-2 active:bg-muted"
     >
-      <SymbolView name={item.icon} size={19} tintColor={palette.mutedForeground} />
+      <SymbolView name={item.icon} size={19} tintColor={colors.mutedForeground} />
       <Text className="flex-1 text-[15px] text-foreground" numberOfLines={1}>
         {item.label}
       </Text>

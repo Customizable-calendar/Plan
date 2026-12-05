@@ -1,8 +1,9 @@
 import { type TemplateCategory, templates } from '@noteapp/shared';
-import { palette } from '@noteapp/ui';
 import { SymbolView, type SymbolViewProps } from 'expo-symbols';
 import { useEffect, useState } from 'react';
 import { Pressable, Text } from 'react-native';
+
+import { useThemeColors } from '@/lib/theme';
 
 import { listMySessions, type SessionItem } from './data';
 import { GROUPS, groupOf } from './groups';
@@ -43,6 +44,7 @@ export function LnbSessions({ onNavigate }: { onNavigate: (href: string) => void
   const [items, setItems] = useState<SessionItem[]>([]);
   // 펼친 묶음. 'drafts'는 미완성 세션, 나머지는 분류(blog 등)
   const [open, setOpen] = useState<Record<string, boolean>>({});
+  const { colors } = useThemeColors();
   useEffect(() => {
     listMySessions()
       .then(setItems)
@@ -96,7 +98,7 @@ export function LnbSessions({ onNavigate }: { onNavigate: (href: string) => void
         <SymbolView
           name={{ ios: 'plus', android: 'add', web: 'add' }}
           size={19}
-          tintColor={palette.primary}
+          tintColor={colors.primary}
         />
         <Text className="flex-1 text-[15px] text-primary">새 세션</Text>
       </Pressable>
@@ -115,6 +117,7 @@ function GroupRows(props: {
   /** 펼친 줄에 보여줄 이름. 없으면 세션 제목 */
   childTitle?: (session: SessionItem) => string;
 }) {
+  const { colors } = useThemeColors();
   return (
     <>
       <Pressable
@@ -124,7 +127,7 @@ function GroupRows(props: {
         accessibilityLabel={`${props.label} ${props.sessions.length}개`}
         className="h-11 flex-row items-center gap-3 rounded-md px-2 active:bg-muted"
       >
-        <SymbolView name={props.icon} size={19} tintColor={palette.mutedForeground} />
+        <SymbolView name={props.icon} size={19} tintColor={colors.mutedForeground} />
         <Text className="flex-1 text-[15px] text-foreground" numberOfLines={1}>
           {props.label}
         </Text>
@@ -136,7 +139,7 @@ function GroupRows(props: {
               : { ios: 'chevron.down', android: 'expand_more', web: 'expand_more' }
           }
           size={17}
-          tintColor={palette.mutedForeground}
+          tintColor={colors.mutedForeground}
         />
       </Pressable>
       {props.open
@@ -154,6 +157,7 @@ function GroupRows(props: {
 }
 
 function SessionRow(props: { title: string; indent?: boolean; onPress: () => void }) {
+  const { colors } = useThemeColors();
   return (
     <Pressable
       onPress={props.onPress}
@@ -166,7 +170,7 @@ function SessionRow(props: { title: string; indent?: boolean; onPress: () => voi
         <SymbolView
           name={{ ios: 'doc.text', android: 'description', web: 'description' }}
           size={19}
-          tintColor={palette.mutedForeground}
+          tintColor={colors.mutedForeground}
         />
       )}
       <Text
