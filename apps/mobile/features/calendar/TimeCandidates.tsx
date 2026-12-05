@@ -13,6 +13,7 @@ import {
 import { SparklesIcon } from 'lucide-react-native';
 import { useMemo, useState } from 'react';
 import { Modal, Pressable, ScrollView, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { HiddenTagDisclosure } from './HiddenTagDisclosure';
 import { clearTaskTimeSlot, confirmAndSaveTimeSlot, useCalendar } from './data';
@@ -71,6 +72,7 @@ export function TimeCandidates({
   onClose: () => void;
   onPressTag?: (tag: string) => void;
 }) {
+  const insets = useSafeAreaInsets();
   const { events, tasks } = useCalendar();
   const executionRecords = useExecutionRecords();
   const [openedAt] = useState(() => Date.now());
@@ -375,7 +377,9 @@ export function TimeCandidates({
   const displayGoldenBucket =
     chronotypeProfile.bestBucketForDayType(inspectDayType) ?? chronotypeProfile.bestBucket;
   const goldenHeaderPrefix =
-    displayGoldenBucket && 'dayTypeSpecific' in displayGoldenBucket && displayGoldenBucket.dayTypeSpecific
+    displayGoldenBucket &&
+    'dayTypeSpecific' in displayGoldenBucket &&
+    displayGoldenBucket.dayTypeSpecific
       ? inspectDayType === 'weekend'
         ? '주말 골든아워'
         : '평일 골든아워'
@@ -799,6 +803,8 @@ export function TimeCandidates({
               <Text>{primaryLabel}</Text>
             </Button>
           </View>
+          {/* 갤럭시 아래 버튼 줄에 가려지지 않게 그만큼 띄워요 */}
+          <View style={{ height: insets.bottom }} />
         </BottomSheet>
       </View>
     </Modal>
