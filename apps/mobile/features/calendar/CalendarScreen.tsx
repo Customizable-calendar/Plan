@@ -27,6 +27,7 @@ import {
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Animated,
+  Easing,
   type LayoutChangeEvent,
   PanResponder,
   type PanResponderGestureState,
@@ -35,6 +36,7 @@ import {
   ScrollView,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { CalendarDayList } from './CalendarDayList';
 import { CalendarDaySheet } from './CalendarDaySheet';
@@ -79,11 +81,13 @@ const MONTH_HEADER_HEIGHT = 24;
 const COMPACT_ROW_HEIGHT = 45;
 const MONTH_TOP_PAD = 12;
 const EXPAND_GRID_EXTRA_PX = 64;
-const SNAP_TOP_RATIO = 0.14;
-const SNAP_BOTTOM_RATIO = 0.84;
-const SNAP_TOP_MIN_PX = 76;
-const SNAP_BOTTOM_MIN_PX = 96;
 const DRAG_THRESHOLD_PX = 5;
+// 이만큼만 끌어도(또는 빠르게 튕겨도) 다음 단계까지 한 번에 가요. 덜 끌면 제자리로 돌아와요.
+const SNAP_MIN_DRAG_PX = 14;
+const SNAP_MIN_VELOCITY = 0.25;
+// 다음 단계를 이만큼 넘겨 끌면 그다음 단계까지 가요 (하루만 보기에서 달력만 보기로 한 번에).
+const SNAP_SKIP_PX = 48;
+const SNAP_DURATION_MS = 240;
 // 손잡이가 아닌 곳에서는 세로로 이만큼 움직여야 높이 조절로 봐요. 가로 넘기기와 누르기를 방해하지 않게요.
 const AREA_DRAG_START_PX = 8;
 const USE_NATIVE_DRIVER = Platform.OS !== 'web';
@@ -107,6 +111,7 @@ function isVerticalDrag(g: PanResponderGestureState) {
 
 function createSplitPanResponder({
   restingTopHeight,
+  dualHeight,
   usableHeight,
   splitYAnim,
   onTapCycle,
@@ -117,12 +122,14 @@ function createSplitPanResponder({
   shouldCapture,
 }: {
   restingTopHeight: number;
+  /** 반반일 때 달력 높이. 멈추는 자리는 0(하루만), 이 값(반반), usableHeight(달력만) 세 곳뿐이에요 */
+  dualHeight: number;
   usableHeight: number;
   splitYAnim: Animated.Value;
   onTapCycle: () => void;
   onSnapDay: () => void;
   onSnapMonth: (usable: number) => void;
-  onSnapDual: (ratio: number, targetY: number) => void;
+  onSnapDual: (targetY: number) => void;
   onCancel: () => void;
   /**
    * 손잡이가 아닌 넓은 영역(달력, 목록)에 붙일 때만 넘겨요.
@@ -132,53 +139,65 @@ function createSplitPanResponder({
 }) {
   let maxAbsDy = 0;
   let dragStartY = restingTopHeight;
+  // 넓은 영역은 조금 움직인 뒤에야 잡혀요. 그만큼을 빼야 잡는 순간 화면이 툭 튀지 않아요.
+  let grantDy = 0;
   const area = !!shouldCapture;
+  const clamp = (y: number) => Math.max(0, Math.min(usableHeight, y));
   return PanResponder.create({
     onStartShouldSetPanResponder: () => !area,
     onMoveShouldSetPanResponder: () => !area,
     onMoveShouldSetPanResponderCapture: (_, g) => (shouldCapture ? shouldCapture(g) : false),
     onPanResponderTerminationRequest: () => false,
     onShouldBlockNativeResponder: () => true,
-    onPanResponderGrant: () => {
+    onPanResponderGrant: (_, g) => {
       maxAbsDy = 0;
+      grantDy = g.dy;
       dragStartY = restingTopHeight;
       splitYAnim.stopAnimation((val) => {
         if (typeof val === 'number') dragStartY = val;
       });
     },
     onPanResponderMove: (_, g) => {
-      const absDy = Math.abs(g.dy);
+      const moved = g.dy - grantDy;
+      const absDy = Math.abs(moved);
       if (absDy > maxAbsDy) maxAbsDy = absDy;
-      if (maxAbsDy < DRAG_THRESHOLD_PX) return;
-      const next = Math.max(0, Math.min(usableHeight, Math.round(dragStartY + g.dy)));
-      splitYAnim.setValue(next);
+      if (!area && maxAbsDy < DRAG_THRESHOLD_PX) return;
+      splitYAnim.setValue(clamp(dragStartY + moved));
     },
     onPanResponderRelease: (_, g) => {
-      if (maxAbsDy < DRAG_THRESHOLD_PX) {
-        // 손잡이는 누르면 보기를 바꾸고, 넓은 영역은 아무 일도 하지 않아요.
-        if (area) onCancel();
-        else onTapCycle();
+      const moved = g.dy - grantDy;
+      if (!area && maxAbsDy < DRAG_THRESHOLD_PX) {
+        onTapCycle(); // 손잡이는 누르면 보기를 바꿔요
         return;
       }
-      const finalHeight = Math.max(0, Math.min(usableHeight, Math.round(dragStartY + g.dy)));
-      const topSnapPx = Math.max(SNAP_TOP_MIN_PX, usableHeight * SNAP_TOP_RATIO);
-      const bottomSnapPx = Math.max(SNAP_BOTTOM_MIN_PX, usableHeight * (1 - SNAP_BOTTOM_RATIO));
-      if (finalHeight <= topSnapPx || (g.vy < -0.9 && finalHeight < usableHeight * 0.35)) {
-        onSnapDay();
+      // 살짝만 끌어도 끈 방향의 다음 단계까지 한 번에 가요.
+      const down = moved > 0 || (moved === 0 && g.vy > 0);
+      const farEnough = Math.abs(moved) >= SNAP_MIN_DRAG_PX || Math.abs(g.vy) >= SNAP_MIN_VELOCITY;
+      if (!farEnough) {
+        onCancel();
         return;
       }
+      const stops = [0, dualHeight, usableHeight];
+      const finalY = clamp(dragStartY + moved);
+      // 끌기 시작한 자리에서 끈 방향으로 처음 만나는 단계
+      const ahead = down
+        ? stops.filter((y) => y > dragStartY + 1)
+        : stops.filter((y) => y < dragStartY - 1).reverse();
+      if (!ahead.length) {
+        onCancel();
+        return;
+      }
+      // 그 단계를 넉넉히 넘겨 끌었으면 그다음 단계까지
+      let target = ahead[0];
       if (
-        usableHeight - finalHeight <= bottomSnapPx ||
-        (g.vy > 0.9 && finalHeight > usableHeight * 0.65)
+        ahead.length > 1 &&
+        (down ? finalY > target + SNAP_SKIP_PX : finalY < target - SNAP_SKIP_PX)
       ) {
-        onSnapMonth(usableHeight);
-        return;
+        target = ahead[1];
       }
-      const ratio = Math.min(
-        SNAP_BOTTOM_RATIO,
-        Math.max(SNAP_TOP_RATIO, finalHeight / usableHeight),
-      );
-      onSnapDual(ratio, Math.round(ratio * usableHeight));
+      if (target <= 0) onSnapDay();
+      else if (target >= usableHeight) onSnapMonth(usableHeight);
+      else onSnapDual(target);
     },
     onPanResponderTerminate: () => {
       onCancel();
@@ -187,6 +206,7 @@ function createSplitPanResponder({
 }
 
 export function CalendarScreen() {
+  const insets = useSafeAreaInsets();
   const { events, tasks, loading, error } = useCalendar();
   useFocusEffect(
     useCallback(() => {
@@ -258,6 +278,7 @@ export function CalendarScreen() {
   const monthViewportRef = useRef(0);
   const monthContentRef = useRef(0);
 
+  // 지금 어디로 움직이는 중인지. 같은 자리로 또 시작하면 움직임이 끊겨 보여서 건너뛰어요.
   const animateSplitTo = useCallback(
     (toValue: number, immediate = false) => {
       splitYAnim.stopAnimation();
@@ -265,12 +286,12 @@ export function CalendarScreen() {
         splitYAnim.setValue(toValue);
         return;
       }
-      Animated.spring(splitYAnim, {
+      // 튕기지 않고 일정하게 감속해요. 스프링보다 끝이 덜 흔들려요.
+      Animated.timing(splitYAnim, {
         toValue,
+        duration: SNAP_DURATION_MS,
+        easing: Easing.out(Easing.cubic),
         useNativeDriver: USE_NATIVE_DRIVER,
-        tension: 220,
-        friction: 26,
-        overshootClamping: true,
       }).start();
     },
     [splitYAnim],
@@ -293,28 +314,30 @@ export function CalendarScreen() {
     setLayoutMode((m) => NEXT_LAYOUT[m]);
   }, []);
 
+  // 보기가 바뀌면 위 useEffect가 새 자리로 한 번만 움직여요. 여기서도 움직이면 두 번 시작돼서 끊겨 보여요.
+  // 같은 보기로 돌아올 때(덜 끌었을 때)만 여기서 직접 제자리로 보내요.
   const handleSnapDay = useCallback(() => {
-    setLayoutMode('day');
+    if (layoutMode === 'day') animateSplitTo(0);
+    else setLayoutMode('day');
     setSplitRatio(null);
-    animateSplitTo(0);
-  }, [animateSplitTo]);
+  }, [animateSplitTo, layoutMode]);
 
   const handleSnapMonth = useCallback(
     (usable: number) => {
-      setLayoutMode('month');
+      if (layoutMode === 'month') animateSplitTo(usable);
+      else setLayoutMode('month');
       setSplitRatio(null);
-      animateSplitTo(usable);
     },
-    [animateSplitTo],
+    [animateSplitTo, layoutMode],
   );
 
   const handleSnapDual = useCallback(
-    (ratio: number, targetY: number) => {
-      setLayoutMode('dual');
-      setSplitRatio(ratio);
-      animateSplitTo(targetY);
+    (targetY: number) => {
+      if (layoutMode === 'dual' && splitRatio === null) animateSplitTo(targetY);
+      else setLayoutMode('dual');
+      setSplitRatio(null);
     },
-    [animateSplitTo],
+    [animateSplitTo, layoutMode, splitRatio],
   );
 
   const handleDragCancel = useCallback(() => {
@@ -325,6 +348,7 @@ export function CalendarScreen() {
   const splitHandlers = useMemo(
     () => ({
       restingTopHeight,
+      dualHeight: defaultDualHeight,
       usableHeight,
       splitYAnim,
       onTapCycle: handleTapCycle,
@@ -334,6 +358,7 @@ export function CalendarScreen() {
       onCancel: handleDragCancel,
     }),
     [
+      defaultDualHeight,
       handleDragCancel,
       handleSnapDay,
       handleSnapDual,
@@ -745,6 +770,8 @@ export function CalendarScreen() {
           >
             <ScrollView
               scrollEnabled={layoutMode === 'month'}
+              bounces={false}
+              overScrollMode="never"
               showsVerticalScrollIndicator={false}
               className="flex-1"
               contentContainerStyle={{ width: '100%' }}
@@ -821,6 +848,8 @@ export function CalendarScreen() {
                     className="flex-1"
                     contentContainerStyle={{ paddingBottom: restingTopHeight + 96 }}
                     scrollEnabled={layoutMode === 'day'}
+                    bounces={false}
+                    overScrollMode="never"
                     scrollEventThrottle={16}
                     onScroll={(e) => handleListScrollY(e.nativeEvent.contentOffset.y)}
                   >
@@ -912,7 +941,8 @@ export function CalendarScreen() {
           accessibilityRole="button"
           accessibilityLabel="새 일정 추가"
           onPress={() => openDaySheet(day, undefined, 'add')}
-          className="absolute bottom-5 right-5"
+          className="absolute right-5"
+          style={{ bottom: insets.bottom + 20 }}
         >
           <Fab icon={PlusIcon} size={52} />
         </Pressable>
