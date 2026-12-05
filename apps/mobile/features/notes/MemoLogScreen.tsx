@@ -4,6 +4,7 @@ import { Link } from 'expo-router';
 import { SymbolView, type SymbolViewProps } from 'expo-symbols';
 import { useRef, useState } from 'react';
 import { Pressable, ScrollView, type ScrollViewInstance, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { formatTime } from './format';
 import { formatClock, formatDay, groupByDay } from './log';
@@ -25,6 +26,7 @@ type SheetKind = 'reminder' | 'collaborator' | 'hashtag';
  * 말풍선을 꾹 누르면 바로 위에 아이콘 막대가 떠요. 왼쪽으로 넘기면 휴지통, 오른쪽으로 넘기면 미완성 세션으로 보내요.
  */
 export function MemoLogScreen() {
+  const insets = useSafeAreaInsets();
   const { notes, loading, error, update, trash, toChecklist, toSession } = useNotes();
   const { important, isImportant, toggle, remove, reload } = useImportantNotes();
   // 아이콘 막대를 띄운 메모 id, 설정 중인 메모, 지금 열린 팝업
@@ -52,7 +54,8 @@ export function MemoLogScreen() {
       <ScrollView
         ref={scrollRef}
         className="flex-1 bg-background"
-        contentContainerClassName="gap-3 p-4 pb-10"
+        contentContainerClassName="gap-3 p-4"
+        contentContainerStyle={{ paddingBottom: insets.bottom + 40 }}
         // 내용 높이가 정해지면(처음 불러왔을 때) 가장 최근 메모가 보이게 맨 아래로 내려요.
         onContentSizeChange={() => scrollRef.current?.scrollToEnd({ animated: false })}
       >
