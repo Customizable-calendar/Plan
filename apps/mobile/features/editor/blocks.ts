@@ -23,6 +23,8 @@ export type PreviewBlock =
   | (LinePart & { kind: 'paragraph' })
   /** 붙인 파일 줄 `![이름](file:<files id>)`. 미리보기에서 파일 카드로 보여요. */
   | { kind: 'file'; line: number; name: string; fileId: string }
+  /** 사진 자리 줄 `![메뉴 1](사진 자리)`. 누르면 사진함에서 고른 사진이 그 줄에 들어가요. */
+  | { kind: 'slot'; line: number; label: string }
   /**
    * 위젯 칸(할 일 표, 시간 기록, 결산, 복습). start는 여는 줄, end는 닫는 줄(없으면 null).
    * lines는 그 안의 글 줄들이에요. 모양은 widgets.ts, tasks.ts에 있어요.
@@ -48,6 +50,8 @@ const QUOTE = /^(> ?)(.*)$/;
 const BARE = /^(#{1,3}|-|- \[[ xX]\]|\d+\.|>|- [^:]{1,20}:)$/;
 // 붙인 파일: ![논문.pdf](file:<uuid>)
 const FILE = /^!\[([^\]]*)\]\(file:([0-9a-f-]{36})\)$/;
+// 사진 자리: ![메뉴 1](사진 자리). 양식에 깔아 두고, 사진을 고르면 그 줄이 사진 줄로 바뀌어요.
+const SLOT = /^!\[([^\]]*)\]\(사진 자리\)$/;
 
 export function parseBlocks(body: string): PreviewBlock[] {
   const blocks: PreviewBlock[] = [];
@@ -79,6 +83,11 @@ export function parseBlocks(body: string): PreviewBlock[] {
     const file = FILE.exec(text);
     if (file) {
       blocks.push({ kind: 'file', line, name: file[1], fileId: file[2] });
+      return;
+    }
+    const slot = SLOT.exec(text);
+    if (slot) {
+      blocks.push({ kind: 'slot', line, label: slot[1] });
       return;
     }
 
@@ -193,6 +202,18 @@ export function photoSlot(body: string): number | null {
   let at = heading;
   while (at + 1 < lines.length && FILE.test(lines[at + 1])) at++;
   return at;
+}
+
+/** 사진 자리 줄이면 그 이름(빈 글일 수 있어요), 아니면 null */
+export function slotLabel(text: string | undefined): string | null {
+  const slot = SLOT.exec((text ?? '').trimEnd());
+  return slot ? slot[1] : null;
+}
+
+/** 아직 사진을 넣지 않은 첫 사진 자리 줄 번호. 없으면 null */
+export function firstSlot(body: string): number | null {
+  const at = body.split('\n').findIndex((l) => slotLabel(l) !== null);
+  return at === -1 ? null : at;
 }
 
 /** line번째 줄 위에서 글이 있는 가장 가까운 줄 번호. 없으면 -1 */

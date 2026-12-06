@@ -83,6 +83,14 @@ describe('세션 템플릿', () => {
     }
   });
 
+  it('블로그 양식의 그림 줄은 모두 사진 자리이고, 사진 위주 양식은 사진 자리가 있다', () => {
+    for (const t of templates.filter((t) => t.category === 'blog')) {
+      const images = (t.defaultContent ?? '').split('\n').filter((l) => l.startsWith('!['));
+      for (const line of images) expect(line, t.id).toMatch(/^!\[[^\]]+\]\(사진 자리\)$/);
+      if (t.format === 'photo') expect(images.length, t.id).toBeGreaterThan(0);
+    }
+  });
+
   it('형식과 주제는 블로그 양식에만 있다', () => {
     for (const t of templates.filter((t) => t.category !== 'blog')) {
       expect(t.format, t.id).toBeUndefined();
