@@ -4,10 +4,8 @@ import {
   type SessionSource,
   type Template,
   type TemplateCategory,
-  templates,
 } from '@noteapp/shared';
 
-import { fromFixture } from '@/lib/data-source';
 import {
   listAllDocuments,
   listSessions,
@@ -15,6 +13,7 @@ import {
   removeDocument,
   removeSession,
 } from '@/lib/documents';
+import { listAllTemplates, useAllTemplates } from '@/lib/my-templates';
 
 // 세션 화면의 데이터는 여기서만 가져와요. 화면은 이 파일 함수만 불러요.
 // 세션·문서는 lib/documents.ts(docs_sessions, docs_documents)에 저장해요: 기기에 먼저, 로그인하면 계정에도.
@@ -27,7 +26,11 @@ export interface SessionItem extends Session {
 
 /** 내 세션. 최근에 고친 세션이 위로 와요. 미완성 세션도 함께예요. (왼쪽 메뉴가 써요) */
 export async function listMySessions(): Promise<SessionItem[]> {
-  const [all, docs] = await Promise.all([listSessions(), listAllDocuments()]);
+  const [all, docs, templates] = await Promise.all([
+    listSessions(),
+    listAllDocuments(),
+    listAllTemplates(),
+  ]);
   const items = all.map((s) => ({
     ...s,
     templateName: templates.find((t) => t.id === s.templateId)?.name ?? s.title,
@@ -37,10 +40,12 @@ export async function listMySessions(): Promise<SessionItem[]> {
   return items;
 }
 
-/** 새 세션을 시작할 때 고르는 양식. 양식은 코드가 아니라 packages/shared/src/templates/*.json이에요. */
-export async function listTemplates(): Promise<Template[]> {
-  // 양식은 앱에 들어 있는 JSON이라 M2에도 그대로 써요.
-  return fromFixture(templates);
+/**
+ * 새 세션을 시작할 때 고르는 양식. 앱 양식(packages/shared/src/templates/*.json) 다음에 나만의 양식이 와요.
+ * 나만의 양식을 저장하거나 지우면 다시 그려요.
+ */
+export function useTemplates(): Template[] {
+  return useAllTemplates();
 }
 
 /** 세션 목록 카드 한 장: 문서 + 그 문서의 양식 */
@@ -64,6 +69,7 @@ export async function deleteDocument(id: string): Promise<void> {
 /** 작성한 문서 목록. 최근에 고친 문서가 위로 와요. 이번에 편집기에서 고친 문서도 합쳐요. */
 export async function listDocuments(filter: DocumentFilter = {}): Promise<DocumentItem[]> {
   const q = filter.query?.trim().toLowerCase() ?? '';
+  const templates = await listAllTemplates();
   const items = (await listAllDocuments())
     .map((document) => ({
       document,

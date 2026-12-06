@@ -1,5 +1,5 @@
 import type { AiRequest } from '@noteapp/ai-client';
-import { type Template, templates } from '@noteapp/shared';
+import { type Template } from '@noteapp/shared';
 import {
   AiNotice,
   Button,
@@ -17,6 +17,7 @@ import { ActivityIndicator, Pressable, ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { cardDetail, useCards } from '@/features/cards';
+import { useAllTemplates } from '@/lib/my-templates';
 import { useThemeColors } from '@/lib/theme';
 
 import { resolveProvider, saveDraftDocument } from './data';
@@ -37,8 +38,10 @@ export function DraftScreen() {
   const { templateId: initialTemplateId } = useLocalSearchParams<{ templateId?: string }>();
   const { cards, loading } = useCards();
 
-  const matchedTemplate = templates.find((t) => t.id === initialTemplateId);
-  const [templateId, setTemplateId] = useState(matchedTemplate?.id ?? templates[0].id);
+  // 나만의 양식으로도 초안을 만들 수 있게 앱 양식과 합친 목록을 써요.
+  const templates = useAllTemplates();
+  // 나만의 양식은 조금 늦게 읽혀서, 고른 id를 그대로 두고 목록에서 찾아요.
+  const [picked, setTemplateId] = useState(initialTemplateId);
   // 확인한 카드는 기본으로 모두 보내요. 뺀 카드만 기억해요.
   const [excluded, setExcluded] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
@@ -47,7 +50,7 @@ export function DraftScreen() {
   const [result, setResult] = useState<Result | null>(null);
   const [showRequest, setShowRequest] = useState(false);
 
-  const template = templates.find((t) => t.id === templateId) ?? templates[0];
+  const template = templates.find((t) => t.id === picked) ?? templates[0];
   const confirmed = cards.filter((c) => c.status === 'confirmed');
   const selected = confirmed.filter((c) => !excluded.has(c.id));
 
@@ -102,7 +105,7 @@ export function DraftScreen() {
         </View>
         <ScrollChips
           items={templates.map((t) => ({ key: t.id, label: t.name }))}
-          active={templateId}
+          active={template.id}
           onChange={setTemplateId}
         />
         <Text className="px-5 text-xs text-muted-foreground">{template.description}</Text>

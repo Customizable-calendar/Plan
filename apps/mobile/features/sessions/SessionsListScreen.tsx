@@ -20,7 +20,7 @@ import {
   deleteDocument,
   listDocuments,
   listDraftSessions,
-  listTemplates,
+  useTemplates,
   removeDraftSession,
 } from './data';
 import { shortDate } from './format';
@@ -41,7 +41,7 @@ export function SessionsListScreen() {
   const [category, setCategory] = useState<TemplateCategory>();
   const [query, setQuery] = useState('');
   const [items, setItems] = useState<DocumentItem[] | null>(null);
-  const [templates, setTemplates] = useState<Template[]>([]);
+  const templates = useTemplates();
   const [picking, setPicking] = useState(false);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [drafts, setDrafts] = useState<Session[]>([]);
@@ -51,10 +51,6 @@ export function SessionsListScreen() {
   const [reload, setReload] = useState(0);
 
   useFocusEffect(useCallback(() => setReload((n) => n + 1), []));
-
-  useEffect(() => {
-    listTemplates().then(setTemplates);
-  }, []);
 
   useEffect(() => {
     listDraftSessions()
