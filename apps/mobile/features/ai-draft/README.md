@@ -25,8 +25,8 @@
 
 ## M2·M3
 
-- [ ] 편집기(A)로 Document 넘기기
-- [ ] `createProvider` Claude 어댑터 연결 (M3)
+- [x] 편집기(A)로 Document 넘기기
+- [x] `createProvider` Claude·Gemini 어댑터 및 팀 AI 연결 (미설정 시 예시 모드 폴백)
 
 ## 나중에
 

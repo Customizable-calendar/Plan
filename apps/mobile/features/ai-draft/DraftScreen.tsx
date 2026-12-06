@@ -1,36 +1,48 @@
 import type { AiRequest } from '@noteapp/ai-client';
-import { templates } from '@noteapp/shared';
+import { type Template, templates } from '@noteapp/shared';
 import {
   AiNotice,
   Button,
   cn,
   DaySectionTitle,
   Icon,
-  palette,
   RailCard,
   ScrollChips,
   Text,
 } from '@noteapp/ui';
+import { router, useLocalSearchParams } from 'expo-router';
 import { CheckIcon } from 'lucide-react-native';
 import { useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { cardDetail, useCards } from '@/features/cards';
+import { useThemeColors } from '@/lib/theme';
 
-import { getProvider } from './data';
+import { resolveProvider, saveDraftDocument } from './data';
 import { buildRequest } from './prompt';
 
-type Result = { text: string; request: AiRequest };
+interface Result {
+  text: string;
+  request: AiRequest;
+  sourceLabel: string;
+  template: Template;
+  cardIds: string[];
+}
 
 // AI 초안 화면. 디자인 시스템 개편안(양식 칩, 상자 없는 카드 줄, 주 버튼 하나)을 따라요.
 export function DraftScreen() {
   const insets = useSafeAreaInsets();
+  const { colors } = useThemeColors();
+  const { templateId: initialTemplateId } = useLocalSearchParams<{ templateId?: string }>();
   const { cards, loading } = useCards();
-  const [templateId, setTemplateId] = useState(templates[0].id);
+
+  const matchedTemplate = templates.find((t) => t.id === initialTemplateId);
+  const [templateId, setTemplateId] = useState(matchedTemplate?.id ?? templates[0].id);
   // 확인한 카드는 기본으로 모두 보내요. 뺀 카드만 기억해요.
   const [excluded, setExcluded] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<Result | null>(null);
   const [showRequest, setShowRequest] = useState(false);
@@ -48,11 +60,13 @@ export function DraftScreen() {
 
   const generate = async () => {
     const request = buildRequest(template, selected);
+    const cardIds = selected.map((c) => c.id);
     setBusy(true);
     setError(null);
     try {
-      const provider = await getProvider();
-      setResult({ text: await provider.complete(request), request });
+      const { provider, sourceLabel } = await resolveProvider();
+      const text = await provider.complete(request);
+      setResult({ text, request, sourceLabel, template, cardIds });
       setShowRequest(false);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -61,7 +75,20 @@ export function DraftScreen() {
     }
   };
 
-  const blocked = busy || selected.length === 0;
+  const openInEditor = async () => {
+    if (!result || saving) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const saved = await saveDraftDocument(result.template, result.text, result.cardIds);
+      router.replace({ pathname: '/editor/[id]', params: { id: saved.id } });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      setSaving(false);
+    }
+  };
+
+  const blocked = busy || saving || selected.length === 0;
 
   return (
     <ScrollView
@@ -125,9 +152,14 @@ export function DraftScreen() {
       </View>
 
       <View className="gap-2 px-5">
-        <Button size="lg" disabled={blocked} onPress={() => void generate()}>
+        <Button
+          size="lg"
+          variant={result ? 'outline' : 'default'}
+          disabled={blocked}
+          onPress={() => void generate()}
+        >
           {busy ? (
-            <ActivityIndicator color={palette.primaryForeground} />
+            <ActivityIndicator color={result ? colors.foreground : colors.primaryForeground} />
           ) : (
             <Text>{result ? '다시 만들기' : '초안 만들기'}</Text>
           )}
@@ -141,10 +173,17 @@ export function DraftScreen() {
           <View className="border-t border-border pt-3">
             <Markdown text={result.text} />
           </View>
+          <Button size="lg" disabled={saving || busy} onPress={() => void openInEditor()}>
+            {saving ? (
+              <ActivityIndicator color={colors.primaryForeground} />
+            ) : (
+              <Text>편집기로 열기</Text>
+            )}
+          </Button>
           <AiNotice />
           <Pressable onPress={() => setShowRequest((v) => !v)} accessibilityRole="button">
             <Text className="text-xs font-semibold text-primary">
-              {showRequest ? '보낸 내용 닫기' : '보낸 내용 보기'},{' '}
+              {showRequest ? '보낸 내용 닫기' : '보낸 내용 보기'}, {result.sourceLabel},{' '}
               {(result.request.system?.length ?? 0) + result.request.prompt.length}자
             </Text>
           </Pressable>

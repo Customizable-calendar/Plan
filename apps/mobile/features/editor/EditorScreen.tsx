@@ -512,7 +512,12 @@ export function EditorScreen() {
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="AI로 초안 만들기"
-                onPress={() => router.push('/draft')}
+                onPress={() =>
+                  router.push({
+                    pathname: '/draft',
+                    params: doc.templateId ? { templateId: doc.templateId } : undefined,
+                  })
+                }
                 className="h-12 w-12 items-center justify-center rounded-md active:bg-muted"
               >
                 <Icon as={SparklesIcon} size={20} className="text-primary" />
