@@ -10,6 +10,7 @@ import { useEffect, useSyncExternalStore } from 'react';
 
 import { fromFixture, sourceFor } from '@/lib/data-source';
 import { currentUserId, localFirstTable, onAccountChange } from '@/lib/local-first';
+import { scopedKey } from '@/lib/test-mode';
 
 import { isCalendarTestMode, onCalendarTestModeChange } from './testMode';
 
@@ -24,7 +25,7 @@ const recordTable = localFirstTable<ExecutionRecord>({
 
 const LOCAL_STORAGE_KEY = 'calendar:exec-records-local:v1';
 const GUEST_OWNER = 'guest';
-const storageKeyFor = (owner: string) => `${LOCAL_STORAGE_KEY}:${owner}`;
+const storageKeyFor = (owner: string) => scopedKey(`${LOCAL_STORAGE_KEY}:${owner}`);
 
 // 로컬 데모에서도 골든아워(저녁 학습/아침 운동 완료율)와 현실 소요 시간(+30분) AI가 즉시 동작하도록 이력을 구성해요.
 const DEMO_HISTORY_PROFILE: Record<

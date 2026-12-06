@@ -3,6 +3,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { sourceFor } from './data-source';
 import { env } from './env';
 import { getSupabase } from './supabase';
+import { scopedKey } from './test-mode';
 
 // 기기 먼저 저장하는 표 (메모·카드·일정이 같이 써요).
 // - 로그인 전: 이 기기에만 둬요 (AsyncStorage, 웹은 localStorage).
@@ -87,7 +88,8 @@ export function localFirstTable<T extends { id: string }>(
 ): LocalFirstTable<T> {
   const { feature, table, toRow, fromRow, seed, after } = options;
   const remote = configured && sourceFor(feature) === 'supabase';
-  const keyFor = (owner: string) => `local-first:${table}:${owner}`;
+  // 테스트 모드면 이름 앞에 'test:'가 붙어서 진짜 데이터와 따로 저장돼요 (lib/test-mode.ts).
+  const keyFor = (owner: string) => scopedKey(`local-first:${table}:${owner}`);
   /** 이번에 앱을 켠 뒤 계정과 맞춘 계정 id */
   const synced = new Map<string, Promise<void>>();
 

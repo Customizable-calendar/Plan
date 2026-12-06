@@ -2,6 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useEffect, useSyncExternalStore } from 'react';
 
 import { currentUserId, onAccountChange } from '@/lib/local-first';
+import { scopedKey } from '@/lib/test-mode';
 
 import { getSeoulDayType, type SlotFeedbackEntry } from './executionIntelligence';
 import { isCalendarTestMode, onCalendarTestModeChange } from './testMode';
@@ -9,7 +10,7 @@ import { isCalendarTestMode, onCalendarTestModeChange } from './testMode';
 const STORAGE_KEY_PREFIX = 'calendar:slot-feedback:v1';
 const GUEST_OWNER = 'guest';
 const MAX_ENTRIES = 120;
-const storageKeyFor = (owner: string) => `${STORAGE_KEY_PREFIX}:${owner}`;
+const storageKeyFor = (owner: string) => scopedKey(`${STORAGE_KEY_PREFIX}:${owner}`);
 
 const SEOUL_DAY_FMT = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'Asia/Seoul',

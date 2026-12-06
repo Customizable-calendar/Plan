@@ -3,6 +3,7 @@ import { ScrollView } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AccountSection } from './AccountSection';
+import { TestModeSection } from './TestModeSection';
 
 export function SettingsScreen() {
   const insets = useSafeAreaInsets();
@@ -13,6 +14,7 @@ export function SettingsScreen() {
       contentContainerStyle={{ paddingBottom: insets.bottom + 20 }}
     >
       <AccountSection />
+      <TestModeSection />
       <ComingSoon
         variant="section"
         title="설정"

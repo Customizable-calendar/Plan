@@ -2,6 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
 
 import { currentUserId, onAccountChange } from '@/lib/local-first';
+import { scopedKey } from '@/lib/test-mode';
 import { listTagCategories } from '@/lib/tag-categories';
 
 import {
@@ -16,7 +17,7 @@ import { isCalendarTestMode, onCalendarTestModeChange } from './testMode';
 
 const LEGACY_STORAGE_KEY = 'calendar:hidden-tags:v1';
 const GUEST_OWNER = 'guest';
-const overridesKeyFor = (owner: string) => `${LEGACY_STORAGE_KEY}:${owner}`;
+const overridesKeyFor = (owner: string) => scopedKey(`${LEGACY_STORAGE_KEY}:${owner}`);
 
 type TagOverrides = Record<string, string[]>;
 
