@@ -308,6 +308,7 @@ export function EditorScreen() {
           // 뒤로 버튼(56)과 오른쪽 버튼 줄을 뺀 자리만큼만 제목을 보여줘요.
           headerTitle: ({ children }) => (
             <Text
+              accessibilityRole="header"
               numberOfLines={1}
               className="text-[17px] font-semibold text-foreground"
               style={{
