@@ -59,10 +59,6 @@ import { dDayLabel, studyInfo } from './study';
 /** 학습일지 양식 id. 번호, D-day, 복습 연결을 이 양식에서만 보여줘요. */
 const STUDY_LOG = 'study-log';
 
-// 양식으로 쓴 문서는 모두 꾸민 모양(미리보기)으로 먼저 열어요. 마크다운은 연필 버튼으로 봐요.
-// 사진 포스트는 사진이 중심이라 사진함도 처음부터 열어 둬요. (양식 id 기준)
-const TRAY_FIRST: ReadonlySet<string> = new Set(['photo-post']);
-
 /** 편집기: 상자 없는 흰 바탕, 상단바 양식 이름, 제목 아래 상태 칩, 키보드 위 서식 막대 */
 export function EditorScreen() {
   const { id, templateId, seed } = useLocalSearchParams<{
@@ -103,9 +99,10 @@ export function EditorScreen() {
       setDoc(result.document);
       if (seed) setDirty(true);
       setTemplate(result.template);
-      const templateKey = result.template?.id ?? '';
+      // 양식으로 쓴 문서는 모두 꾸민 모양(미리보기)으로 먼저 열어요. 마크다운은 연필 버튼으로 봐요.
+      // 사진 위주 양식(format: photo)은 사진이 중심이라 사진함도 처음부터 열어 둬요.
       setPreviewing(Boolean(result.template));
-      setTrayOpen(TRAY_FIRST.has(templateKey));
+      setTrayOpen(result.template?.format === 'photo');
       const end = result.document.body.length;
       setSelection({ start: end, end });
       setStatus('ready');

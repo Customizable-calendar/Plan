@@ -1,6 +1,8 @@
 // 세션 양식 목록이에요. 새 양식은 JSON 파일을 추가하고 여기에 한 줄 넣으면 돼요.
 import type { Template } from '../types';
 import blog from './blog.json';
+import foodPhoto from './food-photo.json';
+import foodReview from './food-review.json';
 import meetingNotes from './meeting-notes.json';
 import photoPost from './photo-post.json';
 import researchPaper from './research-paper.json';
@@ -14,5 +16,7 @@ export const templates = [
   meetingNotes,
   blog,
   photoPost,
+  foodReview,
+  foodPhoto,
   researchPaper,
 ] as Template[];

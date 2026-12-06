@@ -65,6 +65,15 @@ describe('세션 템플릿', () => {
     expect(blog.find((t) => t.format === 'photo' && t.topic === 'general')?.id).toBe('photo-post');
   });
 
+  it('주제마다 줄글과 사진 양식이 짝으로 있다', () => {
+    const blog = templates.filter((t) => t.category === 'blog');
+    const topics = new Set(blog.map((t) => t.topic));
+    for (const topic of topics) {
+      const formats = blog.filter((t) => t.topic === topic).map((t) => t.format);
+      expect(formats.sort(), `${topic} 주제의 형식`).toEqual(['photo', 'text']);
+    }
+  });
+
   it('형식과 주제는 블로그 양식에만 있다', () => {
     for (const t of templates.filter((t) => t.category !== 'blog')) {
       expect(t.format, t.id).toBeUndefined();
