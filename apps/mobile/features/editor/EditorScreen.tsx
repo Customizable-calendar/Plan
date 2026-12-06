@@ -69,6 +69,7 @@ import { PhotoTray } from './PhotoTray';
 import { Preview } from './Preview';
 import { DocumentTagSheet } from './DocumentTagSheet';
 import { ExportSheet } from './ExportSheet';
+import { SaveTemplateSheet } from './SaveTemplateSheet';
 import { FieldSheet, type FieldTarget } from './FieldSheet';
 import { buildSlashItems, findSlashQuery, type SlashItem } from './slash';
 import { SlashMenu } from './SlashMenu';
@@ -113,6 +114,7 @@ export function EditorScreen() {
   const [tagging, setTagging] = useState(false);
   const [autoTagging, setAutoTagging] = useState(false);
   const [tagNotice, setTagNotice] = useState<string | null>(null);
+  const [savingTemplate, setSavingTemplate] = useState(false);
   // 학습일지면 같은 양식으로 쓴 일지들 (번호, D-day, 복습할 일지를 찾는 데 써요)
   const [studyDocs, setStudyDocs] = useState<Document[]>([]);
   const bodyRef = useRef<TextInputInstance>(null);
@@ -545,6 +547,14 @@ export function EditorScreen() {
           <View className="rounded-full bg-muted px-2.5 py-0.5">
             <Text className="text-xs text-muted-foreground">{writingMethod(doc)}</Text>
           </View>
+          <Pressable
+            onPress={() => setSavingTemplate(true)}
+            accessibilityRole="button"
+            accessibilityLabel="나만의 양식으로 저장"
+            className="rounded-full border border-border px-2.5 py-0.5 active:bg-muted"
+          >
+            <Text className="text-xs text-muted-foreground">나만의 양식으로 저장</Text>
+          </Pressable>
           {study ? (
             <View className="rounded-full bg-primary-soft px-2.5 py-0.5">
               <Text className="text-xs font-semibold text-primary-soft-foreground">
@@ -733,6 +743,12 @@ export function EditorScreen() {
         document={doc}
         template={template}
         onClose={() => setExporting(false)}
+      />
+      <SaveTemplateSheet
+        visible={savingTemplate}
+        body={doc.body}
+        template={template}
+        onClose={() => setSavingTemplate(false)}
       />
       <PaperSheet
         state={paper.sheet}
