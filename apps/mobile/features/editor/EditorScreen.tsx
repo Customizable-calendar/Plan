@@ -57,6 +57,7 @@ import { fileLine } from './paper';
 import { PaperSheet } from './PaperSheet';
 import { PhotoTray } from './PhotoTray';
 import { Preview } from './Preview';
+import { ExportSheet } from './ExportSheet';
 import { FieldSheet, type FieldTarget } from './FieldSheet';
 import { buildSlashItems, findSlashQuery, type SlashItem } from './slash';
 import { SlashMenu } from './SlashMenu';
@@ -94,6 +95,8 @@ export function EditorScreen() {
   const { width: screenWidth } = useWindowDimensions();
   // 날짜, 사람, 장소 칸을 채우는 시트의 대상 칸
   const [fieldTarget, setFieldTarget] = useState<FieldTarget | null>(null);
+  // 블로그 양식은 공유 버튼에서 블로그용, 인스타 캡션, 그대로 중에 골라요.
+  const [exporting, setExporting] = useState(false);
   // 학습일지면 같은 양식으로 쓴 일지들 (번호, D-day, 복습할 일지를 찾는 데 써요)
   const [studyDocs, setStudyDocs] = useState<Document[]>([]);
   const bodyRef = useRef<TextInputInstance>(null);
@@ -303,6 +306,7 @@ export function EditorScreen() {
 
   function share() {
     if (!doc) return;
+    if (template?.category === 'blog') return setExporting(true);
     void Share.share({ title: doc.title, message: `${doc.title}\n\n${doc.body}` });
   }
 
@@ -518,6 +522,13 @@ export function EditorScreen() {
         />
       </View>
       <FieldSheet target={fieldTarget} onDone={fillField} onClose={() => setFieldTarget(null)} />
+      <ExportSheet
+        visible={exporting}
+        title={doc.title}
+        body={doc.body}
+        template={template?.defaultContent}
+        onClose={() => setExporting(false)}
+      />
       <PaperSheet
         state={paper.sheet}
         error={paper.error}
