@@ -10,6 +10,19 @@ export interface TemplateSection {
 export type TemplateCategory = 'work' | 'blog' | 'meeting' | 'research';
 
 /**
+ * 양식 형식. 같은 분류(예: 블로그) 안에서 글이 중심인지, 사진이 중심인지예요.
+ * - text: 줄글 위주 (네이버 블로그 글처럼)
+ * - photo: 사진 위주 (인스타그램 피드처럼 사진에 짧은 글)
+ */
+export type TemplateFormat = 'text' | 'photo';
+
+/**
+ * 양식 주제. 형식을 고른 뒤 주제를 골라요. 같은 분류 안에서 형식과 주제가 같은 양식은 하나뿐이에요.
+ * general(일반), food(맛집), travel(여행), it-review(IT 리뷰), branding(퍼스널 브랜딩)
+ */
+export type TemplateTopic = 'general' | 'food' | 'travel' | 'it-review' | 'branding';
+
+/**
  * 양식 아이콘 이름. 앱이 이 이름을 실제 아이콘(SF Symbols, Material)으로 바꿔요.
  * shared는 화면 라이브러리를 모르기 때문에 이름만 정해요.
  */
@@ -25,6 +38,10 @@ export interface Template {
   /** 분류. 없으면 '전체'에서만 보여요. */
   category?: TemplateCategory;
   icon?: TemplateIcon;
+  /** 형식. 한 분류에 양식이 여러 개일 때(지금은 블로그) 써요. 없으면 형식을 고르지 않아요. */
+  format?: TemplateFormat;
+  /** 주제. format과 함께 써요. 없으면 주제를 고르지 않아요. */
+  topic?: TemplateTopic;
   /** 대표 태그. 예: ['#업무일지', '#데일리'] */
   tags?: string[];
   /** 새 문서를 열 때 본문에 깔아 두는 마크다운. 없으면 sections 제목으로 만들어요. */

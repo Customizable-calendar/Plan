@@ -35,24 +35,40 @@ describe('세션 템플릿', () => {
     for (const t of templates) expect(t.sections.length).toBeGreaterThan(0);
   });
 
-  it('분류가 있는 양식은 태그가 있고, 블로그만 두 형식(글과 사진, 사진과 짧은 글)이다', () => {
+  it('분류가 있는 양식은 태그가 있고, 블로그만 양식이 여러 개다', () => {
     const categorized = templates.filter((t) => t.category);
-    expect(categorized.map((t) => t.category).sort()).toEqual([
-      'blog',
+    expect([...new Set(categorized.map((t) => t.category))].sort()).toEqual([
       'blog',
       'meeting',
       'research',
       'work',
     ]);
-    expect(
-      categorized
-        .filter((t) => t.category === 'blog')
-        .map((t) => t.id)
-        .sort(),
-    ).toEqual(['blog', 'photo-post']);
+    for (const category of ['meeting', 'research', 'work']) {
+      expect(categorized.filter((t) => t.category === category)).toHaveLength(1);
+    }
     for (const t of categorized) {
       expect(t.tags?.length).toBeGreaterThan(0);
       for (const tag of t.tags ?? []) expect(tag.startsWith('#')).toBe(true);
+    }
+  });
+
+  it('블로그 양식은 모두 형식과 주제가 있고, 같은 형식과 주제는 하나뿐이다', () => {
+    const blog = templates.filter((t) => t.category === 'blog');
+    for (const t of blog) {
+      expect(t.format, `${t.id}의 형식`).toBeDefined();
+      expect(t.topic, `${t.id}의 주제`).toBeDefined();
+    }
+    const pairs = blog.map((t) => `${t.format}/${t.topic}`);
+    expect(new Set(pairs).size).toBe(pairs.length);
+    // 일반 주제는 줄글(blog)과 사진(photo-post) 둘 다 있어요.
+    expect(blog.find((t) => t.format === 'text' && t.topic === 'general')?.id).toBe('blog');
+    expect(blog.find((t) => t.format === 'photo' && t.topic === 'general')?.id).toBe('photo-post');
+  });
+
+  it('형식과 주제는 블로그 양식에만 있다', () => {
+    for (const t of templates.filter((t) => t.category !== 'blog')) {
+      expect(t.format, t.id).toBeUndefined();
+      expect(t.topic, t.id).toBeUndefined();
     }
   });
 
