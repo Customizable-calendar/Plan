@@ -74,6 +74,15 @@ describe('세션 템플릿', () => {
     }
   });
 
+  it('블로그 양식은 모두 발행 관리, 발행 전 체크리스트, 발행 후 회고 칸이 있다', () => {
+    for (const t of templates.filter((t) => t.category === 'blog')) {
+      for (const heading of ['## 발행 관리', '## 발행 전 체크리스트', '## 발행 후 회고']) {
+        expect(t.defaultContent, `${t.id}의 ${heading}`).toContain(heading);
+      }
+      expect(t.defaultContent, `${t.id}의 공정위 문구 체크`).toContain('- [ ] 공정위 문구');
+    }
+  });
+
   it('형식과 주제는 블로그 양식에만 있다', () => {
     for (const t of templates.filter((t) => t.category !== 'blog')) {
       expect(t.format, t.id).toBeUndefined();
