@@ -93,21 +93,23 @@ export default function RootLayout() {
   return (
     <ThemeProvider value={navTheme}>
       <LnbProvider>
-        <StatusBar style={dark ? 'light' : 'dark'} />
-        <NewApkBanner />
-        <Stack>
-          <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-          {stackScreens.map((s) => (
-            <Stack.Screen
-              key={s.route}
-              name={s.route}
-              options={{ title: s.title, presentation: s.modal ? 'modal' : undefined }}
-            />
-          ))}
-          <Stack.Screen name="login" options={{ title: '로그인', presentation: 'modal' }} />
-        </Stack>
-        <Lnb />
-        <LaunchLoading />
+        <View className="flex-1">
+          <StatusBar style={dark ? 'light' : 'dark'} />
+          <NewApkBanner />
+          <Stack>
+            <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+            {stackScreens.map((s) => (
+              <Stack.Screen
+                key={s.route}
+                name={s.route}
+                options={{ title: s.title, presentation: s.modal ? 'modal' : undefined }}
+              />
+            ))}
+            <Stack.Screen name="login" options={{ title: '로그인', presentation: 'modal' }} />
+          </Stack>
+          <Lnb />
+          <LaunchLoading />
+        </View>
       </LnbProvider>
     </ThemeProvider>
   );
