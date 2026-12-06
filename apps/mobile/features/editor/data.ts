@@ -5,7 +5,6 @@ import {
   type FileRow,
   type Template,
   fixtures,
-  templates,
   toFileInsert,
   toFileMeta,
 } from '@noteapp/shared';
@@ -20,6 +19,7 @@ import {
   putDocument,
   putSession,
 } from '@/lib/documents';
+import { findTemplate } from '@/lib/my-templates';
 import { getFileStorage } from '@/lib/storage';
 import { getSupabase } from '@/lib/supabase';
 
@@ -46,14 +46,14 @@ export async function openDocument(
   seed?: string,
 ): Promise<EditorData | null> {
   if (id === 'new') {
-    const template = templates.find((t) => t.id === templateId);
+    const template = await findTemplate(templateId);
     if (!template) return null;
     return { document: newDraft(template, seed), template };
   }
 
   const document = await findDocument(id);
   if (!document) return null;
-  return { document, template: templates.find((t) => t.id === document.templateId) };
+  return { document, template: await findTemplate(document.templateId) };
 }
 
 /** 고친 문서를 저장해요. 앱을 다시 켜도 남아요. */
@@ -67,7 +67,7 @@ export async function saveDocument(document: Document): Promise<void> {
  * 예전에는 세션을 만들지 않아서, 새 양식(예: 사진 포스트)으로 쓴 문서가 왼쪽 메뉴 세션에 안 보였어요.
  */
 async function keepSession(document: Document): Promise<void> {
-  const template = templates.find((t) => t.id === document.templateId);
+  const template = await findTemplate(document.templateId);
   if (!template) return;
   const existing = (await listSessions()).find((s) => s.templateId === template.id);
   // 글자를 칠 때마다 저장하지 않게, 처음이거나 마지막 문서가 바뀔 때만 써요.

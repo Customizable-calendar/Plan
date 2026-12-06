@@ -5,6 +5,9 @@ import { useState } from 'react';
 import { Alert, Modal, Pressable, ScrollView, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { isMyTemplate, removeMyTemplate } from '@/lib/my-templates';
+
+import { ConfirmDialog } from './ConfirmDialog';
 import { FORMATS, formatsOf, GROUPS, TOPICS, topicsOf } from './groups';
 import { formatIcon, templateIcon } from './icons';
 
@@ -40,8 +43,13 @@ function toEntries(templates: Template[]): Entry[] {
  * 아래에서 올라오는 양식 고르기 시트. 양식을 누르면 onPick으로 알려줘요.
  * 블로그는 형식(줄글, 사진 위주)을 고르고, 그 형식에 주제가 둘 이상이면 주제 칩으로 한 번 더 골라요.
  */
-export function TemplatePickerModal({ visible, templates, onPick, onClose }: Props) {
+export function TemplatePickerModal({ visible, templates: all, onPick, onClose }: Props) {
   const insets = useSafeAreaInsets();
+  // 나만의 양식은 분류 묶음에 섞지 않고 아래 칸에 따로 모아요.
+  const templates = all.filter((t) => !isMyTemplate(t));
+  const mine = all.filter((t) => isMyTemplate(t));
+  // 지울지 묻는 중인 나만의 양식
+  const [removing, setRemoving] = useState<Template | null>(null);
   // 형식을 고르는 중인 분류. null이면 첫 목록이에요.
   const [open, setOpen] = useState<TemplateCategory | null>(null);
   // 주제를 고르는 중인 형식. null이면 형식 고르기예요.
@@ -183,6 +191,22 @@ export function TemplatePickerModal({ visible, templates, onPick, onClose }: Pro
                   />
                 ),
               )}
+              <Text className="pt-3 text-sm font-semibold text-muted-foreground">나만의 양식</Text>
+              {mine.length ? (
+                mine.map((t) => (
+                  <TemplateRow
+                    key={t.id}
+                    template={t}
+                    icon={templateIcon(t.icon)}
+                    onPress={() => pick(t)}
+                    onRemove={() => setRemoving(t)}
+                  />
+                ))
+              ) : (
+                <Text className="text-[13px] leading-5 text-muted-foreground">
+                  문서를 쓰다가 제목 아래 &quot;나만의 양식으로 저장&quot;을 누르면 여기에 모여요.
+                </Text>
+              )}
               <Pressable
                 accessibilityRole="button"
                 onPress={() => Alert.alert('AI로 새 양식 만들기', '이 기능은 나중에(P1) 만들어요.')}
@@ -194,36 +218,69 @@ export function TemplatePickerModal({ visible, templates, onPick, onClose }: Pro
           )}
         </ScrollView>
       </View>
+      <ConfirmDialog
+        visible={removing !== null}
+        title="나만의 양식을 지울까요?"
+        message={`"${removing?.name ?? ''}" 양식을 지워요. 이 양식으로 쓴 문서는 그대로 남아요.`}
+        confirmLabel="지우기"
+        onConfirm={() => {
+          if (removing) void removeMyTemplate(removing.id);
+          setRemoving(null);
+        }}
+        onCancel={() => setRemoving(null)}
+      />
     </Modal>
   );
 }
 
 type IconName = ReturnType<typeof templateIcon>;
 
-function TemplateRow(props: { template: Template; icon: IconName; onPress: () => void }) {
+function TemplateRow(props: {
+  template: Template;
+  icon: IconName;
+  onPress: () => void;
+  /** 있으면 오른쪽에 지우기 버튼을 둬요 (나만의 양식) */
+  onRemove?: () => void;
+}) {
   const t = props.template;
+  // 지우기 버튼은 줄 버튼 안에 넣지 않고 옆에 겹쳐 둬요 (버튼 안 버튼은 웹에서 오류예요).
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={`${t.name} 양식으로 새 문서`}
-      onPress={props.onPress}
-      className="flex-row gap-3 rounded-lg border border-border bg-card p-4 active:bg-muted"
-    >
-      <View className="h-11 w-11 items-center justify-center rounded-md bg-primary-soft">
-        <SymbolView name={props.icon} size={22} tintColor={palette.primary} />
-      </View>
-      <View className="flex-1 gap-1">
-        <Text className="text-base font-bold text-card-foreground">{t.name}</Text>
-        <Text className="text-[13px] leading-5 text-muted-foreground">{t.description}</Text>
-        {t.tags?.length ? (
-          <View className="flex-row flex-wrap gap-1 pt-0.5">
-            {t.tags.map((tag) => (
-              <TagBadge key={tag} tag={tag} />
-            ))}
-          </View>
-        ) : null}
-      </View>
-    </Pressable>
+    <View className="relative">
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`${t.name} 양식으로 새 문서`}
+        onPress={props.onPress}
+        className={`flex-row gap-3 rounded-lg border border-border bg-card p-4 active:bg-muted ${
+          props.onRemove ? 'pr-16' : ''
+        }`}
+      >
+        <View className="h-11 w-11 items-center justify-center rounded-md bg-primary-soft">
+          <SymbolView name={props.icon} size={22} tintColor={palette.primary} />
+        </View>
+        <View className="flex-1 gap-1">
+          <Text className="text-base font-bold text-card-foreground">{t.name}</Text>
+          <Text className="text-[13px] leading-5 text-muted-foreground">{t.description}</Text>
+          {t.tags?.length ? (
+            <View className="flex-row flex-wrap gap-1 pt-0.5">
+              {t.tags.map((tag) => (
+                <TagBadge key={tag} tag={tag} />
+              ))}
+            </View>
+          ) : null}
+        </View>
+      </Pressable>
+      {props.onRemove ? (
+        <Pressable
+          onPress={props.onRemove}
+          accessibilityRole="button"
+          accessibilityLabel={`${t.name} 양식 지우기`}
+          hitSlop={8}
+          className="absolute right-3 top-3 rounded-md px-2 py-1 active:bg-muted"
+        >
+          <Text className="text-sm text-muted-foreground">지우기</Text>
+        </Pressable>
+      ) : null}
+    </View>
   );
 }
 
