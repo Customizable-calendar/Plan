@@ -20,6 +20,7 @@ import {
   Share,
   TextInput,
   type TextInputInstance,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -84,6 +85,9 @@ export function EditorScreen() {
   const [previewFocus, setPreviewFocus] = useState<number | null>(null);
   const [activeLine, setActiveLine] = useState<number | null>(null);
   const [trayOpen, setTrayOpen] = useState(false);
+  // 상단바 오른쪽 버튼 줄의 너비. 양식 이름이 길면 남은 자리까지만 보여주고 말줄임해요.
+  const [headerRightWidth, setHeaderRightWidth] = useState(0);
+  const { width: screenWidth } = useWindowDimensions();
   // 날짜, 사람, 장소 칸을 채우는 시트의 대상 칸
   const [fieldTarget, setFieldTarget] = useState<FieldTarget | null>(null);
   // 학습일지면 같은 양식으로 쓴 일지들 (번호, D-day, 복습할 일지를 찾는 데 써요)
@@ -300,8 +304,24 @@ export function EditorScreen() {
       <Stack.Screen
         options={{
           title: template?.name ?? '문서',
+          // 웹 상단바는 오른쪽 버튼 너비를 모르고 제목 폭을 정해서, 긴 양식 이름이 버튼과 겹쳐요.
+          // 뒤로 버튼(56)과 오른쪽 버튼 줄을 뺀 자리만큼만 제목을 보여줘요.
+          headerTitle: ({ children }) => (
+            <Text
+              numberOfLines={1}
+              className="text-[17px] font-semibold text-foreground"
+              style={{
+                maxWidth: Math.max(80, screenWidth - 56 - headerRightWidth - 16),
+              }}
+            >
+              {children}
+            </Text>
+          ),
           headerRight: () => (
-            <View className="mr-2 flex-row items-center gap-3">
+            <View
+              className="mr-2 flex-row items-center gap-3"
+              onLayout={(e) => setHeaderRightWidth(e.nativeEvent.layout.width + 8)}
+            >
               <SaveStatus state={saveState} onPress={() => void saveNow()} />
               {isResearch ? (
                 <Pressable
