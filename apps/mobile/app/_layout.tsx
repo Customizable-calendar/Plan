@@ -3,6 +3,7 @@ import '../global.css';
 import { Icon, Text } from '@noteapp/ui';
 import { Stack } from 'expo-router';
 import { DarkTheme, DefaultTheme, ThemeProvider } from 'expo-router/react-navigation';
+import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import { XIcon } from 'lucide-react-native';
 import { useMemo, useState } from 'react';
@@ -12,8 +13,12 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { stackScreens } from '@/features/registry';
 import { useThemeColors } from '@/lib/theme';
 import { useLatestUpdate, useNewApkNotice } from '@/lib/updates';
+import { LaunchLoading } from '@/shell/LaunchLoading';
 import { Lnb } from '@/shell/Lnb';
 import { LnbProvider } from '@/shell/LnbContext';
+
+// 첫 화면이 준비될 때까지 네이티브 스플래시를 유지해 펜 필기 로딩으로 자연스럽게 이어 줘요.
+void SplashScreen.preventAutoHideAsync().catch(() => {});
 
 // 화면 이동 구조를 정하는 최상위 레이아웃이에요. (담당: D)
 // 라우트 파일(app/)은 조립만 하고, 실제 화면은 features/에서 가져와요.
@@ -102,6 +107,7 @@ export default function RootLayout() {
           <Stack.Screen name="login" options={{ title: '로그인', presentation: 'modal' }} />
         </Stack>
         <Lnb />
+        <LaunchLoading />
       </LnbProvider>
     </ThemeProvider>
   );
