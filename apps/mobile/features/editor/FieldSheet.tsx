@@ -12,7 +12,7 @@ export type FieldKind = 'date' | 'people' | 'place';
 
 /** 칸 이름으로 어떤 도우미를 붙일지 정해요. 맞는 게 없으면 null */
 export function fieldKind(label: string): FieldKind | null {
-  if (/날짜|일시|마감|기한/.test(label)) return 'date';
+  if (/날짜|일시|마감|기한|작성일/.test(label)) return 'date';
   if (/사람|참석자|담당|저자|작성자|함께/.test(label)) return 'people';
   if (/장소|위치/.test(label)) return 'place';
   return null;
