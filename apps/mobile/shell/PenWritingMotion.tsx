@@ -1,9 +1,8 @@
-import { useEffect } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { View } from 'react-native';
 import Animated, {
   Easing,
   cancelAnimation,
-  useAnimatedProps,
   useAnimatedStyle,
   useSharedValue,
   withRepeat,
@@ -11,6 +10,7 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 import Svg, { Circle, Line, Path, Rect } from 'react-native-svg';
+import { scheduleOnRN } from 'react-native-worklets';
 
 import { useThemeColors } from '@/lib/theme';
 
@@ -24,10 +24,7 @@ import {
 } from './penWritingPath';
 
 // 디자인 시스템 색으로 펜이 노트에 두 줄을 쓰고 마침표를 찍는 모션이에요.
-// Reanimated로 60fps UI 스레드에서 돌고, 색은 useThemeColors() 토큰만 써요.
-
-const AnimatedPath = Animated.createAnimatedComponent(Path);
-const AnimatedCircle = Animated.createAnimatedComponent(Circle);
+// 잉크 노출은 SVG animatedProps 대신 GPU translateX 클립 마스크로 구현해 Android Fabric에서도 60fps로 안정적으로 그려져요.
 
 const PEN_SIZE = 44;
 // 펜 SVG(44x44)에서 펜 촉 끝은 (4, 40)이에요. 중심(22, 22)에서 펜 촉까지 오프셋을 보정해
@@ -35,23 +32,49 @@ const PEN_SIZE = 44;
 const NIB_PIVOT_X = 18;
 const NIB_PIVOT_Y = -18;
 
-export const PEN_WRITING_DURATION_MS = 1450;
+const DOT_SIZE = 6.4;
+const RIPPLE_SIZE = 22;
+
+export const PEN_WRITING_DURATION_MS = 1850;
 
 export interface PenWritingMotionProps {
+  /** true일 때 필기 모션을 시작해요. 네이티브 스플래시가 닫힌 뒤 시작하려고 분리했어요. */
+  playing?: boolean;
   /** true면 필기가 끝난 뒤 부드럽게 지우고 다시 써요. 로딩 인디케이터로 재사용할 때 써요. */
   loop?: boolean;
   /** 기기의 동작 줄이기(Reduced Motion)가 켜져 있으면 완성된 필기 마크만 정적으로 보여 줘요. */
   reducedMotion?: boolean;
+  /** 1회 필기 모션(loop=false)이 실제로 끝났을 때 호출해요. */
+  onComplete?: () => void;
 }
 
-export function PenWritingMotion({ loop = false, reducedMotion = false }: PenWritingMotionProps) {
+export function PenWritingMotion({
+  playing = true,
+  loop = false,
+  reducedMotion = false,
+  onComplete,
+}: PenWritingMotionProps) {
   const { colors } = useThemeColors();
   const progress = useSharedValue(reducedMotion ? 1 : 0);
   const inkFade = useSharedValue(1);
 
+  const onCompleteRef = useRef(onComplete);
+  useEffect(() => {
+    onCompleteRef.current = onComplete;
+  }, [onComplete]);
+  const notifyComplete = useCallback(() => {
+    onCompleteRef.current?.();
+  }, []);
+
   useEffect(() => {
     if (reducedMotion) {
       progress.value = 1;
+      inkFade.value = 1;
+      return;
+    }
+
+    if (!playing) {
+      progress.value = 0;
       inkFade.value = 1;
       return;
     }
@@ -79,72 +102,83 @@ export function PenWritingMotion({ loop = false, reducedMotion = false }: PenWri
         false,
       );
     } else {
-      progress.value = withTiming(1, {
-        duration: PEN_WRITING_DURATION_MS,
-        easing: Easing.linear,
-      });
+      progress.value = withTiming(
+        1,
+        {
+          duration: PEN_WRITING_DURATION_MS,
+          easing: Easing.linear,
+        },
+        (finished) => {
+          'worklet';
+          if (finished) {
+            scheduleOnRN(notifyComplete);
+          }
+        },
+      );
     }
 
     return () => {
       cancelAnimation(progress);
       cancelAnimation(inkFade);
     };
-  }, [inkFade, loop, progress, reducedMotion]);
+  }, [inkFade, loop, notifyComplete, playing, progress, reducedMotion]);
 
-  // 1번째 줄(0.08 ~ 0.52)
-  const line1Props = useAnimatedProps(() => {
+  // 1번째 줄(0.08 ~ 0.52): 외곽 클립 뷰와 내부 역이동 뷰의 translateX 쌍으로 펜 촉 x좌표까지만 잉크를 드러내요.
+  const line1ClipStyle = useAnimatedStyle(() => {
     const t = progress.value;
     const p = t <= 0.08 ? 0 : t >= 0.52 ? 1 : (t - 0.08) / 0.44;
+    const revealX = p <= 0 ? 0 : p >= 1 ? STAGE_WIDTH : sampleTable(LINE_1.xs, p) + 1.4;
     return {
-      strokeDashoffset: LINE_1.totalLength * (1 - p),
-      strokeOpacity: inkFade.value,
+      opacity: p > 0 ? inkFade.value : 0,
+      transform: [{ translateX: revealX - STAGE_WIDTH }],
     };
   });
 
-  const line1GlowProps = useAnimatedProps(() => {
+  const line1InnerStyle = useAnimatedStyle(() => {
     const t = progress.value;
     const p = t <= 0.08 ? 0 : t >= 0.52 ? 1 : (t - 0.08) / 0.44;
+    const revealX = p <= 0 ? 0 : p >= 1 ? STAGE_WIDTH : sampleTable(LINE_1.xs, p) + 1.4;
     return {
-      strokeDashoffset: LINE_1.totalLength * (1 - p),
-      strokeOpacity: inkFade.value * 0.55,
+      transform: [{ translateX: STAGE_WIDTH - revealX }],
     };
   });
 
   // 2번째 줄(0.63 ~ 0.87)
-  const line2Props = useAnimatedProps(() => {
+  const line2ClipStyle = useAnimatedStyle(() => {
     const t = progress.value;
     const p = t <= 0.63 ? 0 : t >= 0.87 ? 1 : (t - 0.63) / 0.24;
+    const revealX = p <= 0 ? 0 : p >= 1 ? STAGE_WIDTH : sampleTable(LINE_2.xs, p) + 1.4;
     return {
-      strokeDashoffset: LINE_2.totalLength * (1 - p),
-      strokeOpacity: inkFade.value,
+      opacity: p > 0 ? inkFade.value : 0,
+      transform: [{ translateX: revealX - STAGE_WIDTH }],
     };
   });
 
-  const line2GlowProps = useAnimatedProps(() => {
+  const line2InnerStyle = useAnimatedStyle(() => {
     const t = progress.value;
     const p = t <= 0.63 ? 0 : t >= 0.87 ? 1 : (t - 0.63) / 0.24;
+    const revealX = p <= 0 ? 0 : p >= 1 ? STAGE_WIDTH : sampleTable(LINE_2.xs, p) + 1.4;
     return {
-      strokeDashoffset: LINE_2.totalLength * (1 - p),
-      strokeOpacity: inkFade.value * 0.55,
+      transform: [{ translateX: STAGE_WIDTH - revealX }],
     };
   });
 
-  // 마침표 점과 잔물결(0.92 ~ 1.00)
-  const dotProps = useAnimatedProps(() => {
+  // 마침표 점과 퍼지는 잔물결(0.92 ~ 1.00)
+  const dotStyle = useAnimatedStyle(() => {
     const t = progress.value;
     const p = t <= 0.92 ? 0 : t >= 0.97 ? 1 : (t - 0.92) / 0.05;
     return {
-      r: 3.1 * p,
-      fillOpacity: p * inkFade.value,
+      opacity: p * inkFade.value,
+      transform: [{ scale: Math.max(0.01, p) }],
     };
   });
 
-  const rippleProps = useAnimatedProps(() => {
+  const rippleStyle = useAnimatedStyle(() => {
     const t = progress.value;
     const p = t <= 0.92 ? 0 : t >= 1 ? 1 : (t - 0.92) / 0.08;
     return {
-      r: 3 + p * 8,
-      strokeOpacity: p > 0 ? (1 - p) * 0.65 * inkFade.value : 0,
+      opacity: p > 0 && p < 1 ? (1 - p) * 0.65 * inkFade.value : 0,
+      transform: [{ scale: 0.28 + p * 0.72 }],
     };
   });
 
@@ -229,6 +263,7 @@ export function PenWritingMotion({ loop = false, reducedMotion = false }: PenWri
       accessibilityRole="progressbar"
       accessibilityLabel="기록을 준비하는 중"
     >
+      {/* 정적 노트 카드 바탕과 가이드 줄 */}
       <Svg width={STAGE_WIDTH} height={STAGE_HEIGHT} viewBox={`0 0 ${STAGE_WIDTH} ${STAGE_HEIGHT}`}>
         {/* 겹쳐 놓은 종이 느낌의 연한 보라 바탕 카드 */}
         <Rect
@@ -276,67 +311,132 @@ export function PenWritingMotion({ loop = false, reducedMotion = false }: PenWri
           strokeWidth={1}
           strokeOpacity={0.85}
         />
-
-        {/* 1번째 줄: 은은한 잉크 번짐 + 선명한 메인 필기선 */}
-        <AnimatedPath
-          d={LINE_1.d}
-          fill="none"
-          stroke={colors.primarySoft}
-          strokeWidth={7}
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          strokeDasharray={[LINE_1.totalLength, LINE_1.totalLength]}
-          animatedProps={line1GlowProps}
-        />
-        <AnimatedPath
-          d={LINE_1.d}
-          fill="none"
-          stroke={colors.primary}
-          strokeWidth={2.8}
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          strokeDasharray={[LINE_1.totalLength, LINE_1.totalLength]}
-          animatedProps={line1Props}
-        />
-
-        {/* 2번째 줄: 은은한 잉크 번짐 + 선명한 메인 필기선 */}
-        <AnimatedPath
-          d={LINE_2.d}
-          fill="none"
-          stroke={colors.primarySoft}
-          strokeWidth={7}
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          strokeDasharray={[LINE_2.totalLength, LINE_2.totalLength]}
-          animatedProps={line2GlowProps}
-        />
-        <AnimatedPath
-          d={LINE_2.d}
-          fill="none"
-          stroke={colors.primary}
-          strokeWidth={2.8}
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          strokeDasharray={[LINE_2.totalLength, LINE_2.totalLength]}
-          animatedProps={line2Props}
-        />
-
-        {/* 마무리 마침표 & 퍼지는 잉크 잔물결 */}
-        <AnimatedCircle
-          cx={DOT_POINT.x}
-          cy={DOT_POINT.y}
-          fill="none"
-          stroke={colors.primary}
-          strokeWidth={1.4}
-          animatedProps={rippleProps}
-        />
-        <AnimatedCircle
-          cx={DOT_POINT.x}
-          cy={DOT_POINT.y}
-          fill={colors.primary}
-          animatedProps={dotProps}
-        />
       </Svg>
+
+      {/* 1번째 줄: GPU 클립 마스크로 펜 촉을 따라 드러나는 잉크 */}
+      <Animated.View
+        collapsable={false}
+        pointerEvents="none"
+        style={[
+          {
+            position: 'absolute',
+            left: 0,
+            top: 0,
+            width: STAGE_WIDTH,
+            height: STAGE_HEIGHT,
+            overflow: 'hidden',
+          },
+          line1ClipStyle,
+        ]}
+      >
+        <Animated.View
+          collapsable={false}
+          style={[{ width: STAGE_WIDTH, height: STAGE_HEIGHT }, line1InnerStyle]}
+        >
+          <Svg
+            width={STAGE_WIDTH}
+            height={STAGE_HEIGHT}
+            viewBox={`0 0 ${STAGE_WIDTH} ${STAGE_HEIGHT}`}
+          >
+            <Path
+              d={LINE_1.d}
+              fill="none"
+              stroke={colors.primarySoft}
+              strokeWidth={7}
+              strokeOpacity={0.55}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <Path
+              d={LINE_1.d}
+              fill="none"
+              stroke={colors.primary}
+              strokeWidth={2.8}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </Svg>
+        </Animated.View>
+      </Animated.View>
+
+      {/* 2번째 줄: GPU 클립 마스크로 펜 촉을 따라 드러나는 잉크 */}
+      <Animated.View
+        collapsable={false}
+        pointerEvents="none"
+        style={[
+          {
+            position: 'absolute',
+            left: 0,
+            top: 0,
+            width: STAGE_WIDTH,
+            height: STAGE_HEIGHT,
+            overflow: 'hidden',
+          },
+          line2ClipStyle,
+        ]}
+      >
+        <Animated.View
+          collapsable={false}
+          style={[{ width: STAGE_WIDTH, height: STAGE_HEIGHT }, line2InnerStyle]}
+        >
+          <Svg
+            width={STAGE_WIDTH}
+            height={STAGE_HEIGHT}
+            viewBox={`0 0 ${STAGE_WIDTH} ${STAGE_HEIGHT}`}
+          >
+            <Path
+              d={LINE_2.d}
+              fill="none"
+              stroke={colors.primarySoft}
+              strokeWidth={7}
+              strokeOpacity={0.55}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <Path
+              d={LINE_2.d}
+              fill="none"
+              stroke={colors.primary}
+              strokeWidth={2.8}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </Svg>
+        </Animated.View>
+      </Animated.View>
+
+      {/* 마무리 마침표 잔물결 & 마침표 점 */}
+      <Animated.View
+        pointerEvents="none"
+        style={[
+          {
+            position: 'absolute',
+            left: DOT_POINT.x - RIPPLE_SIZE / 2,
+            top: DOT_POINT.y - RIPPLE_SIZE / 2,
+            width: RIPPLE_SIZE,
+            height: RIPPLE_SIZE,
+            borderRadius: RIPPLE_SIZE / 2,
+            borderWidth: 1.5,
+            borderColor: colors.primary,
+          },
+          rippleStyle,
+        ]}
+      />
+      <Animated.View
+        pointerEvents="none"
+        style={[
+          {
+            position: 'absolute',
+            left: DOT_POINT.x - DOT_SIZE / 2,
+            top: DOT_POINT.y - DOT_SIZE / 2,
+            width: DOT_SIZE,
+            height: DOT_SIZE,
+            borderRadius: DOT_SIZE / 2,
+            backgroundColor: colors.primary,
+          },
+          dotStyle,
+        ]}
+      />
 
       {/* 하드웨어 가속으로 움직이는 슬림 만년필 */}
       <Animated.View
