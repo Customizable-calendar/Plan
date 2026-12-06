@@ -1,7 +1,7 @@
 import '../global.css';
 
 import { Icon, Text } from '@noteapp/ui';
-import { Stack } from 'expo-router';
+import { router, Stack } from 'expo-router';
 import { DarkTheme, DefaultTheme, ThemeProvider } from 'expo-router/react-navigation';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
@@ -11,6 +11,7 @@ import { Linking, Pressable, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { stackScreens } from '@/features/registry';
+import { testMode } from '@/lib/test-mode';
 import { useThemeColors } from '@/lib/theme';
 import { useLatestUpdate, useNewApkNotice } from '@/lib/updates';
 import { LaunchLoading } from '@/shell/LaunchLoading';
@@ -83,6 +84,26 @@ function NewApkBanner() {
   );
 }
 
+// 테스트 모드면 화면 맨 위에 늘 띄워서, 지금 보는 것이 실제 데이터가 아님을 알려줘요 (lib/test-mode.ts).
+function TestModeBanner() {
+  const insets = useSafeAreaInsets();
+  if (!testMode) return null;
+  return (
+    <Pressable
+      onPress={() => router.push('/settings')}
+      accessibilityRole="button"
+      accessibilityLabel="테스트 모드, 설정 열기"
+      className="flex-row items-center gap-2 bg-secondary-soft px-4 pb-1.5"
+      style={{ paddingTop: Math.max(insets.top, 6) }}
+    >
+      <Text className="flex-1 text-xs font-semibold text-secondary-soft-foreground">
+        테스트 모드: 이 기기에만 저장하고 계정에는 올리지 않아요
+      </Text>
+      <Text className="text-xs font-bold text-secondary-soft-foreground">설정</Text>
+    </Pressable>
+  );
+}
+
 // 로그인 없이도 앱을 써요. 로그인 전에는 메모·일정·카드가 이 기기에만, 로그인하면 계정에도 저장돼요(lib/local-first.ts).
 // 로그인은 설정의 계정 칸에서 열어요. 개발일지·퀴즈처럼 계정이 꼭 필요한 화면은 그 화면에서 로그인을 안내해요.
 export default function RootLayout() {
@@ -95,6 +116,7 @@ export default function RootLayout() {
       <LnbProvider>
         <View className="flex-1">
           <StatusBar style={dark ? 'light' : 'dark'} />
+          <TestModeBanner />
           <NewApkBanner />
           <Stack>
             <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
