@@ -5,6 +5,7 @@ import { ActivityIndicator, Modal, Pressable, ScrollView, Text, View } from 'rea
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { keywordTag, type PaperExtract, type PaperPart } from './paper';
+import { type PdfUpload } from './usePaper';
 
 interface Props {
   /** null이면 닫혀 있어요. 'loading'이면 PDF를 읽는 중이에요. */
@@ -12,6 +13,8 @@ interface Props {
   error?: string | null;
   /** 오류는 아니지만 알려 줄 것. 회색 글로 보여요. */
   notice?: string | null;
+  /** PDF 파일 붙이기 상태 (붙이는 중, 붙였음) */
+  upload?: PdfUpload;
   onApply: (parts: PaperPart[]) => void;
   onClose: () => void;
 }
@@ -20,7 +23,7 @@ interface Props {
  * PDF에서 찾은 논문 정보, 초록, 키워드, 서론을 "제안"으로 보여주는 시트.
  * 사용자가 고른 것만 본문에 넣어요. 못 찾은 것은 못 찾았다고 보여주고 지어내지 않아요.
  */
-export function PaperSheet({ state, error, notice, onApply, onClose }: Props) {
+export function PaperSheet({ state, error, notice, upload, onApply, onClose }: Props) {
   const insets = useSafeAreaInsets();
   const found = state && state !== 'loading' ? state : null;
   // 사용자가 바꾼 고르기. 다른 PDF 결과(found)가 오면 처음 고르기(찾은 것 전부)로 돌아가요.
@@ -29,6 +32,8 @@ export function PaperSheet({ state, error, notice, onApply, onClose }: Props) {
     parts: [],
   });
   const picked = found && choice.of === found ? choice.parts : defaultParts(found);
+  // 찾은 것이 하나도 없으면 고를 게 없어서, 넣기 대신 확인 버튼으로 닫아요.
+  const nothingFound = found !== null && defaultParts(found).length === 0;
 
   const toggle = (part: PaperPart) =>
     setChoice({
@@ -64,6 +69,29 @@ export function PaperSheet({ state, error, notice, onApply, onClose }: Props) {
         <Text className="px-5 pb-3 text-sm text-muted-foreground">
           고른 것만 본문에 넣어요. 비어 있는 논문 정보 칸만 채우고, 이미 적은 값은 그대로 둬요.
         </Text>
+
+        {upload ? (
+          <View className="flex-row items-center gap-2 px-5 pb-3">
+            {upload === 'uploading' ? (
+              <ActivityIndicator size="small" color={palette.mutedForeground} />
+            ) : (
+              <SymbolView
+                name={{
+                  ios: 'checkmark.circle.fill',
+                  android: 'check_circle',
+                  web: 'check_circle',
+                }}
+                size={16}
+                tintColor={palette.primary}
+              />
+            )}
+            <Text className="text-sm text-muted-foreground">
+              {upload === 'uploading'
+                ? 'PDF 파일을 문서에 붙이는 중이에요. 닫아도 계속 붙여요.'
+                : 'PDF 파일을 문서 맨 위에 붙였어요.'}
+            </Text>
+          </View>
+        ) : null}
 
         {state === 'loading' ? (
           <View className="items-center gap-2 py-10">
@@ -124,11 +152,17 @@ export function PaperSheet({ state, error, notice, onApply, onClose }: Props) {
               </Item>
             </ScrollView>
             <View className="px-5 pt-2">
-              <Button disabled={picked.length === 0} onPress={() => onApply(picked)}>
-                <Text className="font-medium text-primary-foreground">
-                  {picked.length ? `${picked.length}개 본문에 넣기` : '넣을 것을 골라 주세요'}
-                </Text>
-              </Button>
+              {nothingFound ? (
+                <Button onPress={onClose}>
+                  <Text className="font-medium text-primary-foreground">확인</Text>
+                </Button>
+              ) : (
+                <Button disabled={picked.length === 0} onPress={() => onApply(picked)}>
+                  <Text className="font-medium text-primary-foreground">
+                    {picked.length ? `${picked.length}개 본문에 넣기` : '넣을 것을 골라 주세요'}
+                  </Text>
+                </Button>
+              )}
             </View>
           </>
         ) : null}

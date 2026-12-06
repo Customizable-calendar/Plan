@@ -117,9 +117,9 @@ export function EditorScreen() {
   }, [doc, dirty]);
 
   // 연구논문 문서의 논문 PDF (붙이기, 열기, 초록과 서론 뽑기)
-  const paper = usePaper(doc?.body ?? '', (body) => {
+  const paper = usePaper((update) => {
     if (doc) history.remember({ title: doc.title, body: doc.body }, 'block');
-    setDoc((d) => d && { ...d, body, updatedAt: new Date().toISOString() });
+    setDoc((d) => d && { ...d, body: update(d.body), updatedAt: new Date().toISOString() });
     setDirty(true);
     setSavedAt(null);
   });
@@ -476,6 +476,7 @@ export function EditorScreen() {
         state={paper.sheet}
         error={paper.error}
         notice={paper.notice}
+        upload={paper.upload}
         onApply={paper.apply}
         onClose={paper.close}
       />
