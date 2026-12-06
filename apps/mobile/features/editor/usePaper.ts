@@ -5,12 +5,17 @@ import { fileBlob, fileUrl, photoAccess, uploadPdf } from './data';
 import { applyPaper, fileLine, type PaperExtract, type PaperPart } from './paper';
 import { extractFromPdf, pickPdf } from './pdf';
 
+/** PDF 파일 붙이기 상태. 찾은 내용과 상관없이 시트에 보여줘요. */
+export type PdfUpload = 'uploading' | 'attached' | null;
+
 /**
  * 연구논문 문서의 논문 PDF 다루기: 붙이기, 열기, 초록과 서론 뽑기, 고른 것 본문에 넣기.
- * body는 지금 본문, setBody는 본문을 바꾸는 함수예요(편집기의 edit).
+ * updateBody는 "지금 본문을 받아 새 본문을 돌려주는 함수"로 본문을 바꿔요.
+ * 올리기를 기다리는 동안 본문이 바뀌어도(찾은 내용 넣기 등) 서로 덮어쓰지 않게요.
  */
-export function usePaper(body: string, setBody: (body: string) => void) {
+export function usePaper(updateBody: (update: (body: string) => string) => void) {
   const [sheet, setSheet] = useState<PaperExtract | 'loading' | null>(null);
+  const [upload, setUpload] = useState<PdfUpload>(null);
   const [error, setError] = useState<string | null>(null);
   // 오류는 아니지만 알려 줄 것 (예: 로그인 전이라 PDF 파일은 안 붙여요)
   const [notice, setNotice] = useState<string | null>(null);
@@ -32,6 +37,7 @@ export function usePaper(body: string, setBody: (body: string) => void) {
     if (!pdf) return;
     setError(null);
     setNotice(null);
+    setUpload(null);
     setSheet('loading');
     const blob = await (await fetch(pdf.uri)).blob();
 
@@ -47,13 +53,22 @@ export function usePaper(body: string, setBody: (body: string) => void) {
       return;
     }
 
-    // 올리기와 글 뽑기를 함께 해요. 올리지 못해도 뽑은 내용은 넣을 수 있어요.
-    const [uploaded] = await Promise.allSettled([uploadPdf(blob), extract(blob)]);
-    if (uploaded.status === 'fulfilled') {
-      setBody(`${fileLine(pdf.name, uploaded.value)}\n\n${body}`);
-    } else {
-      setError(`${message(uploaded.reason)} 찾은 내용은 그대로 넣을 수 있어요.`);
-    }
+    // 올리기와 글 뽑기를 함께 해요. 올리기가 끝나는 대로 PDF 줄을 넣어요(찾은 내용이 없어도).
+    // 올리지 못해도 뽑은 내용은 넣을 수 있어요.
+    setUpload('uploading');
+    const uploading = uploadPdf(blob).then(
+      (fileId) => {
+        updateBody((current) => `${fileLine(pdf.name, fileId)}\n\n${current}`);
+        setUpload('attached');
+      },
+      (e: unknown) => {
+        setUpload(null);
+        setError(`${message(e)} 찾은 내용은 그대로 넣을 수 있어요.`);
+        // 시트를 먼저 닫았어도 실패를 알 수 있게 다시 열어요.
+        setSheet((current) => current ?? {});
+      },
+    );
+    await Promise.all([uploading, extract(blob)]);
   }
 
   /** 파일 카드 버튼: 열기(새 창이나 PDF 보기 앱), 다시 뽑기 */
@@ -78,7 +93,10 @@ export function usePaper(body: string, setBody: (body: string) => void) {
   }
 
   function apply(parts: PaperPart[]) {
-    if (sheet && sheet !== 'loading') setBody(applyPaper(body, sheet, parts));
+    if (sheet && sheet !== 'loading') {
+      const found = sheet;
+      updateBody((current) => applyPaper(current, found, parts));
+    }
     close();
   }
 
@@ -88,5 +106,5 @@ export function usePaper(body: string, setBody: (body: string) => void) {
     setNotice(null);
   }
 
-  return { sheet, error, notice, attach, onFile, apply, close };
+  return { sheet, error, notice, upload, attach, onFile, apply, close };
 }
