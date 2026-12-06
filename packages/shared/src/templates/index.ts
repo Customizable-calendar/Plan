@@ -7,6 +7,8 @@ import meetingNotes from './meeting-notes.json';
 import photoPost from './photo-post.json';
 import researchPaper from './research-paper.json';
 import studyLog from './study-log.json';
+import travelLog from './travel-log.json';
+import travelPhoto from './travel-photo.json';
 import workLog from './work-log.json';
 
 // JSON은 category 같은 값을 그냥 string으로 읽어서, Template 모양이라고 알려줘요. 모양은 contract 테스트가 확인해요.
@@ -18,5 +20,7 @@ export const templates = [
   photoPost,
   foodReview,
   foodPhoto,
+  travelLog,
+  travelPhoto,
   researchPaper,
 ] as Template[];
