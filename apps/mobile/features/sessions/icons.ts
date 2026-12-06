@@ -1,4 +1,4 @@
-import type { TemplateIcon } from '@noteapp/shared';
+import type { TemplateFormat, TemplateIcon } from '@noteapp/shared';
 import type { SymbolViewProps } from 'expo-symbols';
 
 // 양식 JSON의 아이콘 이름을 실제 아이콘으로 바꿔요. (iOS: SF Symbols, 안드로이드·웹: Material)
@@ -24,12 +24,12 @@ export function templateIcon(icon: TemplateIcon | undefined): SymbolViewProps['n
   return icon ? ICONS[icon] : FALLBACK;
 }
 
-// 블로그처럼 형식이 둘인 양식은 형식 고르기에서 형식마다 다른 아이콘을 보여줘요. (양식 id 기준)
-const FORMAT_ICONS: Record<string, SymbolViewProps['name']> = {
-  blog: { ios: 'doc.richtext', android: 'article', web: 'article' },
-  'photo-post': { ios: 'photo.on.rectangle', android: 'photo_library', web: 'photo_library' },
+// 블로그처럼 형식이 둘인 묶음은 형식 고르기에서 형식마다 다른 아이콘을 보여줘요.
+const FORMAT_ICONS: Record<TemplateFormat, SymbolViewProps['name']> = {
+  text: { ios: 'doc.richtext', android: 'article', web: 'article' },
+  photo: { ios: 'photo.on.rectangle', android: 'photo_library', web: 'photo_library' },
 };
 
-export function formatIcon(templateId: string): SymbolViewProps['name'] | undefined {
-  return FORMAT_ICONS[templateId];
+export function formatIcon(format: TemplateFormat): SymbolViewProps['name'] {
+  return FORMAT_ICONS[format];
 }
