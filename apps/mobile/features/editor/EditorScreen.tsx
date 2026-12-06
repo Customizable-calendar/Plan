@@ -37,7 +37,15 @@ import {
 import { moveCursor, readCursor } from './cursor';
 import { FormatBar } from './FormatBar';
 import { longDate, savedTime, writingMethod } from './format';
-import { insertLineAfter, lastFilledLine, lineText, photoSlot, replaceLine } from './blocks';
+import {
+  firstSlot,
+  insertLineAfter,
+  lastFilledLine,
+  lineText,
+  photoSlot,
+  replaceLine,
+  slotLabel,
+} from './blocks';
 import {
   applyLineFormat,
   formatAtCursor,
@@ -246,13 +254,29 @@ export function EditorScreen() {
 
   /**
    * 사진함에서 고른 사진을 본문에 `![사진](file:<id>)` 한 줄로 넣어요.
-   * 미리보기: 마지막으로 누른 줄 아래, 없으면 '## 사진', '## 대표 사진' 칸, 그것도 없으면 맨 끝.
+   * 미리보기: 누른 사진 자리 줄이 있으면 그 줄을 사진으로 바꾸고, 아무 줄도 안 눌렀으면 첫 사진 자리부터 채워요.
+   * 사진 자리가 없으면 마지막으로 누른 줄 아래, '## 사진', '## 대표 사진' 칸, 맨 끝 순서예요.
    * 편집: 커서 자리에 한 줄로.
    */
   function insertPhoto(photo: Photo) {
     if (!doc) return;
     const line = fileLine('사진', photo.id);
     if (previewing) {
+      const lines = doc.body.split('\n');
+      const slot =
+        activeLine === null
+          ? firstSlot(doc.body)
+          : slotLabel(lines[activeLine]) !== null
+            ? activeLine
+            : null;
+      if (slot !== null) {
+        const name = slotLabel(lines[slot]) || '사진';
+        edit({ body: replaceLine(doc.body, slot, fileLine(name, photo.id)) }, 'block');
+        // 누른 자리를 채웠으면 다음 사진은 그 아래에 붙어 옆으로 넘겨 보는 묶음이 돼요.
+        // 누르지 않고 고르면 activeLine이 비어 있어서 다음 사진이 다음 사진 자리로 가요.
+        if (activeLine !== null) setActiveLine(slot);
+        return;
+      }
       const after = activeLine ?? photoSlot(doc.body) ?? lastFilledLine(doc.body);
       edit({ body: insertLineAfter(doc.body, after, line) }, 'block');
       // 다음 사진은 이 사진 바로 아래에 들어가서, 이어진 사진은 옆으로 넘겨 보는 묶음이 돼요.
@@ -415,6 +439,10 @@ export function EditorScreen() {
             onFocusLine={setPreviewFocus}
             onActiveLine={setActiveLine}
             onFieldPick={setFieldTarget}
+            onSlot={(line) => {
+              setActiveLine(line);
+              setTrayOpen(true);
+            }}
             study={
               study
                 ? {

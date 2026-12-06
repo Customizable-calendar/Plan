@@ -51,6 +51,8 @@ interface Props {
   onFile?: (fileId: string, action: 'open' | 'extract') => void;
   /** 본문 사진의 주소를 받아요. 없으면(계정 연결이 없는 빌드) 사진 줄을 그리지 않아요. */
   imageUrl?: (fileId: string) => Promise<string>;
+  /** 사진 자리 줄을 눌렀을 때. 편집기가 그 줄을 넣을 자리로 잡고 사진함을 열어요. */
+  onSlot?: (line: number) => void;
   /** 날짜, 사람, 장소 칸의 도우미 버튼을 눌렀을 때 */
   onFieldPick?: (target: FieldTarget) => void;
   /** 학습일지 복습 칸: 1일, 3일, 7일 전 일지와, 눌렀을 때 여는 함수 */
@@ -78,6 +80,7 @@ export function Preview({
   onFile,
   imageUrl,
   onFieldPick,
+  onSlot,
   study,
 }: Props) {
   const blocks = parseBlocks(body);
@@ -353,6 +356,42 @@ export function Preview({
           </View>
         );
       }
+
+      case 'slot':
+        return (
+          <View className="flex-row items-center gap-3 rounded-lg border border-dashed border-border bg-muted/40 px-3 py-4">
+            <Pressable
+              className="flex-1 flex-row items-center gap-3"
+              accessibilityRole="button"
+              accessibilityLabel={`${block.label || '사진'} 사진 자리, 눌러서 사진 넣기`}
+              onPress={() => onSlot?.(block.line)}
+            >
+              <SymbolView
+                name={{
+                  ios: 'photo.badge.plus',
+                  android: 'add_photo_alternate',
+                  web: 'add_photo_alternate',
+                }}
+                size={22}
+                tintColor={palette.mutedForeground}
+              />
+              <View className="flex-1">
+                <Text className="text-sm font-medium text-foreground" numberOfLines={1}>
+                  {block.label || '사진'}
+                </Text>
+                <Text className="text-xs text-muted-foreground">눌러서 사진함에서 골라요</Text>
+              </View>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`${block.label || '사진'} 사진 자리 지우기`}
+              hitSlop={10}
+              onPress={() => onChange(removeLine(body, block.line))}
+            >
+              <Text className="text-xs text-muted-foreground">지우기</Text>
+            </Pressable>
+          </View>
+        );
 
       case 'widget':
         return renderWidget(block);
