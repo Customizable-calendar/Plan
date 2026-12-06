@@ -10,11 +10,13 @@ import { longDate } from './format';
 
 export type FieldKind = 'date' | 'people' | 'place';
 
+// 블로그 양식 칸 이름(방문일, 체크인, 동행, 주소 등)도 받아요. '사용 기간'처럼 날짜 하나로 못 고르는 칸은 빼요.
 /** 칸 이름으로 어떤 도우미를 붙일지 정해요. 맞는 게 없으면 null */
 export function fieldKind(label: string): FieldKind | null {
-  if (/날짜|일시|마감|기한|작성일/.test(label)) return 'date';
-  if (/사람|참석자|담당|저자|작성자|함께/.test(label)) return 'people';
-  if (/장소|위치/.test(label)) return 'place';
+  if (/날짜|일시|마감|기한|작성일|방문일|출발일|도착일|발행일|체크인|체크아웃/.test(label))
+    return 'date';
+  if (/사람|참석자|담당|저자|작성자|함께|동행|일행/.test(label)) return 'people';
+  if (/장소|위치|주소/.test(label)) return 'place';
   return null;
 }
 
