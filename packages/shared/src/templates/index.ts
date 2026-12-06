@@ -3,6 +3,8 @@ import type { Template } from '../types';
 import blog from './blog.json';
 import foodPhoto from './food-photo.json';
 import foodReview from './food-review.json';
+import itPhoto from './it-photo.json';
+import itReview from './it-review.json';
 import meetingNotes from './meeting-notes.json';
 import photoPost from './photo-post.json';
 import researchPaper from './research-paper.json';
@@ -22,5 +24,7 @@ export const templates = [
   foodPhoto,
   travelLog,
   travelPhoto,
+  itReview,
+  itPhoto,
   researchPaper,
 ] as Template[];
