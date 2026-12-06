@@ -391,13 +391,18 @@ export function Preview({
             renderBlock(block)
           ) : photos && imageUrl ? (
             // 사진을 누르면 그 아래가 서식 막대와 사진함의 넣을 자리가 돼요.
-            <Pressable onPress={() => onActiveLine(photos[photos.length - 1].line)}>
-              {photos.length === 1 ? (
+            // 여러 장은 누르기를 사진마다 따로 받아요. 묶음 전체를 감싸면 옆으로 미는 손가락을 가로채서요.
+            photos.length === 1 ? (
+              <Pressable onPress={() => onActiveLine(photos[0].line)}>
                 <FileImage fileId={photos[0].fileId} resolve={imageUrl} />
-              ) : (
-                <FileImageRow fileIds={photos.map((p) => p.fileId)} resolve={imageUrl} />
-              )}
-            </Pressable>
+              </Pressable>
+            ) : (
+              <FileImageRow
+                fileIds={photos.map((p) => p.fileId)}
+                resolve={imageUrl}
+                onPress={() => onActiveLine(photos[photos.length - 1].line)}
+              />
+            )
           ) : null}
         </View>
       ))}
