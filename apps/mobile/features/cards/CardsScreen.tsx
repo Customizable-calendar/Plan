@@ -7,19 +7,11 @@ import {
   Icon,
   RailCard,
   Scrim,
-  ScrollChips,
-  SegmentTabs,
   SwipeRow,
   Text,
 } from '@noteapp/ui';
 import { Link, router } from 'expo-router';
-import {
-  CheckIcon,
-  ChevronRightIcon,
-  CopyCheckIcon,
-  SparklesIcon,
-  XIcon,
-} from 'lucide-react-native';
+import { CheckIcon, CopyCheckIcon, XIcon } from 'lucide-react-native';
 import { type ReactNode, useState } from 'react';
 import { Modal, Pressable, ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -37,6 +29,7 @@ import {
   restoreCard,
   useCards,
 } from './store';
+import { CardsGuide, FilterBar, NextStepCard } from './NextStep';
 import { TryMemo } from './TryMemo';
 import { UndoBar } from './UndoBar';
 import {
@@ -54,11 +47,6 @@ const TYPE_DOT: Record<CardType, string> = {
   task: 'bg-task',
   person: 'bg-person',
   idea: 'bg-idea',
-};
-
-const LAYOUT_LABELS: Record<LayoutView, string> = {
-  list: '목록',
-  board: '보드',
 };
 
 /**
@@ -87,7 +75,7 @@ export function CardsScreen({
   const [selecting, setSelecting] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [dedupOpen, setDedupOpen] = useState(false);
-  // 확인할 카드는 막 쓰기 아래 한 줄로 접어 두고, 누르면 시트로 열어요.
+  // 확인할 카드는 맨 위 '지금 할 일' 칸에서 시트로 열어요.
   const [reviewing, setReviewing] = useState(review);
   const [asking, setAsking] = useState(ask);
   const insets = useSafeAreaInsets();
@@ -136,6 +124,7 @@ export function CardsScreen({
   const duplicateGroups = findDuplicateGroups(cards);
 
   const waiting = cards.filter((c) => c.status === 'suggested');
+  const confirmedAll = cards.filter((c) => c.status === 'confirmed');
   const sheetOpen = reviewing && waiting.length > 0;
   const confirmed = typeScoped.filter((c) => c.status === 'confirmed');
   const waitingInView = typeScoped.filter((c) => c.status === 'suggested');
@@ -273,54 +262,32 @@ export function CardsScreen({
       >
         <View className="px-5">{memo ?? <TryMemo />}</View>
 
-        <ScrollChips
-          items={smartChips}
-          active={smartView}
-          onChange={(k) => setSmartView(k as SmartView)}
-        />
-
-        <View className="flex-row items-center justify-between gap-2 px-5">
-          <SegmentTabs
-            items={[LAYOUT_LABELS.list, LAYOUT_LABELS.board]}
-            active={LAYOUT_LABELS[layoutView]}
-            onChange={(label) => setLayoutView(label === LAYOUT_LABELS.board ? 'board' : 'list')}
-          />
-          <View className="flex-row items-center gap-2">
-            <Pressable
-              onPress={toggleSelecting}
-              accessibilityRole="button"
-              className={cn(
-                'h-9 flex-row items-center gap-1 rounded-full border px-3',
-                selecting ? 'border-foreground bg-foreground' : 'border-border bg-background',
-              )}
-            >
-              <Text
-                className={cn(
-                  'text-xs font-semibold',
-                  selecting ? 'text-background' : 'text-foreground',
-                )}
-              >
-                {selecting ? '선택 끝' : '선택'}
-              </Text>
-            </Pressable>
-            <Pressable
-              onPress={() => setAsking(true)}
-              accessibilityRole="button"
-              className="h-9 flex-row items-center gap-1.5 rounded-full bg-primary-soft px-3"
-            >
-              <Icon as={SparklesIcon} size={14} className="text-primary-soft-foreground" />
-              <Text className="text-xs font-bold text-primary-soft-foreground">AI 질문</Text>
-            </Pressable>
-          </View>
-        </View>
-
-        {layoutView === 'list' ? (
-          <ScrollChips
-            items={typeChips}
-            active={filter}
-            onChange={(k) => setFilter(k as CardType | 'all')}
+        {!selecting ? (
+          <NextStepCard
+            waiting={waiting.length}
+            confirmed={confirmedAll.length}
+            onReview={() => setReviewing(true)}
+            onDraft={() => router.push('/draft')}
           />
         ) : null}
+
+        {!loading && cards.length === 0 ? (
+          <CardsGuide />
+        ) : (
+          <FilterBar
+            views={smartChips}
+            view={smartView}
+            onView={setSmartView}
+            types={typeChips.filter((c) => c.key !== 'all')}
+            type={filter}
+            onType={setFilter}
+            layout={layoutView}
+            onLayout={setLayoutView}
+            selecting={selecting}
+            onSelecting={toggleSelecting}
+            onAsk={() => setAsking(true)}
+          />
+        )}
 
         {loading ? <Text className="px-5 text-sm text-muted-foreground">불러오는 중</Text> : null}
 
@@ -349,21 +316,6 @@ export function CardsScreen({
           />
         ) : (
           <>
-            {smartView === 'all' && waiting.length > 0 ? (
-              <Pressable
-                onPress={() => setReviewing(true)}
-                accessibilityRole="button"
-                accessibilityLabel={`확인할 카드 ${waiting.length}장 보기`}
-                className="mx-5 h-12 flex-row items-center gap-2 border-y border-border"
-              >
-                <Text className="flex-1 text-[15px] font-semibold text-foreground">
-                  확인할 카드
-                </Text>
-                <Text className="text-[15px] font-bold text-primary">{waiting.length}</Text>
-                <Icon as={ChevronRightIcon} size={18} className="text-muted-foreground" />
-              </Pressable>
-            ) : null}
-
             {smartView !== 'all' && waitingInView.length > 0 ? (
               <View className="px-5">
                 <View className="flex-row items-center justify-between">
@@ -397,6 +349,7 @@ export function CardsScreen({
             ) : null}
 
             {!loading &&
+            cards.length > 0 &&
             waitingInView.length === 0 &&
             confirmed.length === 0 &&
             (smartView !== 'all' || waiting.length === 0) ? (
@@ -408,7 +361,9 @@ export function CardsScreen({
                       ? '오늘 예정된 카드가 없어요.'
                       : smartView === 'upcoming'
                         ? '예정된 일정이나 마감이 없어요.'
-                        : '표시할 카드가 없어요. 위 입력 칸에 메모를 남겨 보세요.'}
+                        : waiting.length > 0
+                          ? '확인한 카드가 아직 없어요. 위에서 바로 확인해 보세요.'
+                          : '표시할 카드가 없어요. 위 입력 칸에 메모를 남겨 보세요.'}
                 </Text>
               </View>
             ) : null}
@@ -586,6 +541,9 @@ export function CardsScreen({
                 </Pressable>
               ) : null}
             </View>
+            <Text className="pb-1 text-xs text-muted-foreground">
+              오른쪽으로 밀면 확인, 왼쪽으로 밀면 버려요. 누르면 고칠 수 있어요.
+            </Text>
             <ScrollView className="shrink">{renderRows(waiting, true)}</ScrollView>
             {/* 갤럭시 아래 버튼 줄에 가려지지 않게 그만큼 띄워요 */}
             <View style={{ height: insets.bottom }} />
