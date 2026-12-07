@@ -2,6 +2,21 @@ export * from './types';
 export { fixtures } from './fixtures';
 export { templates } from './templates';
 export { cleanTagSuggestions } from './tags';
+export {
+  containsBinaryContent,
+  DEFAULT_MARKDOWN_TEMPLATE_ID,
+  isSupportedMarkdownFile,
+  MARKDOWN_MAX_BYTES,
+  MAX_DOCUMENT_TITLE_LENGTH,
+  normalizeMarkdownText,
+  parseMarkdownFile,
+  sanitizeMarkdownFilename,
+  serializeMarkdownDocument,
+  uniqueMarkdownFilename,
+  type ParsedMarkdownDocument,
+  type ParseMarkdownOptions,
+  type SerializeMarkdownOptions,
+} from './markdown-file';
 // DB 행 ↔ 앱 타입 (packages/shared/src/db/README.md)
 export type { Database, Json, Tables, TablesInsert } from './db/database.types';
 export {

@@ -2,7 +2,9 @@ import type { Session, Template, TemplateCategory } from '@noteapp/shared';
 import { DaySectionTitle, Icon, palette, ScrollChips, Text, TreeRow } from '@noteapp/ui';
 import { router, Stack, useFocusEffect } from 'expo-router';
 import {
+  FileDownIcon,
   FileTextIcon,
+  FileUpIcon,
   FolderIcon,
   FolderOpenIcon,
   PlusIcon,
@@ -15,6 +17,7 @@ import { Pressable, ScrollView, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useDataContextVersion } from '@/lib/local-first';
+import { importMarkdownFiles } from '@/lib/markdown-io';
 
 import { ConfirmDialog } from './ConfirmDialog';
 import {
@@ -27,6 +30,7 @@ import {
 } from './data';
 import { shortDate } from './format';
 import { GROUPS, groupOf } from './groups';
+import { BatchMarkdownExportSheet, DocumentActionsSheet } from './MarkdownActionsSheet';
 import { TemplatePickerModal } from './TemplatePickerModal';
 
 const CATEGORIES: { key: string; value: TemplateCategory | undefined; label: string }[] = [
@@ -49,7 +53,11 @@ export function SessionsListScreen() {
   const [drafts, setDrafts] = useState<Session[]>([]);
   const [completing, setCompleting] = useState<Session | null>(null);
   const [removingDraft, setRemovingDraft] = useState<Session | null>(null);
+  const [actionTarget, setActionTarget] = useState<DocumentItem | null>(null);
   const [deleting, setDeleting] = useState<DocumentItem | null>(null);
+  const [importing, setImporting] = useState(false);
+  const [batchExporting, setBatchExporting] = useState(false);
+  const [mdNotice, setMdNotice] = useState<{ text: string; tone: 'ok' | 'error' } | null>(null);
   const [reload, setReload] = useState(0);
   const dataVersion = useDataContextVersion();
 
@@ -82,8 +90,9 @@ export function SessionsListScreen() {
     const map = new Map<string, Folder>();
     for (const item of items) {
       const template = item.template;
-      const id = template?.id ?? 'other';
-      const name = template?.name ?? '기타 문서';
+      const isMarkdown = item.document.templateId === 'markdown';
+      const id = template?.id ?? (isMarkdown ? 'markdown' : 'other');
+      const name = template?.name ?? (isMarkdown ? '마크다운 문서' : '기타 문서');
       const category = groupOf(template);
       if (category) {
         const parent = map.get(category) ?? {
@@ -135,9 +144,72 @@ export function SessionsListScreen() {
     setReload((n) => n + 1);
   };
 
+  const handleImportMarkdown = async () => {
+    if (importing) return;
+    setImporting(true);
+    setMdNotice(null);
+    try {
+      const result = await importMarkdownFiles({ multiple: true });
+      if (result.canceled) return;
+      if (result.documents.length === 0) {
+        const reason = result.skipped[0]?.reason ?? '가져올 수 있는 마크다운 파일이 없어요.';
+        setMdNotice({ text: reason, tone: 'error' });
+        return;
+      }
+      setReload((n) => n + 1);
+      if (result.documents.length === 1 && result.skipped.length === 0) {
+        router.push({ pathname: '/editor/[id]', params: { id: result.documents[0].id } });
+        return;
+      }
+      const skippedText =
+        result.skipped.length > 0 ? ` (${result.skipped.length}개는 건너뛰었어요)` : '';
+      setMdNotice({
+        text: `마크다운 문서 ${result.documents.length}개를 가져왔어요.${skippedText}`,
+        tone: 'ok',
+      });
+    } catch {
+      setMdNotice({ text: '마크다운 파일을 가져오지 못했어요. 다시 해 볼까요?', tone: 'error' });
+    } finally {
+      setImporting(false);
+    }
+  };
+
   return (
     <View className="flex-1 bg-background">
-      <Stack.Screen options={{ title: '세션' }} />
+      <Stack.Screen
+        options={{
+          title: '세션',
+          headerRight: () => (
+            <View className="mr-2 flex-row items-center gap-2">
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="마크다운 파일 가져오기"
+                accessibilityState={{ disabled: importing }}
+                disabled={importing}
+                onPress={() => void handleImportMarkdown()}
+                hitSlop={6}
+                className="h-8 flex-row items-center gap-1 rounded-full border border-border bg-card px-2.5 active:bg-muted"
+              >
+                <Icon as={FileUpIcon} size={15} className="text-primary" />
+                <Text className="text-xs font-semibold text-foreground">
+                  {importing ? '읽는 중' : '.md 가져오기'}
+                </Text>
+              </Pressable>
+              {items && items.length > 0 ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="전체 문서 마크다운으로 내보내기"
+                  onPress={() => setBatchExporting(true)}
+                  hitSlop={8}
+                  className="h-8 w-8 items-center justify-center rounded-full border border-border bg-card active:bg-muted"
+                >
+                  <Icon as={FileDownIcon} size={15} className="text-foreground" />
+                </Pressable>
+              ) : null}
+            </View>
+          ),
+        }}
+      />
 
       <View className="gap-3 border-b border-border pb-3 pt-3">
         <View className="mx-5 h-11 flex-row items-center gap-2 rounded-lg bg-muted px-3">
@@ -164,6 +236,25 @@ export function SessionsListScreen() {
           onChange={(k) => setCategory(CATEGORIES.find((c) => c.key === k)?.value)}
         />
       </View>
+
+      {mdNotice ? (
+        <View className="mx-5 mt-3 flex-row items-center justify-between gap-2 rounded-xl border border-border bg-card px-3.5 py-2.5">
+          <Text
+            className={`flex-1 text-sm font-medium ${mdNotice.tone === 'error' ? 'text-destructive' : 'text-primary'}`}
+            accessibilityLiveRegion="polite"
+          >
+            {mdNotice.text}
+          </Text>
+          <Pressable
+            onPress={() => setMdNotice(null)}
+            accessibilityRole="button"
+            accessibilityLabel="안내 닫기"
+            hitSlop={8}
+          >
+            <Icon as={XIcon} size={16} className="text-muted-foreground" />
+          </Pressable>
+        </View>
+      ) : null}
 
       <ScrollView
         contentContainerClassName="gap-4 px-5 pt-4"
@@ -206,7 +297,7 @@ export function SessionsListScreen() {
                 onOpen={(item) =>
                   router.push({ pathname: '/editor/[id]', params: { id: item.document.id } })
                 }
-                onLongPress={setDeleting}
+                onLongPress={setActionTarget}
               />
             ))}
           </View>
@@ -234,6 +325,17 @@ export function SessionsListScreen() {
         templates={templates}
         onPick={completeDraft}
         onClose={() => setCompleting(null)}
+      />
+
+      <DocumentActionsSheet
+        item={actionTarget}
+        onClose={() => setActionTarget(null)}
+        onDelete={setDeleting}
+      />
+      <BatchMarkdownExportSheet
+        visible={batchExporting}
+        items={items ?? []}
+        onClose={() => setBatchExporting(false)}
       />
 
       <ConfirmDialog

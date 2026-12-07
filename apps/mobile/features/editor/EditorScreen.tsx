@@ -17,7 +17,6 @@ import {
   Platform,
   Pressable,
   ScrollView,
-  Share,
   TextInput,
   type TextInputInstance,
   useWindowDimensions,
@@ -95,7 +94,7 @@ export function EditorScreen() {
   const { width: screenWidth } = useWindowDimensions();
   // 날짜, 사람, 장소 칸을 채우는 시트의 대상 칸
   const [fieldTarget, setFieldTarget] = useState<FieldTarget | null>(null);
-  // 블로그 양식은 공유 버튼에서 블로그용, 인스타 캡션, 그대로 중에 골라요.
+  // 내보내기 시트 (.md 파일, 폴더 저장, 블로그용 글, 텍스트 공유)
   const [exporting, setExporting] = useState(false);
   // 학습일지면 같은 양식으로 쓴 일지들 (번호, D-day, 복습할 일지를 찾는 데 써요)
   const [studyDocs, setStudyDocs] = useState<Document[]>([]);
@@ -306,8 +305,7 @@ export function EditorScreen() {
 
   function share() {
     if (!doc) return;
-    if (template?.category === 'blog') return setExporting(true);
-    void Share.share({ title: doc.title, message: `${doc.title}\n\n${doc.body}` });
+    setExporting(true);
   }
 
   const saveState = savedAt ? 'saved' : dirty ? 'editing' : 'local';
@@ -328,7 +326,7 @@ export function EditorScreen() {
     >
       <Stack.Screen
         options={{
-          title: template?.name ?? '문서',
+          title: template?.name ?? (doc.templateId === 'markdown' ? '마크다운' : '문서'),
           // 웹 상단바는 오른쪽 버튼 너비를 모르고 제목 폭을 정해서, 긴 양식 이름이 버튼과 겹쳐요.
           // 뒤로 버튼(56)과 오른쪽 버튼 줄을 뺀 자리만큼만 제목을 보여줘요.
           headerTitle: ({ children }) => (
@@ -529,9 +527,8 @@ export function EditorScreen() {
       <FieldSheet target={fieldTarget} onDone={fillField} onClose={() => setFieldTarget(null)} />
       <ExportSheet
         visible={exporting}
-        title={doc.title}
-        body={doc.body}
-        template={template?.defaultContent}
+        document={doc}
+        template={template}
         onClose={() => setExporting(false)}
       />
       <PaperSheet
