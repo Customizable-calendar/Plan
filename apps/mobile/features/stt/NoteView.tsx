@@ -14,6 +14,7 @@ import {
   BookmarkIcon,
   CaptionsIcon,
   ClockIcon,
+  ListTodoIcon,
   CopyIcon,
   PlayIcon,
   RefreshCwIcon,
@@ -78,6 +79,8 @@ export function NoteView({
   const bySpeaker = segments.some((s) => s.speaker !== undefined);
   const text = bySpeaker ? toSpeakerText(lines) : result.text;
   const memos = marks.filter((m) => m.text);
+  // 받아쓰기가 끝나면 뒤에서 찾은 카드. 요약 탭에 있어서 지나치지 않게 위에 한 줄로 알려요.
+  const foundCards = found?.kind === 'found' ? found.cards : [];
 
   // 녹음 원본이 있으면 재생해요.
   const recording = useMemo(
@@ -108,12 +111,34 @@ export function NoteView({
       <CountTabs
         items={[
           { key: 'text', label: '받아쓴 글' },
-          { key: 'summary', label: '요약' },
+          { key: 'summary', label: '요약', count: foundCards.length || undefined },
           { key: 'memo', label: '메모', count: marks.length || undefined },
         ]}
         active={tab}
         onChange={setTab}
       />
+      {tab !== 'summary' && (foundCards.length > 0 || found?.kind === 'finding') ? (
+        <Pressable
+          onPress={() => setTab('summary')}
+          disabled={foundCards.length === 0}
+          accessibilityRole="button"
+          className="flex-row items-center gap-2 border-b border-border bg-primary-soft px-5 py-2.5"
+        >
+          {foundCards.length > 0 ? (
+            <Icon as={ListTodoIcon} size={16} className="text-primary-soft-foreground" />
+          ) : (
+            <ActivityIndicator size="small" />
+          )}
+          <Text className="flex-1 text-[13px] font-bold text-primary-soft-foreground">
+            {foundCards.length > 0
+              ? `일정과 할 일 ${foundCards.length}장을 찾았어요`
+              : '일정과 할 일을 찾는 중이에요'}
+          </Text>
+          {foundCards.length > 0 ? (
+            <Text className="text-[13px] font-bold text-primary">확인하기</Text>
+          ) : null}
+        </Pressable>
+      ) : null}
       {refining ? (
         <View className="gap-1.5 border-b border-border bg-muted px-5 py-2.5">
           <View className="flex-row items-center gap-2">

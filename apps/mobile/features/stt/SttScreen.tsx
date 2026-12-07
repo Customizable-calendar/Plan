@@ -12,7 +12,14 @@ import {
   Scrim,
   Text,
 } from '@noteapp/ui';
-import { CheckIcon, MicIcon, Trash2Icon } from 'lucide-react-native';
+import {
+  CheckIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
+  DownloadIcon,
+  MicIcon,
+  Trash2Icon,
+} from 'lucide-react-native';
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Platform, Pressable, ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -54,7 +61,9 @@ import { useDictation } from './useDictation';
 import { type ModelRow, useModels } from './useModels';
 
 // 받아쓰기 화면. 디자인 시스템(note-app-design-system)의 녹음 시트, 녹음 노트를 따라요(클로바노트 참고).
-// 1) 고르기: 모델, 마이크 확인, 파일 가져오기, 원본 남기기, 남긴 녹음
+// 1) 첫 화면: 말하기 시작, 음성 파일 가져오기, 지난 받아쓰기만 앞에 두고
+//    마이크 확인, 원본 남기기, 남긴 녹음, 2단계 보정, 모델은 "설정과 모델"에 접어 둬요.
+//    모델이 없으면 추천 모델 하나를 바로 받는 버튼부터 보여요.
 // 2) 녹음: 아래 녹음 시트(RecordPanel). 누르면 작은 막대(RecordMiniBar)로 줄어요. 북마크, 메모, 잠시 멈춤
 // 3) 다 받아쓰면 녹음 노트(NoteView): 받아쓴 글, 요약, 메모 탭과 재생 막대
 
@@ -137,8 +146,100 @@ function SttMain() {
           </Text>
         </View>
       ) : null}
-      {models}
+      {available ? (
+        <FirstModel rows={rows} error={error} onDownload={download} onStop={stop} models={models} />
+      ) : (
+        models
+      )}
     </ScrollView>
+  );
+}
+
+/** 처음 쓸 때: 추천 모델(빠른 한국어 모델) 하나를 바로 받아요. 다른 모델은 접어 둬요. */
+function FirstModel({
+  rows,
+  error,
+  onDownload,
+  onStop,
+  models,
+}: {
+  rows: ModelRow[];
+  error: string | null;
+  onDownload: (model: SttModel) => void;
+  onStop: (model: SttModel) => void;
+  models: ReactNode;
+}) {
+  const pick =
+    rows.find((r) => r.model.id === 'sensevoice') ?? rows.find((r) => r.model.id === 'base');
+  if (!pick) return <>{models}</>;
+  const { model, progress, partial } = pick;
+  const size = model.note.match(/\d+MB/)?.[0];
+  return (
+    <View className="gap-6">
+      <View className="gap-3 rounded-2xl bg-primary-soft p-4">
+        <View className="gap-1">
+          <Text className="text-xs font-semibold text-primary-soft-foreground">처음 한 번만</Text>
+          <Text className="text-lg font-bold text-foreground">받아쓰기 모델 준비하기</Text>
+          <Text className="text-[13px] leading-5 text-muted-foreground">
+            {`추천 모델(${model.label.replace(/^.*\((.*)\)$/, '$1')}${size ? `, ${size}` : ''})을 이 기기에 받아요. 받은 뒤에는 인터넷 없이도 받아써요. 와이파이에서 받는 게 좋아요.`}
+          </Text>
+        </View>
+        {progress !== undefined ? (
+          <View className="gap-2">
+            <View className="flex-row items-center justify-between">
+              <Text className="text-[13px] font-bold text-foreground">
+                {`받는 중 ${Math.round(progress * 100)}%`}
+              </Text>
+              <SmallButton label="멈추기" onPress={() => onStop(model)} />
+            </View>
+            <Progress value={Math.round(progress * 100)} className="h-1" />
+          </View>
+        ) : (
+          <Button onPress={() => onDownload(model)}>
+            <Icon as={DownloadIcon} size={16} className="text-primary-foreground" />
+            <Text>
+              {partial !== null
+                ? `이어 받기 (${Math.round(partial * 100)}%까지 받았어요)`
+                : '추천 모델 바로 준비하기'}
+            </Text>
+          </Button>
+        )}
+        {error ? <Text className="text-[13px] text-destructive">{error}</Text> : null}
+      </View>
+      <Fold title="다른 모델 보기" hint="더 정확한 모델, 가벼운 모델">
+        {models}
+      </Fold>
+    </View>
+  );
+}
+
+/** 누르면 펼쳐지는 칸 */
+function Fold({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <View>
+      <Pressable
+        onPress={() => setOpen((o) => !o)}
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        className="min-h-14 flex-row items-center gap-2 border-t border-border py-3"
+      >
+        <View className="flex-1 gap-0.5">
+          <Text className="text-[15px] font-semibold text-foreground">{title}</Text>
+          {hint ? (
+            <Text numberOfLines={1} className="text-[13px] text-muted-foreground">
+              {hint}
+            </Text>
+          ) : null}
+        </View>
+        <Icon
+          as={open ? ChevronUpIcon : ChevronDownIcon}
+          size={18}
+          className="text-muted-foreground"
+        />
+      </Pressable>
+      {open ? <View className="gap-4 pb-2">{children}</View> : null}
+    </View>
   );
 }
 
@@ -454,25 +555,34 @@ function Recorder({
               </View>
             ) : null}
             <View>
-              <MicCheck />
               <ImportAudio onImported={(recording) => begin(() => void again(recording))} />
-              {model.id === 'sensevoice' && turboRow ? (
-                <TwoPassToggle
-                  ready={turboRow.downloaded}
-                  downloading={turboRow.progress !== undefined}
-                  on={twoPass}
-                  onChange={toggleTwoPass}
-                  onDownload={onDownloadTurbo}
-                />
-              ) : null}
-              <KeepAudioToggle on={keepAudio} onChange={toggleKeepAudio} />
-              <RecordingList
-                refreshKey={`${state.phase}:${keepAudio}`}
-                onAgain={(recording) => begin(() => void again(recording))}
-              />
             </View>
             <NoteList refreshKey={state.phase} onOpen={setOpened} />
-            {models}
+            <Fold
+              title="설정과 모델"
+              hint={`${model.label}${keepAudio ? ', 원본 남기기 켜짐' : ''}${
+                model.id === 'sensevoice' && twoPass && turboModel ? ', 정밀 보정 켜짐' : ''
+              }`}
+            >
+              <View>
+                <MicCheck />
+                {model.id === 'sensevoice' && turboRow ? (
+                  <TwoPassToggle
+                    ready={turboRow.downloaded}
+                    downloading={turboRow.progress !== undefined}
+                    on={twoPass}
+                    onChange={toggleTwoPass}
+                    onDownload={onDownloadTurbo}
+                  />
+                ) : null}
+                <KeepAudioToggle on={keepAudio} onChange={toggleKeepAudio} />
+                <RecordingList
+                  refreshKey={`${state.phase}:${keepAudio}`}
+                  onAgain={(recording) => begin(() => void again(recording))}
+                />
+              </View>
+              {models}
+            </Fold>
           </>
         )}
       </ScrollView>
