@@ -29,6 +29,7 @@ import {
   HighlighterIcon,
   NotebookPenIcon,
   PlayIcon,
+  SparklesIcon,
   SquarePlusIcon,
   UserRoundPenIcon,
   RefreshCwIcon,
@@ -48,6 +49,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { addCardFromLine } from '@/features/cards';
 
+import { canUseAi, polishSegments, type TranscriptContext } from './ai';
 import type { SttResult, SttSegment } from './engine';
 import { listRecordings } from './recordings';
 import { shareTextFile, stamp } from './share';
@@ -78,7 +80,9 @@ export function NoteView({
   segments,
   marks,
   found,
+  context,
   refining,
+  refineModelLabel,
   onCards,
   onSegments,
   onRefine,
@@ -91,15 +95,19 @@ export function NoteView({
   onSpeakerNames,
 }: {
   result: SttResult;
-  /** 화자를 나눴으면 화자가 붙은 덩어리 */
+  /** 화자를 나눴거나 정밀 교정한 덩어리 */
   segments: SttSegment[];
   marks: Mark[];
   found: Found | null;
+  /** 캘린더 일정, 내 단어 등 AI 교정과 요약에 넘길 참고 문맥 */
+  context?: TranscriptContext;
   /** 뒤에서 한국어 정밀 모델로 다듬는 중일 때 진행률(0~1) */
   refining?: { ratio: number };
+  /** 정밀 보정에 쓸 모델 표시 이름 */
+  refineModelLabel?: string;
   onCards: (cards: Card[], byAi?: boolean) => void;
   onSegments: (segments: SttSegment[]) => void;
-  /** 저장된 녹음 원본이 있을 때 한국어 정밀 모델(turbo-ko)로 한 번 더 받아써요. */
+  /** 저장된 녹음 원본이 있을 때 한국어 정밀 모델로 한 번 더 받아써요. */
   onRefine?: () => void;
   /** 진행 중인 백그라운드 정밀 보정을 취소해요. */
   onCancelRefine?: () => void;
@@ -123,12 +131,60 @@ export function NoteView({
   const [naming, setNaming] = useState<number | null>(null);
   const [memoDraft, setMemoDraft] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  // 문맥 정밀 교정(원문과 교정본을 오가며 비교할 수 있어요)
+  const [aiAllowed, setAiAllowed] = useState(false);
+  const [polishing, setPolishing] = useState(false);
+  const [polishPair, setPolishPair] = useState<{
+    raw: SttSegment[];
+    polished: SttSegment[];
+    showingRaw: boolean;
+  } | null>(null);
+  useEffect(() => {
+    canUseAi().then(setAiAllowed, () => setAiAllowed(false));
+  }, []);
   const scrollRef = useRef<ScrollViewInstance>(null);
   const focusDone = useRef(false);
   const lines = useMemo(() => timedLines(segments), [segments]);
   const bySpeaker = segments.some((s) => s.speaker !== undefined);
-  const text = bySpeaker ? toSpeakerText(lines, speakerNames) : result.text;
+  const text = bySpeaker
+    ? toSpeakerText(lines, speakerNames)
+    : lines.length > 0
+      ? lines.map((l) => l.text).join('\n')
+      : result.text;
   const memos = marks.filter((m) => m.text);
+  const fullContext = useMemo<TranscriptContext>(() => {
+    const speakers = Object.values(speakerNames).filter((v): v is string => Boolean(v?.trim()));
+    return {
+      events: context?.events,
+      words: context?.words,
+      marks,
+      speakers: speakers.length > 0 ? speakers : context?.speakers,
+    };
+  }, [context, marks, speakerNames]);
+
+  const runContextPolish = async () => {
+    if (polishing || segments.length === 0) return;
+    setPolishing(true);
+    setNotice(null);
+    const base = polishPair ? polishPair.raw : segments;
+    try {
+      const next = await polishSegments(base, fullContext);
+      setPolishPair({ raw: base, polished: next, showingRaw: false });
+      onSegments(next);
+      setNotice('캘린더 일정과 내 단어를 참고해 오인식과 띄어쓰기를 교정했어요.');
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : '글을 정밀 교정하지 못했어요.');
+    } finally {
+      setPolishing(false);
+    }
+  };
+
+  const toggleRawPolished = () => {
+    if (!polishPair) return;
+    const showingRaw = !polishPair.showingRaw;
+    setPolishPair({ ...polishPair, showingRaw });
+    onSegments(showingRaw ? polishPair.raw : polishPair.polished);
+  };
   // 받아쓰기가 끝나면 뒤에서 찾은 카드. 요약 탭에 있어서 지나치지 않게 위에 한 줄로 알려요.
   const foundCards = found?.kind === 'found' ? found.cards : [];
 
@@ -275,6 +331,34 @@ export function NoteView({
       >
         {tab === 'text' ? (
           <>
+            {polishPair ? (
+              <View className="mx-3 mb-2 flex-row items-center gap-2 rounded-xl bg-muted px-3 py-2">
+                <Icon as={SparklesIcon} size={15} className="text-primary" />
+                <Text className="flex-1 text-[13px] font-semibold text-foreground">
+                  {polishPair.showingRaw ? '받아쓴 원문 보는 중' : '문맥 정밀 교정본 보는 중'}
+                </Text>
+                <SmallButton
+                  label={polishPair.showingRaw ? '교정본 보기' : '원문 보기'}
+                  onPress={toggleRawPolished}
+                />
+              </View>
+            ) : aiAllowed && lines.length > 0 ? (
+              <View className="mx-3 mb-2 flex-row items-center gap-2 rounded-xl bg-muted px-3 py-2">
+                {polishing ? (
+                  <ActivityIndicator size="small" />
+                ) : (
+                  <Icon as={SparklesIcon} size={15} className="text-primary" />
+                )}
+                <Text className="flex-1 text-[13px] text-foreground">
+                  {polishing
+                    ? '일정과 내 단어로 오인식을 고치는 중이에요'
+                    : '일정과 내 단어로 오인식과 띄어쓰기를 고쳐요'}
+                </Text>
+                {!polishing ? (
+                  <SmallButton label="정밀 교정" primary onPress={() => void runContextPolish()} />
+                ) : null}
+              </View>
+            ) : null}
             {bySpeaker && onSpeakerNames ? (
               <SpeakerBar lines={lines} names={speakerNames} onEdit={setNaming} />
             ) : null}
@@ -368,18 +452,27 @@ export function NoteView({
                   ).catch(() => {})
                 }
               />
+              {aiAllowed && lines.length > 0 && !polishing ? (
+                <Action
+                  icon={SparklesIcon}
+                  label="문맥으로 글 정밀 교정"
+                  hint="시각 유지, 텍스트만 전송"
+                  onPress={() => void runContextPolish()}
+                />
+              ) : null}
               {recording && onRefine && !refining ? (
                 <Action
                   icon={RefreshCwIcon}
                   label="정밀 모델로 다시 받아쓰기"
-                  hint="한국어 특화"
+                  hint={refineModelLabel ?? '한국어 특화'}
                   onPress={onRefine}
                 />
               ) : null}
               <SpeakerSplit
                 recordingId={result.recordingId}
-                segments={result.segments}
+                segments={segments}
                 onSegments={(next) => {
+                  setPolishPair(null);
                   onSegments(next);
                   // 다시 나누면 화자 번호가 바뀌어서 붙인 이름을 지워요.
                   onSpeakerNames?.({});
@@ -391,6 +484,7 @@ export function NoteView({
           <SummaryTab
             text={text}
             found={found}
+            context={fullContext}
             onCards={onCards}
             onSeek={recording ? seek : undefined}
           />

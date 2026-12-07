@@ -14,6 +14,8 @@ export {
   cleanSpokenKorean,
   dedupeBoundaryOverlap,
   extractPersonalVocabulary,
+  pickNearbyEventTitles,
+  type NearbyEventCandidate,
   type PersonalVocabularyInput,
 } from './stt-stitch';
 // 받아쓴 글 → 시각 붙은 줄, 시각 붙은 글, 자막(SRT)

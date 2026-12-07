@@ -7,9 +7,10 @@ import { SttError } from './errors';
 // - SenseVoice int8(sherpa-onnx, FunASR 모델 라이선스 1.1): 기본 추천. 비자기회귀 방식이라
 //   CPU에서도 실시간에 가깝게 빨라요. 내 단어 예시(prompt)는 못 쓰지만 긴 회의 실시간 받아쓰기에 유리해요.
 // - whisper-large-v3-turbo 한국어 파인튜닝(whisper.cpp ggml q5_0, Apache-2.0): 한국어 정확도 우선.
+// - BuzzASR 한국어(whisper-large-v3 한국어 파인튜닝 ggml q5_0, MIT): 대화·저음질 최고 정밀(2단계 보정·파일 재전사 추천).
 // - whisper base(whisper.cpp ggml, MIT): 가벼워요. 오래된 폰에서 빠르게 받아쓸 때 써요.
 // 예전에 있던 whisper small, Qwen3-ASR 파일은 RETIRED로 지워서 공간을 돌려줘요.
-export type SttModelId = 'sensevoice' | 'turbo-ko' | 'base';
+export type SttModelId = 'sensevoice' | 'turbo-ko' | 'buzzasr-ko' | 'base';
 
 /** 받을 파일 하나 */
 export interface ModelFile {
@@ -35,6 +36,8 @@ const WHISPER_URL = 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/'
 // 고친 모델이 올라와도 받는 파일이 바뀌지 않게 커밋으로 고정해요.
 const WHISPER_TURBO_KO_URL =
   'https://huggingface.co/JoaoZaokk/whisper-large-v3-turbo-korean-ggml/resolve/c4f74b15c9d4e7889871c5450327b5fd1f13f059/';
+const BUZZASR_KO_URL =
+  'https://huggingface.co/wavu/buzzasr-korean-ggml/resolve/fa357cc2a65ffbc78170bcfefec0d09438d2e957/';
 const SENSE_VOICE_URL =
   'https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/';
 
@@ -53,13 +56,26 @@ export const MODELS: SttModel[] = [
   {
     id: 'turbo-ko',
     engine: 'whisper',
-    label: '가장 정확하게 (whisper turbo 한국어)',
-    note: '한국어 특화, 정확도 우선, 547MB',
+    label: '더 정확하게 (whisper turbo 한국어)',
+    note: '한국어 특화, 속도와 정확도 균형, 547MB',
     files: [
       {
         name: 'ggml-whisper-large-v3-turbo-korean-q5_0.bin',
         url: `${WHISPER_TURBO_KO_URL}ggml-whisper-large-v3-turbo-korean-q5_0.bin`,
         bytes: 574_041_195,
+      },
+    ],
+  },
+  {
+    id: 'buzzasr-ko',
+    engine: 'whisper',
+    label: '최고 정밀 (BuzzASR 한국어)',
+    note: '한국어 대화와 저음질 특화, 정밀 보정 추천, 1.03GB',
+    files: [
+      {
+        name: 'ggml-buzzasr-korean-q5_0.bin',
+        url: `${BUZZASR_KO_URL}ggml-buzzasr-korean-q5_0.bin`,
+        bytes: 1_081_160_367,
       },
     ],
   },
@@ -73,6 +89,9 @@ export const MODELS: SttModel[] = [
     ],
   },
 ];
+
+/** 2단계 정밀 보정에 우선 선택하는 한국어 정밀 모델 순서 */
+export const REFINE_MODEL_IDS: readonly SttModelId[] = ['buzzasr-ko', 'turbo-ko'];
 
 /** 회색 글을 맡는 가벼운 모델(whisper base) */
 export const PREVIEW_MODEL = MODELS.find((m) => m.id === 'base')!;
@@ -322,6 +341,36 @@ export async function ensureVadModel(): Promise<File> {
   if (part.size !== VAD_MODEL.bytes) {
     part.delete();
     throw new SttError('말소리 감지 모델이 덜 받아졌어요.');
+  }
+  if (file.exists) file.delete();
+  await part.move(file);
+  return file;
+}
+
+// ---------- 신경망 잡음 제거(GTCRN) 모델 ----------
+// sherpa-onnx 공식 GTCRN(MIT, 523KB)이에요. 작아서 정밀 보정이나 파일 받아쓰기를 처음 돌릴 때 알아서 받아요.
+// 못 받거나 오프라인이면 원본 소리로 그대로 받아써요.
+
+const DENOISER_MODEL = {
+  file: 'gtcrn_simple.onnx',
+  bytes: 535_638,
+  url: 'https://github.com/k2-fsa/sherpa-onnx/releases/download/speech-enhancement-models/gtcrn_simple.onnx',
+};
+
+export function denoiserFile(): File {
+  return new File(folder(), DENOISER_MODEL.file);
+}
+
+/** GTCRN 잡음 제거 모델이 없으면 받아요. 실패하면 던져요. */
+export async function ensureDenoiserModel(): Promise<File> {
+  const file = denoiserFile();
+  if (file.exists && file.size === DENOISER_MODEL.bytes) return file;
+  const part = new File(folder(), `${DENOISER_MODEL.file}.part`);
+  if (part.exists) part.delete();
+  await File.downloadFileAsync(DENOISER_MODEL.url, part, { idempotent: true });
+  if (part.size !== DENOISER_MODEL.bytes) {
+    part.delete();
+    throw new SttError('잡음 제거 모델이 덜 받아졌어요.');
   }
   if (file.exists) file.delete();
   await part.move(file);

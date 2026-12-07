@@ -86,12 +86,79 @@ export function dedupeBoundaryOverlap(previous: string, current: string): string
 }
 
 export interface PersonalVocabularyInput {
+  /** 녹음 시각 전후 캘린더 일정 제목(가장 먼저 힌트로 넣어요) */
+  eventTitles?: readonly string[];
   /** 사람 카드 이름(가장 오인식이 잦아 최우선으로 넣어요) */
   personNames?: readonly string[];
   /** 태그 및 카테고리 이름 */
   tagNames?: readonly string[];
   /** 최근 문서 제목(프로젝트·주제 키워드 추출) */
   docTitles?: readonly string[];
+}
+
+export interface NearbyEventCandidate {
+  title: string;
+  startAt?: string;
+  endAt?: string;
+  allDay?: boolean;
+}
+
+const DEFAULT_NEARBY_WINDOW_MS = 90 * 60_000;
+
+/**
+ * 기준 시각(nowMs)에 진행 중이거나 전후 windowMs 안에 있는 일정 제목을 가까운 순으로 골라요.
+ * 녹음 직전/진행 중 회의 제목을 STT 프롬프트와 AI 후보정 문맥에 자동 주입할 때 써요.
+ */
+export function pickNearbyEventTitles(
+  events: readonly NearbyEventCandidate[],
+  nowMs: number,
+  windowMs = DEFAULT_NEARBY_WINDOW_MS,
+  limit = 5,
+): string[] {
+  const scored: { title: string; priority: number; distance: number }[] = [];
+  const nowDay = new Date(nowMs);
+  const startOfDay = new Date(nowDay.getFullYear(), nowDay.getMonth(), nowDay.getDate()).getTime();
+  const endOfDay = startOfDay + 24 * 60 * 60_000;
+
+  for (const ev of events) {
+    const title = ev.title.trim();
+    if (!title || !ev.startAt) continue;
+    const startMs = Date.parse(ev.startAt);
+    if (!Number.isFinite(startMs)) continue;
+    const parsedEnd = ev.endAt ? Date.parse(ev.endAt) : NaN;
+    const endMs =
+      Number.isFinite(parsedEnd) && parsedEnd >= startMs ? parsedEnd : startMs + 60 * 60_000;
+
+    if (ev.allDay) {
+      if (startMs < endOfDay && endMs >= startOfDay) {
+        scored.push({ title, priority: 2, distance: Math.abs(nowMs - startMs) });
+      }
+      continue;
+    }
+
+    if (nowMs >= startMs && nowMs <= endMs) {
+      scored.push({ title, priority: 0, distance: nowMs - startMs });
+      continue;
+    }
+
+    const distance = nowMs < startMs ? startMs - nowMs : nowMs - endMs;
+    if (distance <= windowMs) {
+      scored.push({ title, priority: 1, distance });
+    }
+  }
+
+  scored.sort((a, b) => a.priority - b.priority || a.distance - b.distance);
+
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of scored) {
+    const key = item.title.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(item.title);
+    if (out.length >= limit) break;
+  }
+  return out;
 }
 
 const GENERIC_DOC_WORDS = new Set([
@@ -113,8 +180,8 @@ const GENERIC_DOC_WORDS = new Set([
 ]);
 
 /**
- * 사용자의 사람 카드·태그·최근 문서 제목에서 받아쓰기 힌트 단어 목록을 뽑아요.
- * 중복과 너무 짧거나 일반적인 양식 이름은 걸러내고, 고유명사(사람 이름)를 앞쪽에 배치해요.
+ * 사용자의 진행 중 일정·사람 카드·태그·최근 문서 제목에서 받아쓰기 힌트 단어 목록을 뽑아요.
+ * 중복과 너무 짧거나 일반적인 양식 이름은 걸러내고, 일정 제목과 고유명사(사람 이름)를 앞쪽에 배치해요.
  */
 export function extractPersonalVocabulary(input: PersonalVocabularyInput): string[] {
   const out: string[] = [];
@@ -135,6 +202,11 @@ export function extractPersonalVocabulary(input: PersonalVocabularyInput): strin
     out.push(word);
   };
 
+  for (const title of input.eventTitles ?? []) {
+    for (const token of title.split(/[\s,/:|()-]+/)) {
+      if (token.length >= 2) add(token);
+    }
+  }
   for (const name of input.personNames ?? []) add(name);
   for (const tag of input.tagNames ?? []) add(tag);
   for (const title of input.docTitles ?? []) {

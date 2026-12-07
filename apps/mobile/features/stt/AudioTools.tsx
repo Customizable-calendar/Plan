@@ -1,5 +1,6 @@
 import { Button, cn, Icon, Switch, Text } from '@noteapp/ui';
 import {
+  AudioLinesIcon,
   FileAudioIcon,
   MicIcon,
   RefreshCwIcon,
@@ -171,16 +172,18 @@ export function KeepAudioToggle({
   );
 }
 
-/** 2단계 온디바이스 정밀 보정(SenseVoice 즉시 완료 후 뒤에서 turbo-ko로 보정) */
+/** 2단계 온디바이스 정밀 보정(SenseVoice 즉시 완료 후 뒤에서 정밀 모델로 보정) */
 export function TwoPassToggle({
   ready,
   downloading,
+  modelLabel,
   on,
   onChange,
   onDownload,
 }: {
   ready: boolean;
   downloading: boolean;
+  modelLabel?: string;
   on: boolean;
   onChange: (on: boolean) => void;
   onDownload: () => void;
@@ -205,10 +208,29 @@ export function TwoPassToggle({
     <ToolRow
       icon={SparklesIcon}
       label="녹음 후 정밀 보정 (2단계)"
-      hint="결과를 먼저 바로 보여 주고, 뒤에서 한국어 정밀 모델로 한 번 더 다듬어요."
+      hint={
+        modelLabel
+          ? `결과를 먼저 바로 보여 주고, 뒤에서 ${modelLabel}로 한 번 더 다듬어요.`
+          : '결과를 먼저 바로 보여 주고, 뒤에서 한국어 정밀 모델로 한 번 더 다듬어요.'
+      }
       onPress={() => onChange(!on)}
       right={
         <Switch checked={on} onCheckedChange={onChange} accessibilityLabel="녹음 후 정밀 보정" />
+      }
+    />
+  );
+}
+
+/** GTCRN 신경망 잡음 제거 켜고 끄기(정밀 보정 및 파일 받아쓰기 전처리) */
+export function DenoiseToggle({ on, onChange }: { on: boolean; onChange: (on: boolean) => void }) {
+  return (
+    <ToolRow
+      icon={AudioLinesIcon}
+      label="신경망 잡음 제거"
+      hint="정밀 보정이나 파일 받아쓰기 전에 카페 소음과 주변 잡음을 기기 안에서 깎아요. 처음 쓸 때 0.5MB 모델을 받아요."
+      onPress={() => onChange(!on)}
+      right={
+        <Switch checked={on} onCheckedChange={onChange} accessibilityLabel="신경망 잡음 제거" />
       }
     />
   );

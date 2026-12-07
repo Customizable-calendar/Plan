@@ -26,6 +26,7 @@ import {
 import { clearSession, leftover, type SavedChunk, saveChunk, saveSegments } from './session';
 import { cutAtGap, keepSpeech } from './speech';
 import { cleanSegment, type PreviewSegment, promptFor, settledCount, UNCLEAR } from './text';
+import { denoiseRecordingToTempFile, type DenoisedTemp } from './denoiser';
 import { openQwen3, openSenseVoice } from './sensevoice';
 import { prepareVad, releaseVad, speechIn } from './vad';
 import { startKeepAlive, stopKeepAlive, updateKeepAlive } from '@/modules/stt-native';
@@ -36,8 +37,10 @@ import { startKeepAlive, stopKeepAlive, updateKeepAlive } from '@/modules/stt-na
 
 /** 밀린 조각이 이만큼 이하면 후보 여러 개를 비교해서(beam search) 더 정확하게 받아써요. */
 const BEAM_BACKLOG = 1;
-/** whisper.cpp 기본 best_of(5)·beam(5)는 CPU에서 느려요. 2로 낮춰 정확도와 속도를 맞춰요. */
+/** 실시간 녹음 중 iOS에서 쓰는 후보 수예요. */
 const BEAM_SIZE = 2;
+/** 2단계 정밀 보정이나 파일 다시 받아쓰기에서 쓰는 후보 수예요. Android도 후보 탐색을 켜 정확도를 높여요. */
+const OFFLINE_BEAM_SIZE = Platform.OS === 'ios' ? 4 : 3;
 /** 미리 받아쓰기(회색 글) 사이에 쉬는 시간. 폰이 쉴 틈을 줘요. */
 const PREVIEW_EVERY_MS = 2000;
 /** SenseVoice는 들어온 길이만큼만 빠르게 계산해서 회색 글을 더 자주 갱신해도 부담이 적어요. */
@@ -131,15 +134,19 @@ export interface SttResult {
 }
 
 export interface DictationOptions {
-  /** 사용자가 자주 쓰는 말(사람 카드·해시태그·문서 제목 등). 예시로 줘서 더 맞게 받아써요. */
+  /** 사용자가 자주 쓰는 말(진행 중 일정·사람 카드·해시태그·문서 제목 등). 예시로 줘서 더 맞게 받아써요. */
   words?: string[];
   /** 녹음 원본을 WAV로 이 기기에 남길지(recordings.ts) */
   keepAudio?: boolean;
   /**
-   * 2단계 온디바이스 정밀 보정 모델(예: SenseVoice로 실시간 녹음 → 끝나면 turbo-ko로 자동 재전사).
+   * 2단계 온디바이스 정밀 보정 모델(예: SenseVoice로 실시간 녹음 → 끝나면 BuzzASR/turbo-ko로 자동 재전사).
    * keepAudio가 꺼져 있으면 정밀 보정용 임시 WAV는 끝나자마자 자동으로 지워요.
    */
   refineModel?: SttModel;
+  /** 정밀 보정·파일 재전사 전에 GTCRN 신경망 잡음 제거를 돌릴지 */
+  denoise?: boolean;
+  /** 오프라인 정밀 보정 시 Android에서도 beam search를 켤지 */
+  highAccuracy?: boolean;
 }
 
 export interface TranscribeJob {
@@ -425,6 +432,8 @@ function createTranscriber(
   previewContext?: Promise<WhisperContext> | null,
   /** 회색 글이 다른 네이티브 엔진(sherpa vs whisper)인지. 같은 CPU 엔진이면 조각 처리 중엔 쉬어요. */
   concurrentPreview = false,
+  /** 오프라인 정밀 보정/재전사 모드. Android에서도 beam search를 켜 정확도를 높여요. */
+  highAccuracy = false,
 ) {
   const separatePreview = concurrentPreview && previewContext != null;
   let chain: Promise<void> = Promise.resolve();
@@ -444,9 +453,13 @@ function createTranscriber(
     bytes: Uint8Array,
     withPrompt: boolean,
   ): Promise<SttSegment[] | null> => {
-    // iOS(Metal GPU)는 후보 2개(beam search)로 정확도를 높이고,
-    // Android(CPU)는 greedy(후보 1개) + 4스레드로 디코딩 지연을 크게 줄여요.
-    const careful = Platform.OS === 'ios' && queued - done <= BEAM_BACKLOG;
+    // 실시간 녹음 중 Android(CPU)는 greedy(후보 1개)로 지연을 줄이고,
+    // 백그라운드 정밀 보정(highAccuracy)에서는 Android도 beam search를 켜 문장·고유명사 정확도를 높여요.
+    const beamSize = highAccuracy
+      ? OFFLINE_BEAM_SIZE
+      : Platform.OS === 'ios' && queued - done <= BEAM_BACKLOG
+        ? BEAM_SIZE
+        : undefined;
     const job = (await context).transcribeData(toArrayBuffer(bytes), {
       language: 'ko',
       // 앞에서 받아쓴 글 끝을 같이 줘서 조각이 바뀌어도 말이 이어지게 해요.
@@ -461,7 +474,7 @@ function createTranscriber(
       bestOf: 1,
       temperatureInc: 0,
       ...(Platform.OS === 'android' ? { maxThreads: 4 } : {}),
-      ...(careful ? { beamSize: BEAM_SIZE } : {}),
+      ...(beamSize ? { beamSize } : {}),
       onProgress: (p) => (inChunk = p / 100),
     });
     running = job;
@@ -844,11 +857,13 @@ export async function startDictation(
       };
       const promise = (async (): Promise<SttResult | null> => {
         try {
-          // SenseVoice(240MB)를 닫아 메모리를 비운 뒤 turbo-ko(547MB)를 열어요.
+          // SenseVoice(240MB)를 닫아 메모리를 비운 뒤 정밀 모델을 열어요.
           await releaseStt();
           if (cancelled) return null;
           activeJob = transcribeRecordingJob(refineModel, rec, onProgress, {
             words: options.words,
+            denoise: options.denoise,
+            highAccuracy: true,
           });
           const refined = await activeJob.promise;
           if (!refined || cancelled) return null;
@@ -973,21 +988,37 @@ export function transcribeRecordingJob(
   if (!isDownloaded(model)) throw new SttError('먼저 음성 인식 모델을 받아 주세요.');
   let cancelled = false;
   let transcriber: ReturnType<typeof createTranscriber> | null = null;
+  let denoised: DenoisedTemp | null = null;
 
   const promise = (async (): Promise<SttResult | null> => {
     const release = hold();
     try {
       clearSession();
+      // GTCRN 신경망 잡음 제거가 켜져 있으면 무거운 STT 모델을 띄우기 전에 먼저 돌려 메모리를 아껴요.
+      if (options.denoise) {
+        denoised = await denoiseRecordingToTempFile(recording);
+        if (cancelled) return null;
+      }
+      const sourceFile = denoised?.file ?? recording.file;
+      const highAccuracy =
+        options.highAccuracy ?? (model.id === 'buzzasr-ko' || model.id === 'turbo-ko');
       const segments: SttSegment[] = [];
-      transcriber = createTranscriber(contextFor(model, options.words), segments, options.words);
-      const total = Math.max(0, recording.file.size - WAV_HEADER_BYTES);
+      transcriber = createTranscriber(
+        contextFor(model, options.words),
+        segments,
+        options.words,
+        undefined,
+        false,
+        highAccuracy,
+      );
+      const total = Math.max(0, sourceFile.size - WAV_HEADER_BYTES);
       const shortSinglePass =
         model.engine === 'whisper' &&
         total > 0 &&
         total <= SHORT_WHISPER_SECONDS * BYTES_PER_SECOND;
 
       if (shortSinglePass) {
-        const handle = recording.file.open(FileMode.ReadOnly);
+        const handle = sourceFile.open(FileMode.ReadOnly);
         let pcm: Uint8Array;
         try {
           handle.offset = WAV_HEADER_BYTES;
@@ -1026,7 +1057,7 @@ export function transcribeRecordingJob(
         const report = () => onProgress?.(total === 0 ? 1 : Math.min(0.99, confirmed / total));
         const timer = onProgress ? setInterval(report, 300) : null;
         try {
-          const handle = recording.file.open(FileMode.ReadOnly);
+          const handle = sourceFile.open(FileMode.ReadOnly);
           try {
             handle.offset = WAV_HEADER_BYTES;
             let read = 0;
@@ -1069,6 +1100,8 @@ export function transcribeRecordingJob(
       if (e instanceof SttError) throw e;
       throw new SttError('녹음 원본을 다시 받아쓰지 못했어요.', e);
     } finally {
+      denoised?.cleanup();
+      denoised = null;
       release();
     }
   })();
@@ -1078,6 +1111,8 @@ export function transcribeRecordingJob(
     async cancel() {
       cancelled = true;
       await transcriber?.cancel().catch(() => {});
+      denoised?.cleanup();
+      denoised = null;
       clearSession();
     },
   };
