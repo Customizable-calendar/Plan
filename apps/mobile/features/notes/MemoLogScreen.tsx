@@ -1,6 +1,6 @@
 import type { Note } from '@noteapp/shared';
 import { palette } from '@noteapp/ui';
-import { Link } from 'expo-router';
+import { Link, router } from 'expo-router';
 import { SymbolView, type SymbolViewProps } from 'expo-symbols';
 import { useRef, useState } from 'react';
 import { Pressable, ScrollView, type ScrollViewInstance, Text, View } from 'react-native';
@@ -42,6 +42,11 @@ export function MemoLogScreen() {
     setTarget(note);
     await update(note);
     reload();
+  };
+  // 메모를 미완성 세션으로 보낸 뒤 바로 세션 화면으로 이동해요.
+  const sendToSession = async (note: Note) => {
+    await toSession(note);
+    router.push('/sessions');
   };
   // 태그는 사용자가 고른 것만 붙여요. 원문은 고치지 않고 tags에 따로 둬요.
   const addTag = (tag: string) => {
@@ -97,7 +102,7 @@ export function MemoLogScreen() {
                         setActiveId(null);
                         setTarget(note);
                         if (action === 'checklist') void toChecklist(note);
-                        else if (action === 'session') void toSession(note);
+                        else if (action === 'session') void sendToSession(note);
                         else if (action === 'trash') void trash(note);
                         else setSheet(action);
                       }}
@@ -112,7 +117,7 @@ export function MemoLogScreen() {
                     right={{
                       label: '세션으로',
                       icon: { ios: 'folder', android: 'folder', web: 'folder' },
-                      run: () => void toSession(note),
+                      run: () => void sendToSession(note),
                     }}
                   >
                     <LogBubble
