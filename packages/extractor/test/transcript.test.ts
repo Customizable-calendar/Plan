@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
 
-import { assignSpeakers, clockOf, timedLines, toSpeakerText, toSrt, toTimedText } from '../src';
+import {
+  assignSpeakers,
+  clockOf,
+  speakerLabel,
+  timedLines,
+  toSpeakerText,
+  toSrt,
+  toTimedText,
+} from '../src';
 
 describe('받아쓴 글을 시각 붙은 줄로', () => {
   it('덩어리 안 문장을 나누고 시간을 글자 수로 나눈다', () => {
@@ -109,5 +117,25 @@ describe('화자 구분', () => {
       { text: '네.', startMs: 2000, endMs: 2500, speaker: 1 },
     ];
     expect(toSpeakerText(lines)).toBe('화자 1: 첫 문장이에요. 둘째 문장이에요.\n화자 2: 네.');
+  });
+});
+
+describe('화자 이름', () => {
+  const lines = [
+    { text: '시작할게요.', startMs: 0, endMs: 1000, speaker: 0 },
+    { text: '네 좋아요.', startMs: 1200, endMs: 2000, speaker: 1 },
+  ];
+
+  it('붙인 이름이 있으면 그 이름, 없으면 화자 번호', () => {
+    expect(speakerLabel(0, { 0: '민성' })).toBe('민성');
+    expect(speakerLabel(1, { 0: '민성' })).toBe('화자 2');
+    expect(speakerLabel(1, { 1: '  ' })).toBe('화자 2');
+  });
+
+  it('내보내기에도 이름을 쓴다', () => {
+    const names = { 0: '민성' };
+    expect(toSpeakerText(lines, names)).toBe('민성: 시작할게요.\n화자 2: 네 좋아요.');
+    expect(toTimedText(lines, names)).toBe('[0:00] 민성: 시작할게요.\n[0:01] 화자 2: 네 좋아요.');
+    expect(toSrt(lines, names)).toContain('민성: 시작할게요.');
   });
 });

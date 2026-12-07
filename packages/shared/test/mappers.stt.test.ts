@@ -50,6 +50,7 @@ describe('stt_notes 변환', () => {
     durationMs: 3200,
     recordingId: '1763425800000',
     modelId: 'small',
+    speakerNames: { 0: '민성', 1: '서현' },
     createdAt: T,
     updatedAt: T,
   };
@@ -77,6 +78,7 @@ describe('stt_notes 변환', () => {
       duration_ms: 500,
       recording_id: null,
       model_id: null,
+      speaker_names: { '0': '  ', x: '이상한 키', '2': 7 },
       created_at: '2026-11-18T00:00:00+00:00',
       updated_at: '2026-11-18T00:00:00+00:00',
     } as unknown as SttNoteRow;
@@ -85,5 +87,6 @@ describe('stt_notes 변환', () => {
     expect(back.marks).toEqual([{ ms: 10 }, { ms: 20 }]);
     expect(back).not.toHaveProperty('recordingId');
     expect(back).not.toHaveProperty('modelId');
+    expect(back).not.toHaveProperty('speakerNames');
   });
 });
