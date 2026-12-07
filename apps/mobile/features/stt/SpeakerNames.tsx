@@ -1,8 +1,8 @@
 import { type SpeakerNames, speakerLabel } from '@noteapp/extractor';
 import { BottomSheet, cn, Icon, Input, Scrim, Text } from '@noteapp/ui';
-import { PencilIcon, PlayIcon, UserIcon } from 'lucide-react-native';
+import { MergeIcon, PencilIcon, PlayIcon, UserIcon } from 'lucide-react-native';
 import { useState } from 'react';
-import { Modal, Pressable, ScrollView, View } from 'react-native';
+import { KeyboardAvoidingView, Modal, Pressable, ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ensurePersonCard, useCards } from '@/features/cards';
@@ -10,7 +10,7 @@ import { ensurePersonCard, useCards } from '@/features/cards';
 import { SmallButton } from './SmallButton';
 
 // 화자 이름 붙이기(클로바노트 참석자, Noted 화자 이름 참고). (담당: B)
-// "화자 1"을 누르면 사람 카드에서 고르거나 이름을 적어요. 한 번 붙이면 그 녹음 전체에 적용돼요.
+// "화자 1"을 누르면 사람 카드에서 고르거나 이름을 적고, 같은 사람이 둘로 나뉘었으면 하나로 합쳐요.
 // 적은 이름이 사람 카드에 없으면 사람 카드를 만들어서, 다음 받아쓰기 때 내 단어로도 들어가요.
 
 interface Line {
@@ -19,7 +19,7 @@ interface Line {
   speaker?: number;
 }
 
-/** 받아쓴 글 위에 화자별 이름표 줄. 누르면 이름을 붙여요. */
+/** 받아쓴 글 위에 화자별 이름표 줄. 누르면 이름을 붙이거나 합쳐요. */
 export function SpeakerBar({
   lines,
   names,
@@ -39,8 +39,8 @@ export function SpeakerBar({
     <View className="gap-2 px-3 pb-2">
       <Text className="text-xs text-muted-foreground">
         {unnamed > 0
-          ? '말한 사람을 눌러 이름을 붙이면 글 전체에 적용돼요.'
-          : '말한 사람을 누르면 이름을 바꿔요.'}
+          ? '말한 사람을 눌러 이름을 붙이거나 같은 사람끼리 합칠 수 있어요.'
+          : '말한 사람을 누르면 이름을 바꾸거나 합칠 수 있어요.'}
       </Text>
       <ScrollView
         horizontal
@@ -84,7 +84,7 @@ export function SpeakerBar({
   );
 }
 
-/** 화자 하나에 이름 붙이기: 사람 카드에서 고르거나 직접 적어요. */
+/** 화자 하나에 이름 붙이기: 사람 카드에서 고르거나 직접 적고, 중복 화자를 합쳐요. */
 export function SpeakerSheet({
   speaker,
   names,
@@ -92,6 +92,7 @@ export function SpeakerSheet({
   noteId,
   onPlay,
   onChange,
+  onMerge,
   onClose,
 }: {
   speaker: number | null;
@@ -101,6 +102,8 @@ export function SpeakerSheet({
   /** 녹음 원본이 있으면 이 사람이 처음 말한 곳을 들어 봐요. */
   onPlay?: (ms: number) => void;
   onChange: (names: SpeakerNames) => void;
+  /** 같은 사람이 둘로 나뉘었을 때 현재 화자를 다른 화자로 합쳐요. */
+  onMerge?: (fromSpeaker: number, intoSpeaker: number) => void;
   onClose: () => void;
 }) {
   const insets = useSafeAreaInsets();
@@ -111,6 +114,16 @@ export function SpeakerSheet({
   const first = own[0];
   const people = cards.filter((c) => c.type === 'person' && c.status !== 'dismissed');
   const current = speaker !== null ? names[speaker]?.trim() : undefined;
+  const otherSpeakers =
+    speaker !== null
+      ? [
+          ...new Set(
+            lines
+              .map((l) => l.speaker)
+              .filter((s): s is number => s !== undefined && s !== speaker),
+          ),
+        ].sort((a, b) => a - b)
+      : [];
 
   const close = () => {
     setTyped('');
@@ -138,7 +151,7 @@ export function SpeakerSheet({
 
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={close}>
-      <View className="flex-1 justify-end">
+      <KeyboardAvoidingView behavior="padding" className="flex-1 justify-end">
         <Pressable
           onPress={close}
           className="absolute inset-0"
@@ -234,12 +247,41 @@ export function SpeakerSheet({
                   적은 이름은 사람 카드로도 남아서 다음 받아쓰기 때 더 잘 알아들어요.
                 </Text>
               </View>
+              {onMerge && speaker !== null && otherSpeakers.length > 0 ? (
+                <View className="gap-2 border-t border-border pt-3">
+                  <Text className="text-[13px] font-bold text-muted-foreground">
+                    같은 사람으로 합치기
+                  </Text>
+                  <Text className="text-xs text-muted-foreground">
+                    한 사람이 둘로 나뉘었으면 합칠 화자를 골라 주세요.
+                  </Text>
+                  <View className="flex-row flex-wrap gap-2">
+                    {otherSpeakers.map((other) => (
+                      <Pressable
+                        key={other}
+                        onPress={() => {
+                          onMerge(speaker, other);
+                          close();
+                        }}
+                        accessibilityRole="button"
+                        accessibilityLabel={`${speakerLabel(other, names)}로 합치기`}
+                        className="h-9 flex-row items-center gap-1.5 rounded-full border border-border bg-background px-3"
+                      >
+                        <Icon as={MergeIcon} size={13} className="text-muted-foreground" />
+                        <Text className="text-[13px] text-foreground">
+                          {speakerLabel(other, names)}
+                        </Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                </View>
+              ) : null}
               {current ? <SmallButton label="이름 지우기" onPress={clear} /> : null}
             </View>
           </ScrollView>
           <View style={{ height: insets.bottom }} />
         </BottomSheet>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }

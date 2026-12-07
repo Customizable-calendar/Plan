@@ -91,7 +91,8 @@ export function HomeSchedule() {
                     : {
                         icon: MicIcon,
                         label: '이 일정 녹음하기',
-                        onPress: () => router.push('/stt'),
+                        onPress: () =>
+                          router.push({ pathname: '/stt', params: { title: row.title } }),
                       }
                 }
               />

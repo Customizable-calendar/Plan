@@ -240,3 +240,103 @@ export async function setAutoPolish(on: boolean): Promise<void> {
     // 기억 못 하면 다음에 다시 바꾸면 돼요.
   }
 }
+
+const AUTO_SPEAKERS_KEY = 'stt.autoSpeakers';
+
+/** 녹음 원본과 화자 모델이 준비돼 있으면 받아쓰기 뒤 자동으로 화자를 나눌지(기기 설정). 기본값 꺼짐 */
+export async function autoSpeakersEnabled(): Promise<boolean> {
+  try {
+    return (await AsyncStorage.getItem(AUTO_SPEAKERS_KEY)) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export async function setAutoSpeakers(on: boolean): Promise<void> {
+  try {
+    await AsyncStorage.setItem(AUTO_SPEAKERS_KEY, on ? '1' : '0');
+  } catch {
+    // 기억 못 하면 다음에 다시 바꾸면 돼요.
+  }
+}
+
+const COPY_BUF_BYTES = 256 * 1024;
+
+function tempDir(): Directory {
+  const d = new Directory(Paths.cache, 'stt-tmp');
+  if (!d.exists) d.create({ intermediates: true });
+  return d;
+}
+
+/** 캐시 폴더에 임시 WAV 파일을 하나 만들어요(사용 후 반드시 지워야 해요). */
+export function createTempWavFile(prefix: string): File {
+  const name = `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.wav`;
+  const file = new File(tempDir(), name);
+  if (file.exists) file.delete();
+  file.create();
+  return file;
+}
+
+/**
+ * 16kHz 모노 16비트 WAV에서 [startByte, startByte + byteLength) PCM 구간만 잘라
+ * 독립된 임시 WAV 파일로 만들어요. 256KB씩 복사해서 긴 녹음에서도 메모리를 적게 써요.
+ */
+export function sliceWavToTempFile(
+  source: File,
+  startByte: number,
+  byteLength: number,
+  prefix = 'slice',
+): File {
+  const totalPcm = Math.max(0, source.size - WAV_HEADER_BYTES);
+  const alignedStart = Math.max(0, Math.min(totalPcm, startByte & ~1));
+  const alignedLen = Math.max(0, Math.min(totalPcm - alignedStart, byteLength & ~1));
+  const out = createTempWavFile(prefix);
+  const src = source.open(FileMode.ReadOnly);
+  const dst = out.open(FileMode.ReadWrite);
+  try {
+    dst.writeBytesSync(wavHeader(alignedLen));
+    src.offset = WAV_HEADER_BYTES + alignedStart;
+    let remaining = alignedLen;
+    while (remaining > 0) {
+      const n = Math.min(COPY_BUF_BYTES, remaining);
+      const chunk = src.readBytesSync(n);
+      if (chunk.length === 0) break;
+      dst.writeBytesSync(chunk);
+      remaining -= chunk.length;
+    }
+  } catch (e) {
+    dst.close();
+    src.close();
+    if (out.exists) out.delete();
+    throw e;
+  }
+  dst.close();
+  src.close();
+  return out;
+}
+
+/**
+ * 임시 WAV 파일 여러 개의 PCM 구간(44바이트 머리 제외)을 순서대로 한 WAV 파일에 이어 붙여요.
+ * 긴 녹음을 조각내어 잡음 제거한 뒤 하나의 임시 WAV로 합칠 때 써요.
+ */
+export function appendWavPcmToHandle(
+  destHandle: ReturnType<File['open']>,
+  sourceWav: File,
+): number {
+  const pcmBytes = Math.max(0, sourceWav.size - WAV_HEADER_BYTES) & ~1;
+  if (pcmBytes === 0) return 0;
+  const src = sourceWav.open(FileMode.ReadOnly);
+  let written = 0;
+  try {
+    src.offset = WAV_HEADER_BYTES;
+    while (written < pcmBytes) {
+      const chunk = src.readBytesSync(Math.min(COPY_BUF_BYTES, pcmBytes - written));
+      if (chunk.length === 0) break;
+      destHandle.writeBytesSync(chunk);
+      written += chunk.length;
+    }
+  } finally {
+    src.close();
+  }
+  return written;
+}

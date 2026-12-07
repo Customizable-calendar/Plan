@@ -1,5 +1,7 @@
 import {
   extractCorrectedWords,
+  mergeSpeakerIds,
+  mergeSpeakerNames,
   type SpeakerNames,
   speakerLabel,
   timedLines,
@@ -11,6 +13,7 @@ import type { Card, SttMark } from '@noteapp/shared';
 import {
   ActionRow,
   BottomSheet,
+  cn,
   CountTabs,
   Icon,
   Input,
@@ -33,9 +36,11 @@ import {
   PencilIcon,
   PlayIcon,
   PlusIcon,
+  SearchIcon,
   SparklesIcon,
   SquarePlusIcon,
   UserRoundPenIcon,
+  UsersIcon,
   RefreshCwIcon,
   XIcon,
   type LucideIcon,
@@ -60,6 +65,7 @@ import type { SttResult, SttSegment } from './engine';
 import { listRecordings } from './recordings';
 import { shareTextFile, stamp } from './share';
 import { SmallButton } from './SmallButton';
+import { assignSpeakers, canFindSpeakers, findSpeakers, speakerModelReady } from './speakers';
 import { SpeakerBar, SpeakerSheet } from './SpeakerNames';
 import { SpeakerSplit } from './SpeakerSplit';
 import { type Found, SummaryTab } from './TranscriptAi';
@@ -82,6 +88,8 @@ const clock = (ms: number) => {
 const SKIP_MS = 5000;
 
 export function NoteView({
+  title,
+  onTitleChange,
   result,
   segments,
   marks,
@@ -89,6 +97,8 @@ export function NoteView({
   context,
   refining,
   refineModelLabel,
+  denoise = false,
+  autoSpeakers = false,
   onCards,
   onSegments,
   onRefine,
@@ -103,6 +113,10 @@ export function NoteView({
   polishKey,
   onLearnWord,
 }: {
+  /** 녹음 노트 제목. 없으면 기본 "받아쓰기"를 보여 줘요. */
+  title?: string;
+  /** 노트 제목을 고쳤을 때 저장해요. */
+  onTitleChange?: (title: string) => void;
   result: SttResult;
   /** 화자를 나눴거나 정밀 교정한 덩어리 */
   segments: SttSegment[];
@@ -114,6 +128,10 @@ export function NoteView({
   refining?: { ratio: number };
   /** 정밀 보정에 쓸 모델 표시 이름 */
   refineModelLabel?: string;
+  /** 화자 구분 전 GTCRN 신경망 잡음 제거를 쓸지 */
+  denoise?: boolean;
+  /** 녹음 원본과 화자 모델이 준비돼 있으면 받아쓰기 뒤 자동으로 화자를 나눌지 */
+  autoSpeakers?: boolean;
   onCards: (cards: Card[], byAi?: boolean) => void;
   onSegments: (segments: SttSegment[]) => void;
   /** 저장된 녹음 원본이 있을 때 한국어 정밀 모델로 한 번 더 받아써요. */
@@ -140,15 +158,24 @@ export function NoteView({
 }) {
   const [tab, setTab] = useState('text');
   const insets = useSafeAreaInsets();
-  // 길게 누른 문장(lines 번호). 문장 고치기, 하이라이트, 메모, 카드로 만들기를 고르는 시트를 열어요.
+  // 노트 제목 인라인 수정
+  const [titleDraft, setTitleDraft] = useState<string | null>(null);
+  // 받아쓴 글 안에서 키워드 검색
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  // 길게 누른 문장(lines 번호). 문장 고치기, 화자 바꾸기, 하이라이트, 메모, 카드로 만들기를 고르는 시트를 열어요.
   const [picked, setPicked] = useState<number | null>(null);
   // 이름을 붙이는 중인 화자 번호
   const [naming, setNaming] = useState<number | null>(null);
   const [memoDraft, setMemoDraft] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState<string | null>(null);
+  const [reassigningSpeaker, setReassigningSpeaker] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   // 고친 문장이나 AI 교정에서 발견한 고유명사 후보(원탭으로 내 단어에 등록해요)
   const [learnedCandidates, setLearnedCandidates] = useState<string[]>([]);
+  // 자동 화자 나누기 진행 상태
+  const [autoSplitting, setAutoSplitting] = useState<{ ratio: number } | null>(null);
+  const autoSplitKeyRef = useRef<string | null>(null);
   // 문맥 정밀 교정(원문과 교정본을 오가며 비교할 수 있어요)
   const [aiAllowed, setAiAllowed] = useState(false);
   const [polishing, setPolishing] = useState(false);
@@ -182,6 +209,27 @@ export function NoteView({
   const focusDone = useRef(false);
   const lines = useMemo(() => timedLines(segments), [segments]);
   const bySpeaker = segments.some((s) => s.speaker !== undefined);
+  const speakerIds = useMemo(
+    () =>
+      [...new Set(lines.map((l) => l.speaker).filter((s): s is number => s !== undefined))].sort(
+        (a, b) => a - b,
+      ),
+    [lines],
+  );
+  const trimmedQuery = searchQuery.trim().toLowerCase();
+  const visibleLines = useMemo(() => {
+    const all = lines.map((line, index) => ({ line, index }));
+    if (!trimmedQuery) return all;
+    return all.filter(({ line }) => {
+      if (line.text.toLowerCase().includes(trimmedQuery)) return true;
+      if (
+        line.speaker !== undefined &&
+        speakerLabel(line.speaker, speakerNames).toLowerCase().includes(trimmedQuery)
+      )
+        return true;
+      return false;
+    });
+  }, [lines, speakerNames, trimmedQuery]);
   const text = bySpeaker
     ? toSpeakerText(lines, speakerNames)
     : lines.length > 0
@@ -256,13 +304,81 @@ export function NoteView({
     }
   }, [fullContext, onSegments, polishKey, polishPair, segments, suggestLearnedWords]);
 
-  // "끝나면 자동 문맥 교정"이 켜져 있으면 2단계 정밀 보정이 끝난 뒤(또는 단일 받아쓰기 직후) 한 번 자동 교정해요.
+  // 녹음 원본이 있으면 재생해요.
+  const recording = useMemo(
+    () =>
+      result.recordingId ? listRecordings().find((r) => r.id === result.recordingId) : undefined,
+    [result.recordingId],
+  );
+
+  // "끝나면 자동 화자 나누기"가 켜져 있고 녹음 원본과 모델이 준비됐으면 정밀 보정 직후 한 번 화자를 나눠요.
   useEffect(() => {
-    if (!autoPolish || !aiAllowed || refining || !polishKey || segments.length === 0) return;
+    if (
+      !autoSpeakers ||
+      refining ||
+      !recording ||
+      !canFindSpeakers() ||
+      !speakerModelReady() ||
+      bySpeaker ||
+      segments.length === 0 ||
+      !polishKey
+    )
+      return;
+    if (autoSplitKeyRef.current === polishKey) return;
+    autoSplitKeyRef.current = polishKey;
+    setAutoSplitting({ ratio: 0 });
+    void findSpeakers(recording, undefined, {
+      denoise,
+      onProgress: (ratio) => {
+        if (mountedRef.current) setAutoSplitting({ ratio });
+      },
+    })
+      .then((turns) => {
+        if (!mountedRef.current) return;
+        const labeled = assignSpeakers(segments, turns);
+        setPolishPair(null);
+        onSegments(labeled);
+        onSpeakerNames?.({});
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (mountedRef.current) setAutoSplitting(null);
+      });
+  }, [
+    autoSpeakers,
+    bySpeaker,
+    denoise,
+    onSegments,
+    onSpeakerNames,
+    polishKey,
+    recording,
+    refining,
+    segments,
+  ]);
+
+  // "끝나면 자동 문맥 교정"이 켜져 있으면 2단계 정밀 보정과 자동 화자 나누기가 끝난 뒤 한 번 자동 교정해요.
+  useEffect(() => {
+    if (
+      !autoPolish ||
+      !aiAllowed ||
+      refining ||
+      autoSplitting ||
+      !polishKey ||
+      segments.length === 0
+    )
+      return;
     if (autoPolishedKeyRef.current === polishKey) return;
     autoPolishedKeyRef.current = polishKey;
     void runContextPolish();
-  }, [aiAllowed, autoPolish, polishKey, refining, runContextPolish, segments.length]);
+  }, [
+    aiAllowed,
+    autoPolish,
+    autoSplitting,
+    polishKey,
+    refining,
+    runContextPolish,
+    segments.length,
+  ]);
 
   const toggleRawPolished = () => {
     if (!polishPair) return;
@@ -273,12 +389,6 @@ export function NoteView({
   // 받아쓰기가 끝나면 뒤에서 찾은 카드. 요약 탭에 있어서 지나치지 않게 위에 한 줄로 알려요.
   const foundCards = found?.kind === 'found' ? found.cards : [];
 
-  // 녹음 원본이 있으면 재생해요.
-  const recording = useMemo(
-    () =>
-      result.recordingId ? listRecordings().find((r) => r.id === result.recordingId) : undefined,
-    [result.recordingId],
-  );
   const player = useAudioPlayer(recording ? recording.file.uri : null);
   const status = useAudioPlayerStatus(player);
   const nowMs = (status.currentTime ?? 0) * 1000;
@@ -313,6 +423,7 @@ export function NoteView({
     setPicked(null);
     setMemoDraft(null);
     setEditDraft(null);
+    setReassigningSpeaker(false);
   };
   const saveLineEdit = () => {
     if (picked === null || !pickedLine || editDraft === null) return;
@@ -336,6 +447,48 @@ export function NoteView({
     suggestLearnedWords([{ before: beforeText, after: nextText }]);
     setNotice('문장을 고쳤어요.');
     closePicked();
+  };
+  const reassignLineSpeaker = (targetSpeaker: number) => {
+    if (picked === null || !pickedLine) return;
+    if (pickedLine.speaker === targetSpeaker) {
+      closePicked();
+      return;
+    }
+    const nextSegments: SttSegment[] = lines.map((l, idx) =>
+      idx === picked ? { ...l, speaker: targetSpeaker } : { ...l },
+    );
+    if (polishPair) {
+      setPolishPair(
+        polishPair.showingRaw
+          ? { ...polishPair, raw: nextSegments }
+          : { ...polishPair, polished: nextSegments },
+      );
+    }
+    onSegments(nextSegments);
+    setNotice(`이 문장을 ${speakerLabel(targetSpeaker, speakerNames)}로 바꿨어요.`);
+    closePicked();
+  };
+  const handleMergeSpeakers = (fromSpeaker: number, intoSpeaker: number) => {
+    const nextSegments = mergeSpeakerIds(segments, fromSpeaker, intoSpeaker);
+    const nextNames = mergeSpeakerNames(speakerNames, fromSpeaker, intoSpeaker);
+    if (polishPair) {
+      setPolishPair({
+        ...polishPair,
+        raw: mergeSpeakerIds(polishPair.raw, fromSpeaker, intoSpeaker),
+        polished: mergeSpeakerIds(polishPair.polished, fromSpeaker, intoSpeaker),
+      });
+    }
+    onSegments(nextSegments);
+    onSpeakerNames?.(nextNames);
+    setNotice(
+      `${speakerLabel(fromSpeaker, speakerNames)} 내용을 ${speakerLabel(intoSpeaker, speakerNames)}로 합쳤어요.`,
+    );
+  };
+  const saveTitle = () => {
+    if (titleDraft === null) return;
+    const clean = titleDraft.trim();
+    setTitleDraft(null);
+    if (clean && clean !== title) onTitleChange?.(clean);
   };
   const toggleHighlight = () => {
     if (!pickedLine || !onMarks) return;
@@ -367,15 +520,72 @@ export function NoteView({
       .catch((e: unknown) => setNotice(e instanceof Error ? e.message : String(e)));
   };
 
+  const displayTitle = title?.trim() || '받아쓰기';
+
   return (
     <View className="flex-1 bg-background">
-      <View className="flex-row items-center gap-2 px-5 pb-1 pt-4">
-        <Text className="flex-1 text-[17px] font-bold text-foreground">
-          받아쓰기 {result.durationMs ? clock(result.durationMs) : ''}
-        </Text>
-        <Pressable onPress={onNew} accessibilityRole="button" hitSlop={8}>
-          <Text className="text-sm font-bold text-primary">새로 받아쓰기</Text>
-        </Pressable>
+      <View className="gap-2 px-5 pb-1 pt-4">
+        {titleDraft !== null ? (
+          <View className="flex-row items-center gap-2">
+            <Input
+              className="flex-1"
+              value={titleDraft}
+              onChangeText={setTitleDraft}
+              placeholder="녹음 노트 제목"
+              autoFocus
+              returnKeyType="done"
+              onSubmitEditing={saveTitle}
+              accessibilityLabel="녹음 노트 제목"
+            />
+            <SmallButton label="저장" primary onPress={saveTitle} />
+            <SmallButton label="취소" onPress={() => setTitleDraft(null)} />
+          </View>
+        ) : (
+          <View className="flex-row items-center gap-2">
+            <Pressable
+              disabled={!onTitleChange}
+              onPress={() => setTitleDraft(displayTitle)}
+              accessibilityRole={onTitleChange ? 'button' : undefined}
+              accessibilityLabel={onTitleChange ? '노트 제목 고치기' : undefined}
+              className="flex-1 flex-row items-center gap-1.5"
+            >
+              <Text numberOfLines={1} className="shrink text-[17px] font-bold text-foreground">
+                {displayTitle}
+              </Text>
+              {result.durationMs ? (
+                <Text className="text-[13px] text-muted-foreground">
+                  {clock(result.durationMs)}
+                </Text>
+              ) : null}
+              {onTitleChange ? (
+                <Icon as={PencilIcon} size={13} className="text-muted-foreground" />
+              ) : null}
+            </Pressable>
+            {tab === 'text' && lines.length > 0 ? (
+              <Pressable
+                onPress={() => {
+                  setSearchOpen((open) => {
+                    if (open) setSearchQuery('');
+                    return !open;
+                  });
+                }}
+                accessibilityRole="button"
+                accessibilityLabel={searchOpen ? '검색 닫기' : '받아쓴 글 검색'}
+                hitSlop={8}
+                className="h-8 w-8 items-center justify-center rounded-full"
+              >
+                <Icon
+                  as={SearchIcon}
+                  size={17}
+                  className={searchOpen ? 'text-primary' : 'text-foreground'}
+                />
+              </Pressable>
+            ) : null}
+            <Pressable onPress={onNew} accessibilityRole="button" hitSlop={8}>
+              <Text className="text-sm font-bold text-primary">새로 받아쓰기</Text>
+            </Pressable>
+          </View>
+        )}
       </View>
       <CountTabs
         items={[
@@ -424,6 +634,16 @@ export function NoteView({
           ) : null}
         </View>
       ) : null}
+      {autoSplitting ? (
+        <View className="flex-row items-center gap-2 border-b border-border bg-muted px-5 py-2.5">
+          <ActivityIndicator size="small" />
+          <Text className="flex-1 text-[13px] font-bold text-foreground">
+            {autoSplitting.ratio > 0 && autoSplitting.ratio < 1
+              ? `목소리를 자동으로 나누는 중 ${Math.round(autoSplitting.ratio * 100)}%`
+              : '목소리를 자동으로 나누는 중이에요'}
+          </Text>
+        </View>
+      ) : null}
       {notice ? (
         <Pressable
           onPress={() => setNotice(null)}
@@ -436,10 +656,41 @@ export function NoteView({
       <ScrollView
         ref={scrollRef}
         className="flex-1"
+        keyboardShouldPersistTaps="handled"
         contentContainerClassName={tab === 'text' ? 'gap-1 px-2 pb-6 pt-3' : 'px-5 pb-6 pt-4'}
       >
         {tab === 'text' ? (
           <>
+            {searchOpen ? (
+              <View className="mx-3 mb-2 flex-row items-center gap-2">
+                <Input
+                  className="flex-1"
+                  value={searchQuery}
+                  onChangeText={setSearchQuery}
+                  placeholder="받아쓴 글에서 검색"
+                  autoFocus
+                  returnKeyType="search"
+                  accessibilityLabel="받아쓴 글 검색"
+                />
+                {trimmedQuery ? (
+                  <Text className="text-[13px] font-bold text-primary">
+                    {`${visibleLines.length}줄`}
+                  </Text>
+                ) : null}
+                <Pressable
+                  onPress={() => {
+                    if (searchQuery) setSearchQuery('');
+                    else setSearchOpen(false);
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel="검색 닫기"
+                  hitSlop={8}
+                  className="h-8 w-8 items-center justify-center"
+                >
+                  <Icon as={XIcon} size={16} className="text-muted-foreground" />
+                </Pressable>
+              </View>
+            ) : null}
             {polishPair ? (
               <View className="mx-3 mb-2 flex-row items-center gap-2 rounded-xl bg-muted px-3 py-2">
                 <Icon as={SparklesIcon} size={15} className="text-primary" />
@@ -518,16 +769,18 @@ export function NoteView({
               <Text className="px-3 py-4 text-base text-muted-foreground">
                 알아들은 말이 없어요.
               </Text>
+            ) : visibleLines.length === 0 ? (
+              <Text className="px-3 py-4 text-base text-muted-foreground">검색 결과가 없어요.</Text>
             ) : (
-              lines.map((line, i) => {
-                const words = line.text.split(' ').map((w) => ({ text: w }));
+              visibleLines.map(({ line, index: i }) => {
+                const rawWords = line.text.split(' ');
                 const span = Math.max(1, line.endMs - line.startMs);
                 const inLine = (ms: number) => ms >= line.startMs && ms < line.endMs;
                 const playing =
                   recording && status.playing && inLine(nowMs)
                     ? Math.min(
-                        words.length - 1,
-                        Math.floor(((nowMs - line.startMs) / span) * words.length),
+                        rawWords.length - 1,
+                        Math.floor(((nowMs - line.startMs) / span) * rawWords.length),
                       )
                     : undefined;
                 const memo = marks
@@ -535,6 +788,11 @@ export function NoteView({
                   .map((m) => `${clock(m.ms)} ${m.text}`)
                   .join('\n');
                 const lit = isHighlighted(line.startMs, line.endMs);
+                const words = rawWords.map((w) => ({
+                  text: w,
+                  highlight:
+                    lit || (trimmedQuery.length > 0 && w.toLowerCase().includes(trimmedQuery)),
+                }));
                 return (
                   <View
                     key={`${line.startMs}:${i}`}
@@ -553,7 +811,7 @@ export function NoteView({
                           ? `${clock(line.startMs)}  ${speakerLabel(line.speaker, speakerNames)}`
                           : clock(line.startMs)
                       }
-                      words={lit ? words.map((w) => ({ ...w, highlight: true })) : words}
+                      words={words}
                       playingIndex={playing}
                       bookmarked={marks.some((m) => !m.text && !m.highlight && inLine(m.ms))}
                       memo={memo || undefined}
@@ -586,7 +844,7 @@ export function NoteView({
                 hint=".txt"
                 onPress={() =>
                   void shareTextFile(
-                    `받아쓰기 ${stamp()}.txt`,
+                    `${displayTitle} ${stamp()}.txt`,
                     toTimedText(lines, speakerNames),
                     'text/plain',
                   ).catch(() => {})
@@ -598,7 +856,7 @@ export function NoteView({
                 hint=".srt"
                 onPress={() =>
                   void shareTextFile(
-                    `받아쓰기 ${stamp()}.srt`,
+                    `${displayTitle} ${stamp()}.srt`,
                     toSrt(lines, speakerNames),
                     'application/x-subrip',
                   ).catch(() => {})
@@ -623,6 +881,7 @@ export function NoteView({
               <SpeakerSplit
                 recordingId={result.recordingId}
                 segments={segments}
+                denoise={denoise}
                 onSegments={(next) => {
                   setPolishPair(null);
                   onSegments(next);
@@ -670,6 +929,7 @@ export function NoteView({
           noteId={noteId}
           onPlay={recording ? seek : undefined}
           onChange={onSpeakerNames}
+          onMerge={handleMergeSpeakers}
           onClose={() => setNaming(null)}
         />
       ) : null}
@@ -693,7 +953,9 @@ export function NoteView({
             {pickedLine ? (
               <View className="gap-1 pb-2">
                 <Text className="text-xs font-bold text-muted-foreground">
-                  {clock(pickedLine.startMs)}
+                  {pickedLine.speaker !== undefined
+                    ? `${clock(pickedLine.startMs)}  ${speakerLabel(pickedLine.speaker, speakerNames)}`
+                    : clock(pickedLine.startMs)}
                 </Text>
                 <Text numberOfLines={3} className="text-[15px] leading-6 text-foreground">
                   {pickedLine.text}
@@ -736,6 +998,53 @@ export function NoteView({
                   </View>
                 </View>
               </View>
+            ) : reassigningSpeaker && pickedLine ? (
+              <View className="gap-3 py-2">
+                <Text className="text-[13px] font-bold text-muted-foreground">
+                  이 문장을 말한 사람 고르기
+                </Text>
+                <View className="flex-row flex-wrap gap-2">
+                  {speakerIds.map((s) => {
+                    const current = s === pickedLine.speaker;
+                    return (
+                      <Pressable
+                        key={s}
+                        onPress={() => reassignLineSpeaker(s)}
+                        accessibilityRole="button"
+                        accessibilityState={{ selected: current }}
+                        className={cn(
+                          'h-9 flex-row items-center rounded-full border px-3',
+                          current
+                            ? 'border-primary bg-primary-soft'
+                            : 'border-border bg-background',
+                        )}
+                      >
+                        <Text
+                          className={cn(
+                            'text-[13px]',
+                            current ? 'font-bold text-primary-soft-foreground' : 'text-foreground',
+                          )}
+                        >
+                          {speakerLabel(s, speakerNames)}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                  <Pressable
+                    onPress={() =>
+                      reassignLineSpeaker(
+                        speakerIds.length > 0 ? speakerIds[speakerIds.length - 1]! + 1 : 0,
+                      )
+                    }
+                    accessibilityRole="button"
+                    className="h-9 flex-row items-center gap-1 rounded-full border border-dashed border-border bg-background px-3"
+                  >
+                    <Icon as={PlusIcon} size={13} className="text-muted-foreground" />
+                    <Text className="text-[13px] text-foreground">새 화자</Text>
+                  </Pressable>
+                </View>
+                <SmallButton label="뒤로" onPress={() => setReassigningSpeaker(false)} />
+              </View>
             ) : (
               <View>
                 {pickedLine ? (
@@ -744,6 +1053,14 @@ export function NoteView({
                     label="문장 고치기"
                     hint={onLearnWord ? '고친 고유명사는 내 단어로 제안해요' : undefined}
                     onPress={() => setEditDraft(pickedLine.text)}
+                  />
+                ) : null}
+                {bySpeaker && pickedLine && pickedLine.speaker !== undefined ? (
+                  <Action
+                    icon={UsersIcon}
+                    label="이 문장 화자 바꾸기"
+                    hint={speakerLabel(pickedLine.speaker, speakerNames)}
+                    onPress={() => setReassigningSpeaker(true)}
                   />
                 ) : null}
                 {onMarks && pickedLine ? (

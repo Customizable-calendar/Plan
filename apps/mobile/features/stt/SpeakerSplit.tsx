@@ -16,7 +16,7 @@ import {
 type Step =
   | { kind: 'idle' }
   | { kind: 'downloading'; ratio: number }
-  | { kind: 'finding' }
+  | { kind: 'finding'; ratio: number }
   | { kind: 'done'; speakers: number }
   | { kind: 'error'; message: string };
 
@@ -34,10 +34,13 @@ const COUNTS: { label: string; value?: number }[] = [
 export function SpeakerSplit({
   recordingId,
   segments,
+  denoise = false,
   onSegments,
 }: {
   recordingId?: string;
   segments: SttSegment[];
+  /** 켜 두면 화자 구분 전에 GTCRN 잡음 제거를 먼저 돌려요. */
+  denoise?: boolean;
   onSegments: (segments: SttSegment[]) => void;
 }) {
   const [step, setStep] = useState<Step>({ kind: 'idle' });
@@ -53,8 +56,11 @@ export function SpeakerSplit({
         setStep({ kind: 'downloading', ratio: 0 });
         await downloadSpeakerModel((ratio) => setStep({ kind: 'downloading', ratio }));
       }
-      setStep({ kind: 'finding' });
-      const turns = await findSpeakers(recording, count);
+      setStep({ kind: 'finding', ratio: 0 });
+      const turns = await findSpeakers(recording, count, {
+        denoise,
+        onProgress: (ratio) => setStep({ kind: 'finding', ratio }),
+      });
       const labeled = assignSpeakers(segments, turns);
       onSegments(labeled);
       setStep({ kind: 'done', speakers: new Set(labeled.map((s) => s.speaker)).size });
@@ -68,17 +74,23 @@ export function SpeakerSplit({
       <Text className="text-[13px] font-bold text-muted-foreground">누가 말했는지 나누기</Text>
       {tooLong ? (
         <Text className="text-[13px] leading-5 text-muted-foreground">
-          {MAX_SPEAKER_SECONDS / 60}분 이하 녹음만 나눌 수 있어요.
+          {MAX_SPEAKER_SECONDS / 3600}시간 이하 녹음만 나눌 수 있어요.
         </Text>
       ) : step.kind === 'downloading' ? (
         <Busy label={`화자 구분 모델 받는 중 ${Math.round(step.ratio * 100)}%`} />
       ) : step.kind === 'finding' ? (
-        <Busy label="목소리를 나누는 중이에요" />
+        <Busy
+          label={
+            step.ratio > 0 && step.ratio < 1
+              ? `목소리를 나누는 중 ${Math.round(step.ratio * 100)}%`
+              : '목소리를 나누는 중이에요'
+          }
+        />
       ) : (
         <>
           <Text className="text-[13px] leading-5 text-muted-foreground">
             {step.kind === 'done'
-              ? `${step.speakers}명으로 나눴어요. "화자 1"은 목소리로 나눈 것이라 실제 이름은 몰라요.`
+              ? `${step.speakers}명으로 나눴어요. 화자 표를 누르면 이름을 붙이거나 같은 사람끼리 합칠 수 있어요.`
               : `녹음 원본으로 이 기기 안에서 목소리를 나눠요.${speakerModelReady() ? '' : ' 처음엔 모델(45MB)을 받아요.'}`}
           </Text>
           <View className="flex-row flex-wrap gap-2">
