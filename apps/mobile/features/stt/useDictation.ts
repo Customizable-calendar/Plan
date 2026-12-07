@@ -5,10 +5,13 @@ import {
   type Dictation,
   type DictationOptions,
   MAX_SECONDS,
+  releaseStt,
   resumeLeftover,
   type SttResult,
   startDictation,
+  type TranscribeJob,
   transcribeRecording,
+  transcribeRecordingJob,
 } from './engine';
 import { SttError } from './errors';
 import type { SttModel } from './models';
@@ -27,7 +30,8 @@ export type DictationState =
       paused: boolean;
     }
   | { phase: 'transcribing'; ratio: number; refining?: boolean }
-  | { phase: 'done'; result: SttResult }
+  /** id: 한 번의 받아쓰기 세션 번호(뒤에서 정밀 보정이 끝나도 같은 노트를 갱신해요), refining: 뒤에서 정밀 보정 진행률 */
+  | { phase: 'done'; id: number; result: SttResult; refining?: { ratio: number } }
   | { phase: 'error'; message: string };
 
 const messageOf = (e: unknown) =>
@@ -38,6 +42,7 @@ const KEEP_AWAKE_TAG = 'stt';
 /**
  * 녹음 버튼 하나로 쓰는 받아쓰기 훅이에요. 편집기(A) 녹음 버튼도 이걸 쓰면 돼요.
  * start() → 말하기(state.preview에 바로, 조각마다 state.partial에 글이 늘어나요) → finish() → state.result.text
+ * 2단계 정밀 보정이 켜져 있으면 빠른 결과를 먼저 보여 주고(done) 뒤에서 정밀 모델로 보정한 뒤 글만 교체해요.
  * resume(): 앱이 꺼져서 다 못 받아쓴 녹음을 이어서 받아써요(leftoverSeconds()로 있는지 봐요).
  * onDone: 받아쓰기가 끝나면 결과로 한 번 불러요. (최대 길이에서 알아서 끝나도요)
  * options.words: 사용자가 자주 쓰는 말. 녹음을 시작할 때의 값을 써요.
@@ -49,6 +54,8 @@ export function useDictation(
 ) {
   const [state, setState] = useState<DictationState>({ phase: 'idle' });
   const current = useRef<Dictation | null>(null);
+  const refineJob = useRef<{ id: number; job: TranscribeJob } | null>(null);
+  const resultSeq = useRef(0);
   const done = useRef(onDone);
   const latest = useRef(options);
   useEffect(() => {
@@ -56,7 +63,45 @@ export function useDictation(
     latest.current = options;
   });
 
+  const cancelRefine = useCallback(async () => {
+    const active = refineJob.current;
+    refineJob.current = null;
+    if (active) await active.job.cancel().catch(() => {});
+    setState((prev) =>
+      prev.phase === 'done' && prev.refining ? { ...prev, refining: undefined } : prev,
+    );
+  }, []);
+
+  /** 완료된 결과 화면을 유지한 채 뒤에서 정밀 보정 작업을 돌리고, 끝나면 결과만 교체해요. */
+  const runBackgroundRefine = useCallback((id: number, job: TranscribeJob) => {
+    refineJob.current = { id, job };
+    void job.promise
+      .then((refined) => {
+        if (refineJob.current?.id !== id) return;
+        refineJob.current = null;
+        if (!refined) {
+          setState((prev) =>
+            prev.phase === 'done' && prev.id === id ? { ...prev, refining: undefined } : prev,
+          );
+          return;
+        }
+        setState((prev) =>
+          prev.phase === 'done' && prev.id === id ? { phase: 'done', id, result: refined } : prev,
+        );
+        done.current?.(refined);
+      })
+      .catch(() => {
+        // 정밀 보정이 실패해도 이미 보여 준 빠른 결과를 그대로 유지해요.
+        if (refineJob.current?.id !== id) return;
+        refineJob.current = null;
+        setState((prev) =>
+          prev.phase === 'done' && prev.id === id ? { ...prev, refining: undefined } : prev,
+        );
+      });
+  }, []);
+
   const start = useCallback(async () => {
+    await cancelRefine();
     try {
       current.current = await startDictation(model, latest.current);
       setState({
@@ -71,31 +116,60 @@ export function useDictation(
     } catch (e) {
       setState({ phase: 'error', message: messageOf(e) });
     }
-  }, [model]);
+  }, [cancelRefine, model]);
 
   const transcribe = useCallback(
     async (work: (onProgress: (ratio: number) => void) => Promise<SttResult>, refining = false) => {
+      await cancelRefine();
       setState({ phase: 'transcribing', ratio: 0, refining });
       try {
         const result = await work((ratio) => setState({ phase: 'transcribing', ratio, refining }));
-        setState({ phase: 'done', result });
+        const id = ++resultSeq.current;
+        setState({ phase: 'done', id, result });
         done.current?.(result);
       } catch (e) {
         setState({ phase: 'error', message: messageOf(e) });
       }
     },
-    [],
+    [cancelRefine],
   );
 
   const finish = useCallback(async () => {
     const dictation = current.current;
     if (!dictation) return;
     current.current = null;
-    const refining = Boolean(
-      latest.current.refineModel && latest.current.refineModel.id !== model.id,
-    );
-    await transcribe((onProgress) => dictation.finish(onProgress), refining);
-  }, [model.id, transcribe]);
+    await cancelRefine();
+    setState({ phase: 'transcribing', ratio: 0 });
+    try {
+      const fast = await dictation.finish((ratio) => setState({ phase: 'transcribing', ratio }));
+      const id = ++resultSeq.current;
+      const willRefine = dictation.canRefine();
+      setState({
+        phase: 'done',
+        id,
+        result: fast,
+        ...(willRefine ? { refining: { ratio: 0 } } : {}),
+      });
+      done.current?.(fast);
+      if (willRefine) {
+        const job = dictation.refine((ratio) =>
+          setState((prev) =>
+            prev.phase === 'done' && prev.id === id ? { ...prev, refining: { ratio } } : prev,
+          ),
+        );
+        if (job) runBackgroundRefine(id, job);
+        else {
+          dictation.discardRefine();
+          setState((prev) =>
+            prev.phase === 'done' && prev.id === id ? { ...prev, refining: undefined } : prev,
+          );
+        }
+      }
+    } catch (e) {
+      dictation.discardRefine();
+      setState({ phase: 'error', message: messageOf(e) });
+    }
+  }, [cancelRefine, runBackgroundRefine]);
 
   const resume = useCallback(
     () => transcribe((onProgress) => resumeLeftover(model, onProgress, latest.current)),
@@ -114,6 +188,52 @@ export function useDictation(
     [model, transcribe],
   );
 
+  /**
+   * 이미 보고 있는 받아쓰기 결과 화면을 그대로 둔 채 뒤에서 정밀 모델로 다시 받아써요.
+   * baseResult를 넘기면 지난 기록을 연 상태에서도 곧바로 결과 화면 + 상단 보정 배너로 전환해요.
+   */
+  const refine = useCallback(
+    async (recording: Recording, targetModel: SttModel, baseResult?: SttResult) => {
+      await cancelRefine();
+      let id = resultSeq.current;
+      if (baseResult) {
+        id = ++resultSeq.current;
+        setState({ phase: 'done', id, result: baseResult, refining: { ratio: 0 } });
+      } else {
+        setState((prev) => {
+          if (prev.phase !== 'done') return prev;
+          id = prev.id;
+          return { ...prev, refining: { ratio: 0 } };
+        });
+      }
+      let cancelled = false;
+      let inner: TranscribeJob | null = null;
+      const wrapped: TranscribeJob = {
+        promise: (async () => {
+          // SenseVoice(240MB)가 열려 있으면 먼저 내려 메모리를 확보해요.
+          await releaseStt();
+          if (cancelled) return null;
+          inner = transcribeRecordingJob(
+            targetModel,
+            recording,
+            (ratio) =>
+              setState((prev) =>
+                prev.phase === 'done' && prev.id === id ? { ...prev, refining: { ratio } } : prev,
+              ),
+            latest.current,
+          );
+          return inner.promise;
+        })(),
+        async cancel() {
+          cancelled = true;
+          await inner?.cancel().catch(() => {});
+        },
+      };
+      runBackgroundRefine(id, wrapped);
+    },
+    [cancelRefine, runBackgroundRefine],
+  );
+
   /** 잠시 멈추거나 이어서 녹음해요. */
   const togglePause = useCallback(() => {
     const d = current.current;
@@ -123,12 +243,16 @@ export function useDictation(
   }, []);
 
   const cancel = useCallback(async () => {
+    await cancelRefine();
     await current.current?.cancel();
     current.current = null;
     setState({ phase: 'idle' });
-  }, []);
+  }, [cancelRefine]);
 
-  const reset = useCallback(() => setState({ phase: 'idle' }), []);
+  const reset = useCallback(() => {
+    void cancelRefine();
+    setState({ phase: 'idle' });
+  }, [cancelRefine]);
 
   // 녹음하는 동안 시간과 받아쓴 글을 올리고, 최대 길이가 되면 알아서 끝내요.
   const recording = state.phase === 'recording';
@@ -153,16 +277,25 @@ export function useDictation(
     return () => clearInterval(timer);
   }, [recording, finish]);
 
-  // 녹음하고 받아쓰는 동안 화면이 꺼지지 않게 해요. 꺼지면 녹음이 멈출 수 있어요.
-  const busy = recording || state.phase === 'transcribing';
+  // 녹음하고 받아쓰거나 뒤에서 정밀 보정하는 동안 화면이 꺼지지 않게 해요.
+  const busy =
+    recording ||
+    state.phase === 'transcribing' ||
+    (state.phase === 'done' && Boolean(state.refining));
   useEffect(() => {
     if (!busy) return;
     activateKeepAwakeAsync(KEEP_AWAKE_TAG).catch(() => {});
     return () => void deactivateKeepAwake(KEEP_AWAKE_TAG).catch(() => {});
   }, [busy]);
 
-  // 화면을 나가면 녹음을 버려요.
-  useEffect(() => () => void current.current?.cancel(), []);
+  // 화면을 나가면 녹음과 진행 중인 정밀 보정을 정리해요.
+  useEffect(
+    () => () => {
+      void current.current?.cancel();
+      void refineJob.current?.job.cancel();
+    },
+    [],
+  );
 
-  return { state, start, finish, resume, again, togglePause, cancel, reset };
+  return { state, start, finish, resume, again, refine, cancelRefine, togglePause, cancel, reset };
 }

@@ -266,8 +266,8 @@ function Recorder({
     void setKeepAudio(on);
   };
 
-  // SenseVoice로 실시간 녹음 뒤 turbo-ko로 자동 정밀 보정(2단계) 설정
-  const [twoPass, setTwoPassState] = useState(true);
+  // SenseVoice로 실시간 녹음 뒤 뒤에서 turbo-ko로 자동 정밀 보정(2단계) 설정. 기본은 꺼져 있어요.
+  const [twoPass, setTwoPassState] = useState(false);
   useEffect(() => {
     twoPassEnabled().then(setTwoPassState, () => {});
   }, []);
@@ -279,36 +279,36 @@ function Recorder({
   const turboModel = turboRow?.downloaded ? turboRow.model : undefined;
   const refineModel = model.id === 'sensevoice' && twoPass ? turboModel : undefined;
 
-  const { state, start, finish, resume, again, togglePause, cancel, reset } = useDictation(
-    model,
-    findCards,
-    { words, keepAudio, refineModel },
-  );
+  const { state, start, finish, resume, again, refine, cancelRefine, togglePause, cancel, reset } =
+    useDictation(model, findCards, { words, keepAudio, refineModel });
 
   // 녹음 중 북마크와 메모(녹음 시작부터 ms). 새로 녹음하면 비워요.
   const [marks, setMarks] = useState<Mark[]>([]);
-  // 화자를 나누면 받아쓴 덩어리에 화자가 붙어요. 결과가 바뀌면(key) 처음 받아쓴 걸로 돌아가요.
-  const resultKey =
-    state.phase === 'done' ? `${state.result.durationMs}:${state.result.text.length}` : '';
+  // 한 번의 받아쓰기 세션 번호예요. 뒤에서 정밀 보정이 끝나 글이 바뀌어도 같은 노트와 화면을 유지해요.
+  const resultKey = state.phase === 'done' ? String(state.id) : '';
+  const segmentVersion = state.phase === 'done' ? `${state.id}:${state.result.modelId ?? ''}` : '';
   const [labeled, setLabeled] = useState<{ key: string; segments: SttSegment[] } | null>(null);
 
   const segmentsNow =
     state.phase === 'done'
-      ? labeled?.key === resultKey
+      ? labeled?.key === segmentVersion
         ? labeled.segments
         : state.result.segments
       : null;
-  // 받아쓰기가 끝나면 기록(stt_notes)으로 남겨요. 같은 결과면 같은 기록을 고쳐 써요.
+  // 받아쓰기가 끝나면 기록(stt_notes)으로 남겨요. 같은 결과(또는 정밀 보정 후 갱신)면 같은 기록을 고쳐 써요.
   const noteRef = useRef<{ key: string; id: string; createdAt: string } | null>(null);
+  const pendingNoteRef = useRef<{ id: string; createdAt: string } | null>(null);
   const doneResult = state.phase === 'done' ? state.result : null;
   useEffect(() => {
     if (!doneResult || !segmentsNow || !doneResult.text.trim()) return;
     if (noteRef.current?.key !== resultKey) {
+      const reused = pendingNoteRef.current;
+      pendingNoteRef.current = null;
       const now = new Date();
       noteRef.current = {
         key: resultKey,
-        id: `stt-note-${now.getTime()}`,
-        createdAt: now.toISOString(),
+        id: reused?.id ?? `stt-note-${now.getTime()}`,
+        createdAt: reused?.createdAt ?? now.toISOString(),
       };
     }
     const { id, createdAt } = noteRef.current;
@@ -328,18 +328,25 @@ function Recorder({
   const [opened, setOpened] = useState<SttNote | null>(null);
 
   const begin = (run: () => void) => {
+    pendingNoteRef.current = null;
     setFound(null);
     setLeft(null); // 새로 받아쓰면 남은 녹음은 지워져요.
     setMarks([]);
     run();
   };
 
-  const refineRecordingById = (recordingId?: string) => {
+  const refineRecordingById = (recordingId?: string, fromNote?: SttNote) => {
     if (!recordingId || !turboModel) return;
     const rec = listRecordings().find((r) => r.id === recordingId);
     if (!rec) return;
-    setOpened(null);
-    begin(() => void again(rec, turboModel));
+    if (fromNote) {
+      pendingNoteRef.current = { id: fromNote.id, createdAt: fromNote.createdAt };
+      setOpened(null);
+      setMarks(fromNote.marks);
+      void refine(rec, turboModel, resultOfNote(fromNote));
+      return;
+    }
+    void refine(rec, turboModel);
   };
 
   if (opened)
@@ -358,7 +365,7 @@ function Recorder({
         }}
         onRefine={
           turboModel && opened.recordingId && opened.modelId !== turboModel.id
-            ? () => refineRecordingById(opened.recordingId)
+            ? () => refineRecordingById(opened.recordingId, opened)
             : undefined
         }
         onNew={() => setOpened(null)}
@@ -370,11 +377,12 @@ function Recorder({
       <NoteView
         key={resultKey}
         result={state.result}
-        segments={labeled?.key === resultKey ? labeled.segments : state.result.segments}
+        segments={labeled?.key === segmentVersion ? labeled.segments : state.result.segments}
         marks={marks}
         found={found}
+        refining={state.refining}
         onCards={(cards: Card[], byAi?: boolean) => setFound({ kind: 'found', cards, byAi })}
-        onSegments={(next) => setLabeled({ key: resultKey, segments: next })}
+        onSegments={(next) => setLabeled({ key: segmentVersion, segments: next })}
         onRefine={
           turboModel &&
           state.result.recordingId &&
@@ -382,6 +390,7 @@ function Recorder({
             ? () => refineRecordingById(state.result.recordingId)
             : undefined
         }
+        onCancelRefine={() => void cancelRefine()}
         onNew={() => {
           setFound(null);
           setMarks([]);
