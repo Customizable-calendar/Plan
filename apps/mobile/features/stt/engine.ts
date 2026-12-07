@@ -1,4 +1,4 @@
-import { punctuateSpoken } from '@noteapp/extractor';
+import { enhanceSpeechPcm, punctuateSpoken } from '@noteapp/extractor';
 import { NativeModules, PermissionsAndroid, Platform, TurboModuleRegistry } from 'react-native';
 
 import { FileMode } from 'expo-file-system';
@@ -16,8 +16,10 @@ import {
 import { SttError } from './errors';
 import { isDownloaded, modelFile, PREVIEW_MODEL, type SttModel } from './models';
 import {
+  listRecordings,
   type Recording,
   type RecordingWriter,
+  removeRecording,
   startRecordingFile,
   WAV_HEADER_BYTES,
 } from './recordings';
@@ -111,13 +113,20 @@ export interface SttResult {
   durationMs: number;
   /** 녹음 원본을 남겼으면 그 녹음 id(recordings.ts) */
   recordingId?: string;
+  /** 실제로 최종 결과를 만든 모델 id (2단계 정밀 보정 시 정밀 모델 id) */
+  modelId?: SttModel['id'];
 }
 
 export interface DictationOptions {
-  /** 사용자가 자주 쓰는 말(해시태그·카테고리 이름 등). 예시로 줘서 더 맞게 받아써요. */
+  /** 사용자가 자주 쓰는 말(사람 카드·해시태그·문서 제목 등). 예시로 줘서 더 맞게 받아써요. */
   words?: string[];
   /** 녹음 원본을 WAV로 이 기기에 남길지(recordings.ts) */
   keepAudio?: boolean;
+  /**
+   * 2단계 온디바이스 정밀 보정 모델(예: SenseVoice로 실시간 녹음 → 끝나면 turbo-ko로 자동 재전사).
+   * keepAudio가 꺼져 있으면 정밀 보정용 임시 WAV는 끝나자마자 자동으로 지워요.
+   */
+  refineModel?: SttModel;
 }
 
 export interface Dictation {
@@ -345,17 +354,19 @@ function previewSegments(
 async function speechOnly(
   chunk: Chunk,
 ): Promise<{ pcm: Uint8Array; offsetMs: number; sure: boolean } | null> {
-  const spans = await speechIn(chunk.pcm);
+  // 하이패스 필터 + 말소리 음량 정규화를 먼저 적용해 작은 목소리도 VAD·STT가 잘 잡아요.
+  const enhanced = enhanceSpeechPcm(chunk.pcm);
+  const spans = await speechIn(enhanced);
   if (spans !== null && spans.length > 0) {
-    const kept = keepSpeech(chunk.pcm, chunk.offsetMs, spans);
+    const kept = keepSpeech(enhanced, chunk.offsetMs, spans);
     if (kept) return { ...kept, sure: true };
   }
-  return chunk.silent ? null : { pcm: chunk.pcm, offsetMs: chunk.offsetMs, sure: false };
+  return chunk.silent ? null : { pcm: enhanced, offsetMs: chunk.offsetMs, sure: false };
 }
 
 /** 30초가 되도록 쉬는 곳이 없을 때 말소리 감지로 말이 끊기지 않는 곳을 찾아요. */
 async function findGap(pcm: Uint8Array, minBytes: number): Promise<number | null> {
-  const spans = await speechIn(pcm);
+  const spans = await speechIn(enhanceSpeechPcm(pcm));
   return spans === null ? null : cutAtGap(spans, pcm.length, minBytes);
 }
 
@@ -510,7 +521,8 @@ function createTranscriber(
       if (busy()) return null;
       try {
         const previous = [...segments.map((s) => s.text), ...before];
-        const job = ctx.transcribeData(toArrayBuffer(pcm), {
+        const enhanced = enhanceSpeechPcm(pcm);
+        const job = ctx.transcribeData(toArrayBuffer(enhanced), {
           language: 'ko',
           prompt: promptFor(previous, words),
           // 미리보기는 후보 1개(greedy), 온도 재시도 없음으로 가장 빠르게 돌려요.
@@ -627,9 +639,9 @@ export async function startDictation(
   let confirmed = 0;
   const chunker = createChunker(
     (chunk) => {
-      const end = Math.round((chunk.offsetMs / 1000) * BYTES_PER_SECOND) + chunk.pcm.length;
+      const start = Math.round((chunk.offsetMs / 1000) * BYTES_PER_SECOND);
+      const end = start + chunk.pcm.length;
       // 이 조각을 녹음하는 동안 미리 받아써서 보여 준 글(회색 글). 못 알아들으면 이걸 남겨요.
-      const start = chunker.emittedBytes() - chunk.pcm.length;
       const hint = preview.base === start ? previewText(preview) : '';
       let sure = true;
       // 조용한 조각은 받아쓰지 않아요(없는 말을 지어내지 않게).
@@ -653,9 +665,14 @@ export async function startDictation(
   let stopped = false;
   let paused = false;
   let level = 0;
-  // 원본을 남기기로 했으면 들어오는 소리를 그대로 WAV에 이어 써요. 못 열면 원본 없이 받아써요.
+  const refineModel =
+    options.refineModel && options.refineModel.id !== model.id && isDownloaded(options.refineModel)
+      ? options.refineModel
+      : undefined;
+  const tempAudioForRefine = Boolean(refineModel && !options.keepAudio);
+  // 원본을 남기거나 2단계 정밀 보정이 켜져 있으면 들어오는 소리를 그대로 WAV에 이어 써요.
   let original: RecordingWriter | null = null;
-  if (options.keepAudio) {
+  if (options.keepAudio || refineModel) {
     try {
       original = startRecordingFile(Date.now());
     } catch {
@@ -760,12 +777,56 @@ export async function startDictation(
         }
         // 원본은 받아쓰기가 실패해도 남겨요. 나중에 다시 받아쓸 수 있어요.
         original?.finish();
+
+        // 2단계 온디바이스 정밀 보정: 빠른 모델(SenseVoice)을 먼저 내려 메모리를 확보한 뒤
+        // 한국어 정밀 모델(turbo-ko)로 전체 녹음 WAV를 다시 받아써요.
+        if (refineModel && original) {
+          const savedId = original.id;
+          const fallback = [...segments];
+          await transcriber.cancel();
+          clearSession();
+          updateKeepAlive('받아쓰기 정밀 보정 중', '한국어 정밀 모델로 다시 다듬고 있어요.');
+          const rec = listRecordings().find((r) => r.id === savedId);
+          if (rec) {
+            try {
+              // SenseVoice(240MB)를 닫아 메모리를 비운 뒤 turbo-ko(547MB)를 열어요.
+              await releaseStt();
+              const refined = await transcribeRecording(refineModel, rec, onProgress, {
+                words: options.words,
+              });
+              if (tempAudioForRefine) {
+                removeRecording(rec.id);
+                return {
+                  text: refined.text,
+                  segments: refined.segments,
+                  durationMs: refined.durationMs,
+                  modelId: refineModel.id,
+                };
+              }
+              return { ...refined, modelId: refineModel.id };
+            } catch {
+              if (tempAudioForRefine) removeRecording(rec.id);
+              if (fallback.length > 0) {
+                return {
+                  ...resultOf(fallback, Math.round((total / BYTES_PER_SECOND) * 1000)),
+                  modelId: model.id,
+                  ...(!tempAudioForRefine ? { recordingId: savedId } : {}),
+                };
+              }
+              throw new SttError(
+                '정밀 보정 중에 문제가 생겼어요. 남긴 녹음이나 기본 모델로 다시 해 주세요.',
+              );
+            }
+          }
+        }
+
         chunker.flush();
         await transcriber.idle(onProgress);
         clearSession();
         return {
           ...resultOf(segments, Math.round((total / BYTES_PER_SECOND) * 1000)),
-          ...(original ? { recordingId: original.id } : {}),
+          modelId: model.id,
+          ...(original && !tempAudioForRefine ? { recordingId: original.id } : {}),
         };
       } finally {
         stopKeepAlive();
@@ -926,6 +987,7 @@ export async function transcribeRecording(
     return {
       ...resultOf(segments, Math.round((total / BYTES_PER_SECOND) * 1000)),
       recordingId: recording.id,
+      modelId: model.id,
     };
   } finally {
     release();

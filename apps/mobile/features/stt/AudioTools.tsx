@@ -4,6 +4,7 @@ import {
   MicIcon,
   RefreshCwIcon,
   Share2Icon,
+  SparklesIcon,
   Trash2Icon,
   type LucideIcon,
 } from 'lucide-react-native';
@@ -22,6 +23,7 @@ import {
   removeRecording,
 } from './recordings';
 import { shareFile } from './share';
+import { SmallButton } from './SmallButton';
 
 // 받아쓰기 화면 아래 도구들이에요. 디자인 시스템처럼 상자 없이 위쪽 구분선으로 나눠요.
 
@@ -164,6 +166,49 @@ export function KeepAudioToggle({
       onPress={() => onChange(!on)}
       right={
         <Switch checked={on} onCheckedChange={onChange} accessibilityLabel="녹음 원본 남기기" />
+      }
+    />
+  );
+}
+
+/** 2단계 온디바이스 정밀 보정(SenseVoice 실시간 → 종료 후 turbo-ko 자동 재전사) */
+export function TwoPassToggle({
+  ready,
+  downloading,
+  on,
+  onChange,
+  onDownload,
+}: {
+  ready: boolean;
+  downloading: boolean;
+  on: boolean;
+  onChange: (on: boolean) => void;
+  onDownload: () => void;
+}) {
+  if (!ready) {
+    return (
+      <ToolRow
+        icon={SparklesIcon}
+        label="녹음 후 정밀 보정 (2단계)"
+        hint="한국어 정밀 모델(547MB)을 함께 받으면 녹음 중엔 빠르게 보여주고 끝나면 자동으로 정확하게 다시 써요."
+        right={
+          <SmallButton
+            label={downloading ? '받는 중' : '모델 받기'}
+            primary={!downloading}
+            onPress={onDownload}
+          />
+        }
+      />
+    );
+  }
+  return (
+    <ToolRow
+      icon={SparklesIcon}
+      label="녹음 후 정밀 보정 (2단계)"
+      hint="녹음 중엔 빠르게 보여주고, 끝나면 한국어 정밀 모델로 이 기기 안에서 자동 보정해요."
+      onPress={() => onChange(!on)}
+      right={
+        <Switch checked={on} onCheckedChange={onChange} accessibilityLabel="녹음 후 정밀 보정" />
       }
     />
   );

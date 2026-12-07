@@ -1,3 +1,4 @@
+import { extractPersonalVocabulary } from '@noteapp/extractor';
 import type { Card, SttNote } from '@noteapp/shared';
 import {
   BottomSheet,
@@ -16,11 +17,19 @@ import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } fro
 import { Platform, Pressable, ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { findCardsFromTranscript } from '@/features/cards';
+import { findCardsFromTranscript, listCards } from '@/features/cards';
+import { listAllDocuments } from '@/lib/documents';
 import { listTagCategories } from '@/lib/tag-categories';
 import { hasKeepAlive } from '@/modules/stt-native';
 
-import { ImportAudio, KeepAudioToggle, LevelBar, MicCheck, RecordingList } from './AudioTools';
+import {
+  ImportAudio,
+  KeepAudioToggle,
+  LevelBar,
+  MicCheck,
+  RecordingList,
+  TwoPassToggle,
+} from './AudioTools';
 import {
   discardLeftover,
   leftoverSeconds,
@@ -32,7 +41,13 @@ import {
 import type { SttModel, SttModelId } from './models';
 import { type Mark, NoteView } from './NoteView';
 import { listSttNotes, noteFromResult, removeSttNote, resultOfNote, saveSttNote } from './notes';
-import { keepAudioEnabled, setKeepAudio } from './recordings';
+import {
+  keepAudioEnabled,
+  listRecordings,
+  setKeepAudio,
+  setTwoPass,
+  twoPassEnabled,
+} from './recordings';
 import { SmallButton } from './SmallButton';
 import type { Found } from './TranscriptAi';
 import { useDictation } from './useDictation';
@@ -94,7 +109,18 @@ function SttMain() {
     </View>
   );
 
-  if (available && model) return <Recorder key={model.id} model={model} models={models} />;
+  const turboRow = rows.find((r) => r.model.id === 'turbo-ko');
+
+  if (available && model)
+    return (
+      <Recorder
+        key={model.id}
+        model={model}
+        turboRow={turboRow}
+        onDownloadTurbo={() => turboRow && download(turboRow.model)}
+        models={models}
+      />
+    );
   return (
     <ScrollView
       className="flex-1 bg-background"
@@ -179,7 +205,17 @@ function ModelItem({
   );
 }
 
-function Recorder({ model, models }: { model: SttModel; models: ReactNode }) {
+function Recorder({
+  model,
+  turboRow,
+  onDownloadTurbo,
+  models,
+}: {
+  model: SttModel;
+  turboRow?: ModelRow;
+  onDownloadTurbo: () => void;
+  models: ReactNode;
+}) {
   const insets = useSafeAreaInsets();
   const [found, setFound] = useState<Found | null>(null);
   // 앱이 꺼져서 다 못 받아쓴 녹음(초). 없으면 null
@@ -197,11 +233,20 @@ function Recorder({ model, models }: { model: SttModel; models: ReactNode }) {
     }
   }, []);
 
-  // 내 해시태그 카테고리 이름과 태그를 받아쓰기 예시로 줘서 내가 쓰는 말을 더 맞게 받아써요.
+  // 사람 카드 이름, 해시태그 카테고리·태그, 최근 문서 제목을 개인 단어 사전으로 넣어 고유명사 인식률을 높여요.
   const [words, setWords] = useState<string[]>([]);
   useEffect(() => {
-    listTagCategories()
-      .then((categories) => setWords(categories.flatMap((c) => [c.name, ...c.tags])))
+    Promise.all([
+      listCards().catch(() => [] as Card[]),
+      listTagCategories().catch(() => []),
+      listAllDocuments().catch(() => []),
+    ])
+      .then(([cards, categories, docs]) => {
+        const personNames = cards.filter((c) => c.type === 'person').map((c) => c.title);
+        const tagNames = categories.flatMap((c) => [c.name, ...c.tags]);
+        const docTitles = docs.slice(0, 20).map((d) => d.title);
+        setWords(extractPersonalVocabulary({ personNames, tagNames, docTitles }));
+      })
       .catch(() => {});
   }, []);
 
@@ -221,10 +266,23 @@ function Recorder({ model, models }: { model: SttModel; models: ReactNode }) {
     void setKeepAudio(on);
   };
 
+  // SenseVoice로 실시간 녹음 뒤 turbo-ko로 자동 정밀 보정(2단계) 설정
+  const [twoPass, setTwoPassState] = useState(true);
+  useEffect(() => {
+    twoPassEnabled().then(setTwoPassState, () => {});
+  }, []);
+  const toggleTwoPass = (on: boolean) => {
+    setTwoPassState(on);
+    void setTwoPass(on);
+  };
+
+  const turboModel = turboRow?.downloaded ? turboRow.model : undefined;
+  const refineModel = model.id === 'sensevoice' && twoPass ? turboModel : undefined;
+
   const { state, start, finish, resume, again, togglePause, cancel, reset } = useDictation(
     model,
     findCards,
-    { words, keepAudio },
+    { words, keepAudio, refineModel },
   );
 
   // 녹음 중 북마크와 메모(녹음 시작부터 ms). 새로 녹음하면 비워요.
@@ -261,7 +319,7 @@ function Recorder({ model, models }: { model: SttModel; models: ReactNode }) {
         result: doneResult,
         segments: segmentsNow,
         marks,
-        modelId: model.id,
+        modelId: doneResult.modelId ?? model.id,
       }),
     ).catch(() => {});
   }, [doneResult, segmentsNow, marks, resultKey, model.id]);
@@ -274,6 +332,14 @@ function Recorder({ model, models }: { model: SttModel; models: ReactNode }) {
     setLeft(null); // 새로 받아쓰면 남은 녹음은 지워져요.
     setMarks([]);
     run();
+  };
+
+  const refineRecordingById = (recordingId?: string) => {
+    if (!recordingId || !turboModel) return;
+    const rec = listRecordings().find((r) => r.id === recordingId);
+    if (!rec) return;
+    setOpened(null);
+    begin(() => void again(rec, turboModel));
   };
 
   if (opened)
@@ -290,6 +356,11 @@ function Recorder({ model, models }: { model: SttModel; models: ReactNode }) {
           setOpened(updated);
           void saveSttNote(updated).catch(() => {});
         }}
+        onRefine={
+          turboModel && opened.recordingId && opened.modelId !== turboModel.id
+            ? () => refineRecordingById(opened.recordingId)
+            : undefined
+        }
         onNew={() => setOpened(null)}
       />
     );
@@ -304,6 +375,11 @@ function Recorder({ model, models }: { model: SttModel; models: ReactNode }) {
         found={found}
         onCards={(cards: Card[], byAi?: boolean) => setFound({ kind: 'found', cards, byAi })}
         onSegments={(next) => setLabeled({ key: resultKey, segments: next })}
+        onRefine={
+          turboModel && state.result.recordingId && model.id !== turboModel.id && !refineModel
+            ? () => refineRecordingById(state.result.recordingId)
+            : undefined
+        }
         onNew={() => {
           setFound(null);
           setMarks([]);
@@ -346,7 +422,9 @@ function Recorder({ model, models }: { model: SttModel; models: ReactNode }) {
         {state.phase === 'transcribing' ? (
           <View className="gap-2">
             <Text className="text-[15px] font-bold text-foreground">
-              남은 부분 받아쓰는 중 {Math.round(state.ratio * 100)}%
+              {state.refining
+                ? `한국어 정밀 모델로 다시 다듬는 중 ${Math.round(state.ratio * 100)}%`
+                : `남은 부분 받아쓰는 중 ${Math.round(state.ratio * 100)}%`}
             </Text>
             <Progress value={Math.round(state.ratio * 100)} className="h-1" />
           </View>
@@ -367,6 +445,15 @@ function Recorder({ model, models }: { model: SttModel; models: ReactNode }) {
             <View>
               <MicCheck />
               <ImportAudio onImported={(recording) => begin(() => void again(recording))} />
+              {model.id === 'sensevoice' && turboRow ? (
+                <TwoPassToggle
+                  ready={turboRow.downloaded}
+                  downloading={turboRow.progress !== undefined}
+                  on={twoPass}
+                  onChange={toggleTwoPass}
+                  onDownload={onDownloadTurbo}
+                />
+              ) : null}
               <KeepAudioToggle on={keepAudio} onChange={toggleKeepAudio} />
               <RecordingList
                 refreshKey={`${state.phase}:${keepAudio}`}

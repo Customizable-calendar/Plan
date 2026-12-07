@@ -8,6 +8,7 @@ import {
   ClockIcon,
   CopyIcon,
   PlayIcon,
+  RefreshCwIcon,
   type LucideIcon,
 } from 'lucide-react-native';
 import { useMemo, useState } from 'react';
@@ -43,6 +44,7 @@ export function NoteView({
   found,
   onCards,
   onSegments,
+  onRefine,
   onNew,
 }: {
   result: SttResult;
@@ -52,6 +54,8 @@ export function NoteView({
   found: Found | null;
   onCards: (cards: Card[], byAi?: boolean) => void;
   onSegments: (segments: SttSegment[]) => void;
+  /** 저장된 녹음 원본이 있을 때 한국어 정밀 모델(turbo-ko)로 한 번 더 받아써요. */
+  onRefine?: () => void;
   onNew: () => void;
 }) {
   const [tab, setTab] = useState('text');
@@ -172,6 +176,14 @@ export function NoteView({
                   ).catch(() => {})
                 }
               />
+              {recording && onRefine ? (
+                <Action
+                  icon={RefreshCwIcon}
+                  label="정밀 모델로 다시 받아쓰기"
+                  hint="한국어 특화"
+                  onPress={onRefine}
+                />
+              ) : null}
               <SpeakerSplit
                 recordingId={result.recordingId}
                 segments={result.segments}
