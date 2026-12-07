@@ -1,5 +1,5 @@
 // stt_transforms, stt_notes 행(snake_case) ↔ 앱 SttTransform, SttNote(camelCase). (담당: B)
-import type { SttMark, SttNote, SttNoteSegment, SttTransform } from '../../types';
+import type { SpeakerNames, SttMark, SttNote, SttNoteSegment, SttTransform } from '../../types';
 import type { Json, Tables, TablesInsert } from '../database.types';
 
 export type SttTransformRow = Tables<'stt_transforms'>;
@@ -61,6 +61,18 @@ function marksOf(value: unknown): SttMark[] {
   });
 }
 
+/** {"0": "민성"} 꼴 jsonb에서 숫자 키와 빈 글이 아닌 이름만 남겨요. */
+function speakerNamesOf(value: unknown): SpeakerNames {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  const names: SpeakerNames = {};
+  for (const [key, name] of Object.entries(value as Record<string, unknown>)) {
+    const n = Number(key);
+    if (Number.isInteger(n) && n >= 0 && typeof name === 'string' && name.trim())
+      names[n] = name.trim();
+  }
+  return names;
+}
+
 export function toSttNote(row: SttNoteRow): SttNote {
   const note: SttNote = {
     id: row.id,
@@ -75,6 +87,8 @@ export function toSttNote(row: SttNoteRow): SttNote {
   // 없는 값은 칸을 아예 만들지 않아요. 앱 타입에서 선택 항목(?)이라서요.
   if (row.recording_id !== null) note.recordingId = row.recording_id;
   if (row.model_id !== null) note.modelId = row.model_id;
+  const names = speakerNamesOf(row.speaker_names);
+  if (Object.keys(names).length > 0) note.speakerNames = names;
   return note;
 }
 
@@ -88,6 +102,7 @@ export function toSttNoteInsert(note: SttNote): SttNoteInsert {
     duration_ms: Math.max(0, Math.round(note.durationMs)),
     recording_id: note.recordingId ?? null,
     model_id: note.modelId ?? null,
+    speaker_names: (note.speakerNames ?? {}) as NonNullable<Json>,
     created_at: note.createdAt,
     updated_at: note.updatedAt,
   };

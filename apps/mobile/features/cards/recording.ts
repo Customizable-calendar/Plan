@@ -79,3 +79,38 @@ export async function addCardFromLine(
   await putCards(out);
   return out;
 }
+
+/**
+ * 받아쓰기 화자 이름으로 사람 카드를 찾거나 만들어요. 사용자가 직접 붙인 이름이라 확인한 카드로 넣어요.
+ * 사람 카드 이름은 다음 받아쓰기의 내 단어로도 들어가요. 찾았거나 만든 카드를 돌려줘요.
+ */
+export async function ensurePersonCard(
+  name: string,
+  existing: Card[],
+  recording?: { sttNoteId: string; ms: number },
+): Promise<Card> {
+  const clean = name.trim();
+  const found = existing.find(
+    (c) =>
+      c.type === 'person' &&
+      c.status !== 'dismissed' &&
+      (c.title === clean || c.personName === clean),
+  );
+  if (found) return found;
+  const card: Card = {
+    id: `person-${Date.now()}`,
+    type: 'person',
+    status: 'confirmed',
+    title: clean,
+    personName: clean,
+    source: {
+      kind: 'note',
+      noteId: rememberText(clean),
+      span: [0, clean.length],
+      ...(recording ? { recording } : {}),
+    },
+    createdAt: new Date().toISOString(),
+  };
+  await putCards([card]);
+  return card;
+}

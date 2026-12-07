@@ -87,19 +87,23 @@ export function clockOf(ms: number): string {
   return h > 0 ? `${h}:${pad(m)}:${pad(s % 60)}` : `${m}:${pad(s % 60)}`;
 }
 
-/** 화자 이름. 0 → "화자 1" */
-export const speakerLabel = (speaker: number) => `화자 ${speaker + 1}`;
+/** 화자 번호(0부터) → 사용자가 붙인 이름 */
+export type SpeakerNames = Partial<Record<number, string>>;
 
-const withSpeaker = (l: TimedText) =>
-  l.speaker === undefined ? l.text : `${speakerLabel(l.speaker)}: ${l.text}`;
+/** 화자 이름. 붙인 이름이 있으면 그 이름, 없으면 0 → "화자 1" */
+export const speakerLabel = (speaker: number, names?: SpeakerNames) =>
+  names?.[speaker]?.trim() || `화자 ${speaker + 1}`;
+
+const withSpeaker = (l: TimedText, names?: SpeakerNames) =>
+  l.speaker === undefined ? l.text : `${speakerLabel(l.speaker, names)}: ${l.text}`;
 
 /** 줄마다 시각을 붙인 글. "[0:05] 회의를 시작하겠습니다." (화자가 있으면 "[0:05] 화자 1: …") */
-export function toTimedText(lines: TimedText[]): string {
-  return lines.map((l) => `[${clockOf(l.startMs)}] ${withSpeaker(l)}`).join('\n');
+export function toTimedText(lines: TimedText[], names?: SpeakerNames): string {
+  return lines.map((l) => `[${clockOf(l.startMs)}] ${withSpeaker(l, names)}`).join('\n');
 }
 
 /** 화자마다 줄을 나눈 글. 같은 사람이 이어 말하면 한 줄로 붙여요. "화자 1: …" */
-export function toSpeakerText(lines: TimedText[]): string {
+export function toSpeakerText(lines: TimedText[], names?: SpeakerNames): string {
   const out: { speaker?: number; text: string }[] = [];
   for (const l of lines) {
     const last = out[out.length - 1];
@@ -107,7 +111,7 @@ export function toSpeakerText(lines: TimedText[]): string {
     else out.push({ speaker: l.speaker, text: l.text });
   }
   return out
-    .map((o) => (o.speaker === undefined ? o.text : `${speakerLabel(o.speaker)}: ${o.text}`))
+    .map((o) => (o.speaker === undefined ? o.text : `${speakerLabel(o.speaker, names)}: ${o.text}`))
     .join('\n');
 }
 
@@ -163,12 +167,12 @@ function srtTime(ms: number): string {
 }
 
 /** 자막 파일(SRT) 글. 동영상 편집기·플레이어에서 열 수 있어요. */
-export function toSrt(lines: TimedText[]): string {
+export function toSrt(lines: TimedText[], names?: SpeakerNames): string {
   return lines
     .map((l, i) => {
       // 끝이 시작보다 앞서면 안 돼요. 최소 0.5초는 보이게 해요.
       const endMs = Math.max(l.endMs, l.startMs + 500);
-      return `${i + 1}\n${srtTime(l.startMs)} --> ${srtTime(endMs)}\n${withSpeaker(l)}\n`;
+      return `${i + 1}\n${srtTime(l.startMs)} --> ${srtTime(endMs)}\n${withSpeaker(l, names)}\n`;
     })
     .join('\n');
 }

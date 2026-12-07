@@ -20,6 +20,7 @@ export {
 export {
   assignSpeakers,
   clockOf,
+  type SpeakerNames,
   type SpeakerTurn,
   speakerLabel,
   timedLines,

@@ -1,5 +1,5 @@
 import { extractPersonalVocabulary } from '@noteapp/extractor';
-import type { Card, SttNote } from '@noteapp/shared';
+import type { Card, SpeakerNames, SttNote } from '@noteapp/shared';
 import {
   BottomSheet,
   Button,
@@ -279,6 +279,8 @@ function FocusedNote({ focus }: { focus: { noteId: string; ms: number } }) {
       onCards={() => {}}
       onSegments={(segments) => save({ ...shown, segments })}
       onMarks={(marks) => save({ ...shown, marks })}
+      speakerNames={shown.speakerNames}
+      onSpeakerNames={(speakerNames) => save({ ...shown, speakerNames })}
       noteId={shown.id}
       focusMs={focus.ms}
       onNew={() => router.replace('/stt')}
@@ -460,6 +462,8 @@ function Recorder({
 
   // 녹음 중 북마크와 메모(녹음 시작부터 ms). 새로 녹음하면 비워요.
   const [marks, setMarks] = useState<Mark[]>([]);
+  // 화자 이름(화자 번호 → 이름). 새로 받아쓰면 비워요.
+  const [speakerNames, setSpeakerNames] = useState<SpeakerNames>({});
   // 한 번의 받아쓰기 세션 번호예요. 뒤에서 정밀 보정이 끝나 글이 바뀌어도 같은 노트와 화면을 유지해요.
   const resultKey = state.phase === 'done' ? String(state.id) : '';
   const segmentVersion = state.phase === 'done' ? `${state.id}:${state.result.modelId ?? ''}` : '';
@@ -486,9 +490,10 @@ function Recorder({
         segments: segmentsNow,
         marks,
         modelId: doneResult.modelId ?? model.id,
+        speakerNames,
       }),
     ).catch(() => {});
-  }, [doneResult, segmentsNow, marks, session, model.id]);
+  }, [doneResult, segmentsNow, marks, speakerNames, session, model.id]);
 
   // 찾은 카드를 이 녹음의 그 시각에 이어요. 카드에서 "들어 보기", 요약에서 시각을 눌러 들을 수 있어요.
   useEffect(() => {
@@ -518,6 +523,7 @@ function Recorder({
     setFound(null);
     setLeft(null); // 새로 받아쓰면 남은 녹음은 지워져요.
     setMarks([]);
+    setSpeakerNames({});
     run();
   };
 
@@ -530,6 +536,7 @@ function Recorder({
       setOpened(null);
       setFocusClosed(true);
       setMarks(fromNote.marks);
+      setSpeakerNames(fromNote.speakerNames ?? {});
       void refine(rec, turboModel, resultOfNote(fromNote));
       return;
     }
@@ -551,6 +558,8 @@ function Recorder({
         onCards={() => {}}
         onSegments={(next) => saveOpened({ ...shownOpened, segments: next })}
         onMarks={(next) => saveOpened({ ...shownOpened, marks: next })}
+        speakerNames={shownOpened.speakerNames}
+        onSpeakerNames={(next) => saveOpened({ ...shownOpened, speakerNames: next })}
         noteId={shownOpened.id}
         focusMs={!opened && focus ? focus.ms : undefined}
         onRefine={
@@ -586,10 +595,13 @@ function Recorder({
         }
         onCancelRefine={() => void cancelRefine()}
         onMarks={setMarks}
+        speakerNames={speakerNames}
+        onSpeakerNames={setSpeakerNames}
         noteId={session?.id}
         onNew={() => {
           setFound(null);
           setMarks([]);
+          setSpeakerNames({});
           reset();
         }}
       />

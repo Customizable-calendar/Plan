@@ -15,6 +15,9 @@ export interface SttMark {
   highlight?: boolean;
 }
 
+/** 화자 번호(0부터) → 이름 */
+export type SpeakerNames = Partial<Record<number, string>>;
+
 /**
  * 받아쓰기 기록 하나(녹음 노트). 받아쓴 글과 시각, 화자, 북마크·메모를 남겨요.
  * 소리(녹음 원본)는 기기에만 있어요(recordingId).
@@ -31,6 +34,8 @@ export interface SttNote {
   recordingId?: string;
   /** 받아쓴 모델 id(small, base, sensevoice) */
   modelId?: string;
+  /** 화자 이름(화자 번호 0부터 → 이름). 사람 카드에서 고르거나 직접 적어요. 없으면 "화자 1"처럼 보여요. */
+  speakerNames?: SpeakerNames;
   createdAt: string;
   updatedAt: string;
 }

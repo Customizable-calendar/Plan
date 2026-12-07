@@ -1,4 +1,11 @@
-import { speakerLabel, timedLines, toSpeakerText, toSrt, toTimedText } from '@noteapp/extractor';
+import {
+  type SpeakerNames,
+  speakerLabel,
+  timedLines,
+  toSpeakerText,
+  toSrt,
+  toTimedText,
+} from '@noteapp/extractor';
 import type { Card, SttMark } from '@noteapp/shared';
 import {
   ActionRow,
@@ -23,6 +30,7 @@ import {
   NotebookPenIcon,
   PlayIcon,
   SquarePlusIcon,
+  UserRoundPenIcon,
   RefreshCwIcon,
   type LucideIcon,
 } from 'lucide-react-native';
@@ -44,6 +52,7 @@ import type { SttResult, SttSegment } from './engine';
 import { listRecordings } from './recordings';
 import { shareTextFile, stamp } from './share';
 import { SmallButton } from './SmallButton';
+import { SpeakerBar, SpeakerSheet } from './SpeakerNames';
 import { SpeakerSplit } from './SpeakerSplit';
 import { type Found, SummaryTab } from './TranscriptAi';
 
@@ -78,6 +87,8 @@ export function NoteView({
   noteId,
   focusMs,
   onMarks,
+  speakerNames = {},
+  onSpeakerNames,
 }: {
   result: SttResult;
   /** 화자를 나눴으면 화자가 붙은 덩어리 */
@@ -99,18 +110,24 @@ export function NoteView({
   focusMs?: number;
   /** 하이라이트, 메모를 더하거나 지웠을 때. 없으면 문장을 길게 눌러도 카드 만들기만 보여요. */
   onMarks?: (marks: Mark[]) => void;
+  /** 화자 이름(화자 번호 → 이름). 없으면 "화자 1"처럼 보여요. */
+  speakerNames?: SpeakerNames;
+  /** 화자 이름을 붙이거나 바꿨을 때. 없으면 이름을 못 붙여요. */
+  onSpeakerNames?: (names: SpeakerNames) => void;
 }) {
   const [tab, setTab] = useState('text');
   const insets = useSafeAreaInsets();
   // 길게 누른 문장(lines 번호). 하이라이트, 메모, 카드로 만들기를 고르는 시트를 열어요.
   const [picked, setPicked] = useState<number | null>(null);
+  // 이름을 붙이는 중인 화자 번호
+  const [naming, setNaming] = useState<number | null>(null);
   const [memoDraft, setMemoDraft] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const scrollRef = useRef<ScrollViewInstance>(null);
   const focusDone = useRef(false);
   const lines = useMemo(() => timedLines(segments), [segments]);
   const bySpeaker = segments.some((s) => s.speaker !== undefined);
-  const text = bySpeaker ? toSpeakerText(lines) : result.text;
+  const text = bySpeaker ? toSpeakerText(lines, speakerNames) : result.text;
   const memos = marks.filter((m) => m.text);
   // 받아쓰기가 끝나면 뒤에서 찾은 카드. 요약 탭에 있어서 지나치지 않게 위에 한 줄로 알려요.
   const foundCards = found?.kind === 'found' ? found.cards : [];
@@ -258,6 +275,9 @@ export function NoteView({
       >
         {tab === 'text' ? (
           <>
+            {bySpeaker && onSpeakerNames ? (
+              <SpeakerBar lines={lines} names={speakerNames} onEdit={setNaming} />
+            ) : null}
             {lines.length === 0 ? (
               <Text className="px-3 py-4 text-base text-muted-foreground">
                 알아들은 말이 없어요.
@@ -294,7 +314,7 @@ export function NoteView({
                     <TranscriptBlock
                       time={
                         line.speaker !== undefined
-                          ? `${clock(line.startMs)}  ${speakerLabel(line.speaker)}`
+                          ? `${clock(line.startMs)}  ${speakerLabel(line.speaker, speakerNames)}`
                           : clock(line.startMs)
                       }
                       words={lit ? words.map((w) => ({ ...w, highlight: true })) : words}
@@ -331,7 +351,7 @@ export function NoteView({
                 onPress={() =>
                   void shareTextFile(
                     `받아쓰기 ${stamp()}.txt`,
-                    toTimedText(lines),
+                    toTimedText(lines, speakerNames),
                     'text/plain',
                   ).catch(() => {})
                 }
@@ -343,7 +363,7 @@ export function NoteView({
                 onPress={() =>
                   void shareTextFile(
                     `받아쓰기 ${stamp()}.srt`,
-                    toSrt(lines),
+                    toSrt(lines, speakerNames),
                     'application/x-subrip',
                   ).catch(() => {})
                 }
@@ -359,7 +379,11 @@ export function NoteView({
               <SpeakerSplit
                 recordingId={result.recordingId}
                 segments={result.segments}
-                onSegments={onSegments}
+                onSegments={(next) => {
+                  onSegments(next);
+                  // 다시 나누면 화자 번호가 바뀌어서 붙인 이름을 지워요.
+                  onSpeakerNames?.({});
+                }}
               />
             </View>
           </>
@@ -389,6 +413,18 @@ export function NoteView({
           onBack={() => seek(nowMs - SKIP_MS)}
           onForward={() => seek(nowMs + SKIP_MS)}
           onSpeed={(rate) => player.setPlaybackRate(rate)}
+        />
+      ) : null}
+
+      {onSpeakerNames ? (
+        <SpeakerSheet
+          speaker={naming}
+          names={speakerNames}
+          lines={lines}
+          noteId={noteId}
+          onPlay={recording ? seek : undefined}
+          onChange={onSpeakerNames}
+          onClose={() => setNaming(null)}
         />
       ) : null}
 
@@ -458,6 +494,18 @@ export function NoteView({
                   hint="확인 대기로 들어가요"
                   onPress={makeCard}
                 />
+                {onSpeakerNames && pickedLine && pickedLine.speaker !== undefined ? (
+                  <Action
+                    icon={UserRoundPenIcon}
+                    label="말한 사람 이름 붙이기"
+                    hint={speakerLabel(pickedLine.speaker, speakerNames)}
+                    onPress={() => {
+                      const who = pickedLine.speaker!;
+                      closePicked();
+                      setNaming(who);
+                    }}
+                  />
+                ) : null}
                 {recording && pickedLine ? (
                   <Action
                     icon={PlayIcon}

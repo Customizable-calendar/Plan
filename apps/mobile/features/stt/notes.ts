@@ -1,4 +1,5 @@
 import {
+  type SpeakerNames,
   type SttMark,
   type SttNote,
   type SttNoteRow,
@@ -50,8 +51,9 @@ export function noteFromResult(input: {
   segments: SttSegment[];
   marks: SttMark[];
   modelId?: string;
+  speakerNames?: SpeakerNames;
 }): SttNote {
-  const { id, createdAt, result, segments, marks, modelId } = input;
+  const { id, createdAt, result, segments, marks, modelId, speakerNames } = input;
   const note: SttNote = {
     id,
     title: noteTitle(new Date(createdAt)),
@@ -68,6 +70,7 @@ export function noteFromResult(input: {
   };
   if (result.recordingId) note.recordingId = result.recordingId;
   if (modelId) note.modelId = modelId;
+  if (speakerNames && Object.keys(speakerNames).length > 0) note.speakerNames = speakerNames;
   return note;
 }
 
