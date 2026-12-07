@@ -54,10 +54,13 @@ export function SummaryTab({
   text,
   found,
   onCards,
+  onSeek,
 }: {
   text: string;
   found: Found | null;
   onCards: (cards: Card[], byAi?: boolean) => void;
+  /** 녹음 원본이 있으면 카드 옆 시각을 눌러 그 부분을 들어요. */
+  onSeek?: (ms: number) => void;
 }) {
   const [allowed, setAllowed] = useState<boolean | null>(null);
   useEffect(() => {
@@ -79,7 +82,7 @@ export function SummaryTab({
       {allowed ? (
         <Organize text={text} replaced={replaced} onCards={(c) => onCards(c, true)} />
       ) : null}
-      <NextActions found={found} onCards={onCards} />
+      <NextActions found={found} onCards={onCards} onSeek={onSeek} />
       {allowed ? (
         <Transforms text={text} onPicked={(t) => setTemplate(t?.title ?? '요약')} />
       ) : null}
@@ -137,12 +140,23 @@ function Organize({
 }
 
 /** 다음 할 일: 찾은 카드 후보. 확인을 누르면 확인한 카드로 저장해요. */
+/** 녹음 시각(ms)을 12:34 꼴로 */
+const clockOf = (ms: number) => {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(s / 3600);
+  const mm = String(Math.floor((s % 3600) / 60)).padStart(2, '0');
+  const ss = String(s % 60).padStart(2, '0');
+  return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+};
+
 function NextActions({
   found,
   onCards,
+  onSeek,
 }: {
   found: Found | null;
   onCards: (cards: Card[], byAi?: boolean) => void;
+  onSeek?: (ms: number) => void;
 }) {
   if (!found) return null;
   const cards = found.kind === 'found' ? found.cards : [];
@@ -171,18 +185,35 @@ function NextActions({
               <Text>AI가 찾았어요</Text>
             </Badge>
           ) : null}
-          {cards.map((c) => (
-            <NextActionRow
-              key={c.id}
-              action={{
-                type: c.type,
-                title: c.title,
-                meta: cardDetail(c) || undefined,
-                state: c.status === 'confirmed' ? 'confirmed' : 'suggested',
-              }}
-              onConfirm={c.status === 'confirmed' ? undefined : () => void confirm(c)}
-            />
-          ))}
+          {cards.map((c) => {
+            const at = c.source.recording?.ms;
+            const meta = [at !== undefined ? clockOf(at) : '', cardDetail(c)]
+              .filter(Boolean)
+              .join(', ');
+            const row = (
+              <NextActionRow
+                action={{
+                  type: c.type,
+                  title: c.title,
+                  meta: meta || undefined,
+                  state: c.status === 'confirmed' ? 'confirmed' : 'suggested',
+                }}
+                onConfirm={c.status === 'confirmed' ? undefined : () => void confirm(c)}
+              />
+            );
+            return onSeek && at !== undefined ? (
+              <Pressable
+                key={c.id}
+                onPress={() => onSeek(at)}
+                accessibilityRole="button"
+                accessibilityHint={`녹음 ${clockOf(at)}부터 들어요`}
+              >
+                {row}
+              </Pressable>
+            ) : (
+              <View key={c.id}>{row}</View>
+            );
+          })}
         </View>
       )}
     </SummarySection>

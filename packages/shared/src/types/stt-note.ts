@@ -11,6 +11,8 @@ export interface SttNoteSegment {
 export interface SttMark {
   ms: number;
   text?: string;
+  /** 받아쓴 글에서 이 시각의 문장을 하이라이트했어요(녹음 뒤에 남겨요). */
+  highlight?: boolean;
 }
 
 /**

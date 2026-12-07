@@ -35,14 +35,14 @@ export type Database = {
                   ]
                 },"cards_cards": {
                   Row: {
-                    "created_at": string,"due_at": string | null,"end_at": string | null,"id": string,"person_name": string | null,"source_end": number,"source_note_id": string,"source_start": number,"start_at": string | null,"status": Database["public"]['Enums']["cards_card_status"],"title": string,"type": Database["public"]['Enums']["cards_card_type"],"user_id": string
+                    "created_at": string,"due_at": string | null,"end_at": string | null,"id": string,"person_name": string | null,"source_end": number,"source_ms": number | null,"source_note_id": string,"source_start": number,"source_stt_note_id": string | null,"start_at": string | null,"status": Database["public"]['Enums']["cards_card_status"],"title": string,"type": Database["public"]['Enums']["cards_card_type"],"user_id": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "created_at"?: string,"due_at"?: string | null,"end_at"?: string | null,"id": string,"person_name"?: string | null,"source_end": number,"source_note_id": string,"source_start": number,"start_at"?: string | null,"status"?: Database["public"]['Enums']["cards_card_status"],"title": string,"type": Database["public"]['Enums']["cards_card_type"],"user_id"?: string
+                    "created_at"?: string,"due_at"?: string | null,"end_at"?: string | null,"id": string,"person_name"?: string | null,"source_end": number,"source_ms"?: number | null,"source_note_id": string,"source_start": number,"source_stt_note_id"?: string | null,"start_at"?: string | null,"status"?: Database["public"]['Enums']["cards_card_status"],"title": string,"type": Database["public"]['Enums']["cards_card_type"],"user_id"?: string
                   }
                   Update: {
-                    "created_at"?: string,"due_at"?: string | null,"end_at"?: string | null,"id"?: string,"person_name"?: string | null,"source_end"?: number,"source_note_id"?: string,"source_start"?: number,"start_at"?: string | null,"status"?: Database["public"]['Enums']["cards_card_status"],"title"?: string,"type"?: Database["public"]['Enums']["cards_card_type"],"user_id"?: string
+                    "created_at"?: string,"due_at"?: string | null,"end_at"?: string | null,"id"?: string,"person_name"?: string | null,"source_end"?: number,"source_ms"?: number | null,"source_note_id"?: string,"source_start"?: number,"source_stt_note_id"?: string | null,"start_at"?: string | null,"status"?: Database["public"]['Enums']["cards_card_status"],"title"?: string,"type"?: Database["public"]['Enums']["cards_card_type"],"user_id"?: string
                   }
                   Relationships: [
                     
