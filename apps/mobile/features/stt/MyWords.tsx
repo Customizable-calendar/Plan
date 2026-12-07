@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { Pressable, View } from 'react-native';
 
 import { SmallButton } from './SmallButton';
-import { tidyWord, type WordPrefs } from './words';
+import { addWordToPrefs, type WordPrefs } from './words';
 
 // 내 단어 칸(설정과 모델 안). 받아쓰기가 이름이나 줄임말을 잘 알아듣게 미리 알려 줘요. (담당: B)
 // 자동으로 모은 단어는 x로 빼고, 빠진 단어는 다시 넣을 수 있어요. 직접 더한 단어는 x로 지워요.
@@ -52,13 +52,9 @@ export function MyWords({
   const hiddenShown = prefs.hidden.filter((w) => auto.includes(w));
 
   const add = () => {
-    const w = tidyWord(input);
+    const next = addWordToPrefs(prefs, input);
     setInput('');
-    if (!w) return;
-    onChange({
-      added: prefs.added.includes(w) ? prefs.added : [w, ...prefs.added],
-      hidden: prefs.hidden.filter((h) => h !== w),
-    });
+    if (next !== prefs) onChange(next);
   };
 
   return (

@@ -13,6 +13,7 @@ export { enhanceSpeechPcm, type EnhancePcmOptions } from './audio-enhance';
 export {
   cleanSpokenKorean,
   dedupeBoundaryOverlap,
+  extractCorrectedWords,
   extractPersonalVocabulary,
   pickNearbyEventTitles,
   type NearbyEventCandidate,

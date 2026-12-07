@@ -46,3 +46,23 @@ export function tidyWord(raw: string): string {
   const w = raw.replace(/^#/, '').trim();
   return w.length >= 2 && w.length <= 20 ? w : '';
 }
+
+/** 내 단어 설정에 단어 하나를 중복 없이 더해요(뺀 목록에 있으면 다시 살려요). */
+export function addWordToPrefs(prefs: WordPrefs, raw: string): WordPrefs {
+  const w = tidyWord(raw);
+  if (!w) return prefs;
+  const key = w.toLowerCase();
+  const exists = prefs.added.some((item) => item.toLowerCase() === key);
+  return {
+    added: exists ? prefs.added : [w, ...prefs.added],
+    hidden: prefs.hidden.filter((h) => h.toLowerCase() !== key),
+  };
+}
+
+/** 받아쓰기 노트에서 고친 단어를 바로 기기 내 단어 사전에 저장해요. */
+export async function learnWord(raw: string): Promise<WordPrefs> {
+  const current = await loadWordPrefs();
+  const next = addWordToPrefs(current, raw);
+  if (next !== current) await saveWordPrefs(next);
+  return next;
+}

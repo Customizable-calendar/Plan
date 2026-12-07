@@ -1,4 +1,5 @@
 import {
+  extractCorrectedWords,
   type SpeakerNames,
   speakerLabel,
   timedLines,
@@ -17,6 +18,7 @@ import {
   Progress,
   Scrim,
   Text,
+  Textarea,
   TranscriptBlock,
 } from '@noteapp/ui';
 import { useAudioPlayer, useAudioPlayerStatus } from 'expo-audio';
@@ -28,16 +30,20 @@ import {
   CopyIcon,
   HighlighterIcon,
   NotebookPenIcon,
+  PencilIcon,
   PlayIcon,
+  PlusIcon,
   SparklesIcon,
   SquarePlusIcon,
   UserRoundPenIcon,
   RefreshCwIcon,
+  XIcon,
   type LucideIcon,
 } from 'lucide-react-native';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  KeyboardAvoidingView,
   Modal,
   Pressable,
   ScrollView,
@@ -93,6 +99,9 @@ export function NoteView({
   onMarks,
   speakerNames = {},
   onSpeakerNames,
+  autoPolish = false,
+  polishKey,
+  onLearnWord,
 }: {
   result: SttResult;
   /** 화자를 나눴거나 정밀 교정한 덩어리 */
@@ -122,18 +131,37 @@ export function NoteView({
   speakerNames?: SpeakerNames;
   /** 화자 이름을 붙이거나 바꿨을 때. 없으면 이름을 못 붙여요. */
   onSpeakerNames?: (names: SpeakerNames) => void;
+  /** 받아쓰기나 2단계 정밀 보정이 끝나면 자동으로 문맥 정밀 교정을 돌릴지 */
+  autoPolish?: boolean;
+  /** 현재 전사 버전 키(2단계 보정이 끝나면 바뀌어요). 자동 문맥 교정 중복 실행을 막아요. */
+  polishKey?: string;
+  /** 고친 문장이나 AI 교정에서 뽑은 고유명사를 내 단어에 바로 넣어요. */
+  onLearnWord?: (word: string) => void;
 }) {
   const [tab, setTab] = useState('text');
   const insets = useSafeAreaInsets();
-  // 길게 누른 문장(lines 번호). 하이라이트, 메모, 카드로 만들기를 고르는 시트를 열어요.
+  // 길게 누른 문장(lines 번호). 문장 고치기, 하이라이트, 메모, 카드로 만들기를 고르는 시트를 열어요.
   const [picked, setPicked] = useState<number | null>(null);
   // 이름을 붙이는 중인 화자 번호
   const [naming, setNaming] = useState<number | null>(null);
   const [memoDraft, setMemoDraft] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  // 고친 문장이나 AI 교정에서 발견한 고유명사 후보(원탭으로 내 단어에 등록해요)
+  const [learnedCandidates, setLearnedCandidates] = useState<string[]>([]);
   // 문맥 정밀 교정(원문과 교정본을 오가며 비교할 수 있어요)
   const [aiAllowed, setAiAllowed] = useState(false);
   const [polishing, setPolishing] = useState(false);
+  const polishingRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const autoPolishedKeyRef = useRef<string | null>(null);
+  const prevPolishKeyRef = useRef<string | undefined>(polishKey);
   const [polishPair, setPolishPair] = useState<{
     raw: SttSegment[];
     polished: SttSegment[];
@@ -142,6 +170,14 @@ export function NoteView({
   useEffect(() => {
     canUseAi().then(setAiAllowed, () => setAiAllowed(false));
   }, []);
+  // 뒤에서 2단계 정밀 보정이 끝나 전사 버전이 바뀌면 이전 교정본 비교 상태를 비워요.
+  useEffect(() => {
+    if (prevPolishKeyRef.current !== polishKey) {
+      prevPolishKeyRef.current = polishKey;
+      setPolishPair(null);
+      setLearnedCandidates([]);
+    }
+  }, [polishKey]);
   const scrollRef = useRef<ScrollViewInstance>(null);
   const focusDone = useRef(false);
   const lines = useMemo(() => timedLines(segments), [segments]);
@@ -162,22 +198,71 @@ export function NoteView({
     };
   }, [context, marks, speakerNames]);
 
-  const runContextPolish = async () => {
-    if (polishing || segments.length === 0) return;
+  const suggestLearnedWords = useCallback(
+    (pairs: { before: string; after: string }[]) => {
+      if (!onLearnWord || pairs.length === 0) return;
+      const existing = fullContext.words ?? [];
+      const foundWords: string[] = [];
+      const seen = new Set(existing.map((w) => w.trim().toLowerCase()));
+      for (const pair of pairs) {
+        if (pair.before.trim() === pair.after.trim()) continue;
+        for (const word of extractCorrectedWords(pair.before, pair.after, existing, 6)) {
+          const key = word.toLowerCase();
+          if (seen.has(key)) continue;
+          seen.add(key);
+          foundWords.push(word);
+          if (foundWords.length >= 6) break;
+        }
+        if (foundWords.length >= 6) break;
+      }
+      if (foundWords.length === 0) return;
+      setLearnedCandidates((prev) => {
+        const merged = [...prev];
+        const prevKeys = new Set(prev.map((w) => w.toLowerCase()));
+        for (const w of foundWords) {
+          if (!prevKeys.has(w.toLowerCase())) {
+            prevKeys.add(w.toLowerCase());
+            merged.push(w);
+          }
+        }
+        return merged.slice(0, 6);
+      });
+    },
+    [fullContext.words, onLearnWord],
+  );
+
+  const runContextPolish = useCallback(async () => {
+    if (polishingRef.current || segments.length === 0) return;
+    if (polishKey) autoPolishedKeyRef.current = polishKey;
+    polishingRef.current = true;
     setPolishing(true);
     setNotice(null);
     const base = polishPair ? polishPair.raw : segments;
     try {
       const next = await polishSegments(base, fullContext);
+      if (!mountedRef.current) return;
       setPolishPair({ raw: base, polished: next, showingRaw: false });
       onSegments(next);
+      suggestLearnedWords(
+        base.map((seg, idx) => ({ before: seg.text, after: next[idx]?.text ?? seg.text })),
+      );
       setNotice('캘린더 일정과 내 단어를 참고해 오인식과 띄어쓰기를 교정했어요.');
     } catch (e) {
+      if (!mountedRef.current) return;
       setNotice(e instanceof Error ? e.message : '글을 정밀 교정하지 못했어요.');
     } finally {
-      setPolishing(false);
+      polishingRef.current = false;
+      if (mountedRef.current) setPolishing(false);
     }
-  };
+  }, [fullContext, onSegments, polishKey, polishPair, segments, suggestLearnedWords]);
+
+  // "끝나면 자동 문맥 교정"이 켜져 있으면 2단계 정밀 보정이 끝난 뒤(또는 단일 받아쓰기 직후) 한 번 자동 교정해요.
+  useEffect(() => {
+    if (!autoPolish || !aiAllowed || refining || !polishKey || segments.length === 0) return;
+    if (autoPolishedKeyRef.current === polishKey) return;
+    autoPolishedKeyRef.current = polishKey;
+    void runContextPolish();
+  }, [aiAllowed, autoPolish, polishKey, refining, runContextPolish, segments.length]);
 
   const toggleRawPolished = () => {
     if (!polishPair) return;
@@ -227,6 +312,30 @@ export function NoteView({
   const closePicked = () => {
     setPicked(null);
     setMemoDraft(null);
+    setEditDraft(null);
+  };
+  const saveLineEdit = () => {
+    if (picked === null || !pickedLine || editDraft === null) return;
+    const nextText = editDraft.trim();
+    if (!nextText || nextText === pickedLine.text) {
+      closePicked();
+      return;
+    }
+    const beforeText = pickedLine.text;
+    const nextSegments: SttSegment[] = lines.map((l, idx) =>
+      idx === picked ? { ...l, text: nextText } : { ...l },
+    );
+    if (polishPair) {
+      setPolishPair(
+        polishPair.showingRaw
+          ? { ...polishPair, raw: nextSegments }
+          : { ...polishPair, polished: nextSegments },
+      );
+    }
+    onSegments(nextSegments);
+    suggestLearnedWords([{ before: beforeText, after: nextText }]);
+    setNotice('문장을 고쳤어요.');
+    closePicked();
   };
   const toggleHighlight = () => {
     if (!pickedLine || !onMarks) return;
@@ -359,6 +468,49 @@ export function NoteView({
                 ) : null}
               </View>
             ) : null}
+            {onLearnWord && learnedCandidates.length > 0 ? (
+              <View className="mx-3 mb-2 gap-2 rounded-xl bg-muted px-3 py-2.5">
+                <View className="flex-row items-start gap-2">
+                  <View className="flex-1 gap-0.5">
+                    <Text className="text-[13px] font-semibold text-foreground">
+                      고친 단어를 내 단어에 넣을까요?
+                    </Text>
+                    <Text className="text-xs text-muted-foreground">
+                      넣어 두면 다음 받아쓰기부터 더 잘 알아들어요.
+                    </Text>
+                  </View>
+                  <Pressable
+                    onPress={() => setLearnedCandidates([])}
+                    accessibilityRole="button"
+                    accessibilityLabel="단어 제안 닫기"
+                    hitSlop={8}
+                    className="h-6 w-6 items-center justify-center"
+                  >
+                    <Icon as={XIcon} size={14} className="text-muted-foreground" />
+                  </Pressable>
+                </View>
+                <View className="flex-row flex-wrap gap-2">
+                  {learnedCandidates.map((word) => (
+                    <Pressable
+                      key={word}
+                      onPress={() => {
+                        onLearnWord(word);
+                        setLearnedCandidates((prev) => prev.filter((w) => w !== word));
+                        setNotice(`"${word}" 단어를 내 단어에 넣었어요.`);
+                      }}
+                      accessibilityRole="button"
+                      accessibilityLabel={`${word} 내 단어에 넣기`}
+                      className="h-8 flex-row items-center gap-1 rounded-full border border-primary bg-primary-soft px-3"
+                    >
+                      <Icon as={PlusIcon} size={13} className="text-primary-soft-foreground" />
+                      <Text className="text-[13px] font-semibold text-primary-soft-foreground">
+                        {word}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+              </View>
+            ) : null}
             {bySpeaker && onSpeakerNames ? (
               <SpeakerBar lines={lines} names={speakerNames} onEdit={setNaming} />
             ) : null}
@@ -419,7 +571,7 @@ export function NoteView({
             )}
             {lines.length > 0 ? (
               <Text className="px-3 pt-2 text-xs text-muted-foreground">
-                문장을 길게 누르면 하이라이트, 메모, 카드로 만들기를 할 수 있어요.
+                문장을 길게 누르면 고치기, 하이라이트, 메모, 카드로 만들기를 할 수 있어요.
               </Text>
             ) : null}
             <View className="px-3 pt-4">
@@ -528,7 +680,7 @@ export function NoteView({
         animationType="slide"
         onRequestClose={closePicked}
       >
-        <View className="flex-1 justify-end">
+        <KeyboardAvoidingView behavior="padding" className="flex-1 justify-end">
           <Pressable
             onPress={closePicked}
             className="absolute inset-0"
@@ -562,8 +714,38 @@ export function NoteView({
                 />
                 <SmallButton label="남기기" primary onPress={addMemo} />
               </View>
+            ) : editDraft !== null ? (
+              <View className="gap-3 py-2">
+                <Textarea
+                  className="min-h-24"
+                  value={editDraft}
+                  onChangeText={setEditDraft}
+                  placeholder="고칠 문장을 적어 주세요"
+                  autoFocus
+                  accessibilityLabel="문장 고치기"
+                />
+                <View className="flex-row items-center justify-between gap-2">
+                  {recording && pickedLine ? (
+                    <SmallButton label="다시 듣기" onPress={() => seek(pickedLine.startMs)} />
+                  ) : (
+                    <View />
+                  )}
+                  <View className="flex-row items-center gap-2">
+                    <SmallButton label="취소" onPress={() => setEditDraft(null)} />
+                    <SmallButton label="저장" primary onPress={saveLineEdit} />
+                  </View>
+                </View>
+              </View>
             ) : (
               <View>
+                {pickedLine ? (
+                  <Action
+                    icon={PencilIcon}
+                    label="문장 고치기"
+                    hint={onLearnWord ? '고친 고유명사는 내 단어로 제안해요' : undefined}
+                    onPress={() => setEditDraft(pickedLine.text)}
+                  />
+                ) : null}
                 {onMarks && pickedLine ? (
                   <Action
                     icon={HighlighterIcon}
@@ -614,7 +796,7 @@ export function NoteView({
             )}
             <View style={{ height: insets.bottom }} />
           </BottomSheet>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
     </View>
   );

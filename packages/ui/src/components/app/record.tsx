@@ -282,7 +282,11 @@ export function TranscriptBlock({
       </View>
       <View className="flex-row flex-wrap">
         {words.map((w, i) => (
-          <Pressable key={i} onPress={() => onWordPress?.(i)}>
+          <Pressable
+            key={i}
+            onPress={onWordPress ? () => onWordPress(i) : undefined}
+            onLongPress={onLongPress}
+          >
             <Text
               className={cn(
                 'text-base leading-7 text-foreground',
