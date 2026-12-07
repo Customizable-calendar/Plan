@@ -1,9 +1,10 @@
-// 펜 필기 로딩 모션에서 쓰는 베지어 곡선 경로와 균일 호길이(arc-length) 샘플링 유틸이에요.
-// SVG strokeDashoffset은 선의 실제 길이에 비례하므로, 같은 길이 비율로 펜 촉 좌표(x, y)를
-// 미리 뽑아 두면 애니메이션 프레임마다 펜 촉과 잉크 끝점이 정확히 맞물려 움직여요.
+// 앱 아이콘(접힌 문서+말풍선) 안의 시그니처 파형을 펜이 직접 그리는 경로와
+// 균일 호길이(arc-length) 샘플링 유틸이에요.
+// 경로 x좌표가 왼쪽에서 오른쪽으로 단조 증가하므로 GPU translateX 클립 마스크와
+// 펜 촉 좌표(x, y)가 프레임마다 정확히 맞물려 60fps로 움직여요.
 
 export const STAGE_WIDTH = 220;
-export const STAGE_HEIGHT = 156;
+export const STAGE_HEIGHT = 188;
 
 export interface Point {
   x: number;
@@ -25,21 +26,30 @@ export interface SampledStroke {
   tilts: number[];
 }
 
-const LINE_1_SEGMENTS: CubicSegment[] = [
-  { p0: { x: 44, y: 67 }, p1: { x: 50, y: 54 }, p2: { x: 59, y: 54 }, p3: { x: 66, y: 66 } },
-  { p0: { x: 66, y: 66 }, p1: { x: 72, y: 74 }, p2: { x: 80, y: 57 }, p3: { x: 90, y: 65 } },
-  { p0: { x: 90, y: 65 }, p1: { x: 98, y: 72 }, p2: { x: 108, y: 55 }, p3: { x: 118, y: 65 } },
-  { p0: { x: 118, y: 65 }, p1: { x: 126, y: 73 }, p2: { x: 136, y: 57 }, p3: { x: 146, y: 65 } },
-  { p0: { x: 146, y: 65 }, p1: { x: 154, y: 70 }, p2: { x: 162, y: 61 }, p3: { x: 170, y: 64 } },
+// 앱 아이콘 1024 좌표계의 시그니처 파형을 중앙 144x144 스쿼클 배지(x=38..182, y=22..166)에 맞춘 좌표예요.
+const WAVE_SEGMENTS: CubicSegment[] = [
+  {
+    p0: { x: 82.8, y: 90.2 },
+    p1: { x: 88.9, y: 90.2 },
+    p2: { x: 91.9, y: 75.3 },
+    p3: { x: 99.5, y: 75.3 },
+  },
+  {
+    p0: { x: 99.5, y: 75.3 },
+    p1: { x: 107.1, y: 75.3 },
+    p2: { x: 112.9, y: 101.1 },
+    p3: { x: 120.5, y: 101.1 },
+  },
+  {
+    p0: { x: 120.5, y: 101.1 },
+    p1: { x: 128.1, y: 101.1 },
+    p2: { x: 131.1, y: 86.1 },
+    p3: { x: 137.2, y: 86.1 },
+  },
 ];
 
-const LINE_2_SEGMENTS: CubicSegment[] = [
-  { p0: { x: 44, y: 101 }, p1: { x: 52, y: 87 }, p2: { x: 62, y: 108 }, p3: { x: 74, y: 98 } },
-  { p0: { x: 74, y: 98 }, p1: { x: 84, y: 89 }, p2: { x: 94, y: 107 }, p3: { x: 106, y: 98 } },
-  { p0: { x: 106, y: 98 }, p1: { x: 114, y: 92 }, p2: { x: 120, y: 102 }, p3: { x: 128, y: 99 } },
-];
-
-export const DOT_POINT: Point = { x: 140, y: 100 };
+// 파형이 끝난 뒤 펜이 가볍게 찍고 올라가는 마무리 빛점 위치예요.
+export const DOT_POINT: Point = { x: 147, y: 83.5 };
 
 function evalCubic(seg: CubicSegment, u: number): Point {
   const m = 1 - u;
@@ -62,7 +72,7 @@ function buildPathD(segments: CubicSegment[]): string {
 
 function sampleStroke(segments: CubicSegment[], sampleCount: number): SampledStroke {
   const dense: Point[] = [];
-  const stepsPerSeg = 28;
+  const stepsPerSeg = 32;
   for (let i = 0; i < segments.length; i += 1) {
     const seg = segments[i];
     const start = i === 0 ? 0 : 1;
@@ -98,17 +108,16 @@ function sampleStroke(segments: CubicSegment[], sampleCount: number): SampledStr
     xs.push(a.x + (b.x - a.x) * ratio);
     ys.push(a.y + (b.y - a.y) * ratio);
 
-    // 곡선이 올라가고 내려갈 때 손목이 자연스럽게 기울어지는 각도예요(-7도 ~ +7도).
+    // 곡선이 오르내릴 때 손목이 자연스럽게 기울어지는 각도예요(-8도 ~ +8도).
     const rawDeg = (Math.atan2(b.y - a.y, b.x - a.x) * 180) / Math.PI;
-    const clamped = Math.max(-7, Math.min(7, rawDeg * 0.14));
+    const clamped = Math.max(-8, Math.min(8, rawDeg * 0.14));
     tilts.push(clamped);
   }
 
   return { d: buildPathD(segments), totalLength, xs, ys, tilts };
 }
 
-export const LINE_1 = sampleStroke(LINE_1_SEGMENTS, 64);
-export const LINE_2 = sampleStroke(LINE_2_SEGMENTS, 44);
+export const WAVE_STROKE = sampleStroke(WAVE_SEGMENTS, 72);
 
 // Reanimated 워크렛(UI 스레드)에서 미리 계산한 배열을 선형 보간해 부드러운 값을 꺼내요.
 export function sampleTable(values: readonly number[], progress: number): number {
