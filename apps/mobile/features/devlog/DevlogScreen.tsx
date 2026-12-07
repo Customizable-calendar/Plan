@@ -4,6 +4,7 @@ import { type ReactNode, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { useIsDeveloper } from '@/lib/auth';
+import { useDevMode } from '@/lib/dev-mode';
 
 import { Markdown } from './Markdown';
 import { memberOf, members } from './members';
@@ -16,19 +17,22 @@ type Mode = 'logs' | 'study';
 
 export function DevlogScreen() {
   const isDeveloper = useIsDeveloper();
+  const devMode = useDevMode();
   const { logs, loading } = useDevlogs();
   const [week, setWeek] = useState(() => weekKey(new Date()));
   const [mode, setMode] = useState<Mode>('logs');
   const thisWeek = weekKey(new Date());
 
-  if (!isDeveloper) {
+  if (!isDeveloper || !devMode) {
     return (
       <View className="flex-1 items-center justify-center gap-3 bg-background p-6">
         <Text className="text-center text-base font-bold text-foreground">
-          개발자 계정으로 로그인해야 볼 수 있어요.
+          {isDeveloper ? '개발자 모드가 꺼져 있어요.' : '개발자 계정으로 로그인해야 볼 수 있어요.'}
         </Text>
         <Text className="text-center text-sm text-muted-foreground">
-          설정에서 개발자 계정으로 로그인해 주세요.
+          {isDeveloper
+            ? '설정에서 개발자 모드를 켜면 볼 수 있어요.'
+            : '설정에서 개발자 계정으로 로그인해 주세요.'}
         </Text>
         <Pressable
           accessibilityRole="button"

@@ -22,6 +22,7 @@ import { gradeQuiz, makeQuiz, POINTS, type Question } from './quiz';
 import { type Rank, rankBoard } from './rank';
 import { type QuizResult, resultOf, saveQuizResult, useQuizResults } from './store';
 import { useIsDeveloper, useMyTeamRole } from '@/lib/auth';
+import { useDevMode } from '@/lib/dev-mode';
 
 // 개발자 계정 전용: 본인 일지로 AI가 낸 퀴즈를 풀고 빌보드에 순위가 박제돼요.
 
@@ -32,6 +33,7 @@ type Phase =
 
 export function DevquizScreen() {
   const isDeveloper = useIsDeveloper();
+  const devMode = useDevMode();
   const results = useQuizResults();
   const { logs } = useDevlogs();
   const week = weekKey(new Date());
@@ -49,14 +51,16 @@ export function DevquizScreen() {
     canUseAi().then(setKeyReady, () => setKeyReady(false));
   }, []);
 
-  if (!isDeveloper) {
+  if (!isDeveloper || !devMode) {
     return (
       <View className="flex-1 items-center justify-center gap-3 bg-background p-6">
         <Text className="text-center text-base font-bold text-foreground">
-          개발자 계정으로 로그인해야 볼 수 있어요.
+          {isDeveloper ? '개발자 모드가 꺼져 있어요.' : '개발자 계정으로 로그인해야 볼 수 있어요.'}
         </Text>
         <Text className="text-center text-sm text-muted-foreground">
-          설정에서 개발자 계정으로 로그인해 주세요.
+          {isDeveloper
+            ? '설정에서 개발자 모드를 켜면 볼 수 있어요.'
+            : '설정에서 개발자 계정으로 로그인해 주세요.'}
         </Text>
         <Pressable
           accessibilityRole="button"

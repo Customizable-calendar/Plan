@@ -1,15 +1,17 @@
 import { SymbolView } from 'expo-symbols';
 import { Pressable, Text, View } from 'react-native';
 
-import { useIsDeveloper, useSession } from '@/lib/auth';
+import { useSession } from '@/lib/auth';
+import { useDevDummyMode, useDevMode } from '@/lib/dev-mode';
 import { useThemeColors } from '@/lib/theme';
 
 // 왼쪽 메뉴 맨 위 회원 정보. 누르면 설정으로 가요.
-// 로그인·로그아웃에 맞춰 즉시 바뀌고, 개발자 계정이면 배지를 함께 표시해요.
+// 로그인·로그아웃에 맞춰 즉시 바뀌고, 개발자 모드·더미 데이터 활성 시 배지를 표시해요.
 
 export function Profile({ onNavigate }: { onNavigate: (href: string) => void }) {
   const session = useSession();
-  const isDeveloper = useIsDeveloper();
+  const devMode = useDevMode();
+  const devDummyMode = useDevDummyMode();
   const { colors } = useThemeColors();
 
   const email = session?.user.email;
@@ -42,9 +44,11 @@ export function Profile({ onNavigate }: { onNavigate: (href: string) => void }) 
           <Text className="text-[15px] font-bold text-foreground" numberOfLines={1}>
             {name}
           </Text>
-          {isDeveloper ? (
+          {devMode ? (
             <View className="rounded-full bg-primary-soft px-2 py-0.5">
-              <Text className="text-[11px] font-semibold text-primary-soft-foreground">개발자</Text>
+              <Text className="text-[11px] font-semibold text-primary-soft-foreground">
+                {devDummyMode ? '개발자 · 더미' : '개발자'}
+              </Text>
             </View>
           ) : null}
         </View>

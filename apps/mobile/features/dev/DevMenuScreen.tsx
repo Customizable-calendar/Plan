@@ -3,22 +3,26 @@ import { type Href, Link, router } from 'expo-router';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { useIsDeveloper } from '@/lib/auth';
+import { useDevMode } from '@/lib/dev-mode';
 import type { Feature } from '@/lib/feature';
 
 import { devEntries } from './entries';
 
-// 개발자 계정으로 로그인했을 때만 보이는 메뉴예요. 탭에서 바로 갈 수 없는 화면도 여기서 열어요.
+// 개발자 계정으로 로그인하고 개발자 모드를 켰을 때만 보이는 메뉴예요. 탭에서 바로 갈 수 없는 화면도 여기서 열어요.
 // 기능 목록은 라우트(app/dev.tsx)가 registry에서 넘겨줘요. 여기서 registry를 부르면 서로 불러오는 고리가 생겨요.
 export function DevMenuScreen({ features }: { features: Feature[] }) {
   const isDeveloper = useIsDeveloper();
-  if (!isDeveloper) {
+  const devMode = useDevMode();
+  if (!isDeveloper || !devMode) {
     return (
       <View className="flex-1 items-center justify-center gap-3 bg-background p-6">
         <Text className="text-center text-base font-bold text-foreground">
-          개발자 계정으로 로그인해야 볼 수 있어요.
+          {isDeveloper ? '개발자 모드가 꺼져 있어요.' : '개발자 계정으로 로그인해야 볼 수 있어요.'}
         </Text>
         <Text className="text-center text-sm text-muted-foreground">
-          설정에서 개발자 계정으로 로그인해 주세요.
+          {isDeveloper
+            ? '설정에서 개발자 모드를 켜면 볼 수 있어요.'
+            : '설정에서 개발자 계정으로 로그인해 주세요.'}
         </Text>
         <Pressable
           accessibilityRole="button"

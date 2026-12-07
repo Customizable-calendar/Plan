@@ -38,7 +38,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { useIsDeveloper } from '@/lib/auth';
+import { useDevMode } from '@/lib/dev-mode';
 
 import { CalendarDayList } from './CalendarDayList';
 import { CalendarDaySheet } from './CalendarDaySheet';
@@ -224,7 +224,7 @@ export function CalendarScreen() {
   const [contentTab, setContentTab] = useState<ContentTab>('목록');
   const [timelineSpan, setTimelineSpan] = useState<TimelineSpan>('day');
   const [fullDay, setFullDay] = useState(false);
-  const isDeveloper = useIsDeveloper();
+  const devMode = useDevMode();
   const testMode = useCalendarTestMode();
   const executionRecords = useExecutionRecords();
   const checkedTaskIds = useMemo(() => {
@@ -684,7 +684,7 @@ export function CalendarScreen() {
               >
                 <Icon as={HashIcon} size={19} className="text-foreground" />
               </Pressable>
-              {isDeveloper ? (
+              {devMode ? (
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={testMode ? '테스트 모드 끄기' : '테스트 모드 켜기'}
@@ -726,7 +726,7 @@ export function CalendarScreen() {
           </View>
         </View>
 
-        {isDeveloper && testMode ? (
+        {devMode && testMode ? (
           <View className="flex-row items-center justify-between gap-2 border-b border-border bg-primary-soft/50 px-3 py-1.5">
             <Text className="flex-1 text-xs font-medium text-primary-soft-foreground">
               테스트 모드 (임시 예시 데이터, 저장되지 않음)

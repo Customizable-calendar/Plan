@@ -25,6 +25,7 @@ import { saveDevlog } from './store';
 import { shiftWeek, weekKey, weekLabel } from './week';
 import { type Picked, WorkPicker } from './WorkPicker';
 import { useIsDeveloper, useMyTeamRole } from '@/lib/auth';
+import { useDevMode } from '@/lib/dev-mode';
 
 // 1) 이번 주 PR·이슈를 고르고 배운 점 한두 줄 2) 앱 안 AI가 공통 템플릿으로 채워요
 // 3) 대화로 더 고쳐 달라고 하거나 직접 고치고 4) 저장. 팀 AI를 못 쓰면 코딩 AI에 부탁 문장을 보내요.
@@ -43,6 +44,7 @@ const SUGGESTIONS = ['스터디 질문을 더 쉽게', '배운 개념을 더 자
 
 export function DevlogNewScreen() {
   const isDeveloper = useIsDeveloper();
+  const devMode = useDevMode();
   // 고르기 전에는 로그인한 팀원 본인으로 둬요. (Supabase에서는 내 이름으로만 쓸 수 있어요)
   const myRole = useMyTeamRole();
   const [pickedAuthor, setAuthor] = useState<Role | null>(null);
@@ -144,14 +146,16 @@ export function DevlogNewScreen() {
     setPicked({});
   };
 
-  if (!isDeveloper) {
+  if (!isDeveloper || !devMode) {
     return (
       <View className="flex-1 items-center justify-center gap-3 bg-background p-6">
         <Text className="text-center text-base font-bold text-foreground">
-          개발자 계정으로 로그인해야 볼 수 있어요.
+          {isDeveloper ? '개발자 모드가 꺼져 있어요.' : '개발자 계정으로 로그인해야 볼 수 있어요.'}
         </Text>
         <Text className="text-center text-sm text-muted-foreground">
-          설정에서 개발자 계정으로 로그인해 주세요.
+          {isDeveloper
+            ? '설정에서 개발자 모드를 켜면 볼 수 있어요.'
+            : '설정에서 개발자 계정으로 로그인해 주세요.'}
         </Text>
         <Pressable
           accessibilityRole="button"
