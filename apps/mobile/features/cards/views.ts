@@ -7,7 +7,7 @@ export type LayoutView = 'list' | 'board';
 
 export const SMART_VIEWS: { key: SmartView; label: string }[] = [
   { key: 'all', label: '전체' },
-  { key: 'inbox', label: '인박스' },
+  { key: 'inbox', label: '확인 대기' },
   { key: 'today', label: '오늘' },
   { key: 'upcoming', label: '예정' },
 ];
@@ -35,7 +35,7 @@ export function cardDateIso(card: Card): string | undefined {
   return undefined;
 }
 
-/** 스마트 뷰(전체, 인박스, 오늘, 예정)에 카드가 속하는지 판별해요. */
+/** 스마트 뷰(전체, 확인 대기, 오늘, 예정)에 카드가 속하는지 판별해요. */
 export function matchesSmartView(
   card: Card,
   view: SmartView,
