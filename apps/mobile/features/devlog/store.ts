@@ -3,13 +3,14 @@ import { useEffect, useSyncExternalStore } from 'react';
 
 import { failed, signedIn } from '@/features/cards';
 import { fromFixture, sourceFor } from '@/lib/data-source';
+import { isDevDummyMode, onDevDummyModeChange } from '@/lib/dev-mode';
+import { onAccountChange } from '@/lib/local-first';
 
 import type { Role } from './members';
 import samples from './samples.json';
 
 // 개발일지 목록. 일지 화면과 오늘 화면 섹션이 같이 봐요.
-// fixtures: 예시 일지 + 앱이 켜져 있는 동안 쓴 일지.
-// supabase: devlog_devlogs 테이블. 팀원 누구나 읽고, 쓴 사람만 고쳐요(RLS).
+// 개발용 더미 모드가 켜졌을 때만 예시 일지를 보여 주고, 기본은 Supabase(devlog_devlogs)에서 읽어요.
 const source = () => sourceFor('devlog');
 const TABLE = 'devlog_devlogs';
 
@@ -44,7 +45,8 @@ const subscribe = (l: () => void) => {
 };
 
 async function listDevlogs(): Promise<Devlog[]> {
-  if (source() === 'fixtures') return fromFixture(samples as Devlog[]);
+  if (isDevDummyMode()) return fromFixture(samples as Devlog[]);
+  if (source() === 'fixtures') return [];
   const supabase = await signedIn();
   const { data, error } = await supabase
     .from(TABLE)
@@ -56,12 +58,27 @@ async function listDevlogs(): Promise<Devlog[]> {
 }
 
 function load() {
-  loading ??= listDevlogs().then((list) => {
-    logs = list;
-    emit();
-  });
+  loading ??= listDevlogs()
+    .then((list) => {
+      logs = list;
+      emit();
+    })
+    .catch((error: unknown) => {
+      loading = null;
+      logs = [];
+      emit();
+      console.warn('[devlog]', error instanceof Error ? error.message : error);
+    });
   return loading;
 }
+
+function reload() {
+  loading = null;
+  void load();
+}
+
+onAccountChange(reload);
+onDevDummyModeChange(reload);
 
 export function useDevlogs() {
   useEffect(() => {
@@ -79,7 +96,7 @@ export async function saveDevlog(input: Omit<Devlog, 'id' | 'createdAt'>): Promi
     id: `${input.week}-${input.author}`,
     createdAt: new Date().toISOString(),
   };
-  if (source() === 'supabase') {
+  if (source() === 'supabase' && !isDevDummyMode()) {
     const supabase = await signedIn();
     // user_id는 DB가 auth.uid()로 채워요. 남이 쓴 같은 주·사람 일지는 RLS가 덮어쓰기를 막아요.
     const { data, error } = await supabase

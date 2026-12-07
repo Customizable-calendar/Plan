@@ -374,17 +374,12 @@ export async function loadCalendar(options?: {
         return;
       }
 
-      const [baseEvents, baseCards] = await Promise.all([
-        fromFixture(fixtures.events),
-        fromFixture(fixtures.cards),
-      ]);
+      // 계정 연결이 꺼진 빌드라도 개발용 더미 모드가 아니면 빈 목록으로 시작해요.
       if (reqId !== loadRequestId) return;
-      const tasks = baseCards.filter((card) => card.type === 'task' && card.status !== 'dismissed');
-      const events = [...baseEvents].sort((a, b) => a.startAt.localeCompare(b.startAt));
-      updateCalendarTagCorpus([...events, ...tasks]);
+      updateCalendarTagCorpus([]);
       publish({
-        events,
-        tasks,
+        events: [],
+        tasks: [],
         fixtureDay: undefined,
         loading: false,
         error: '',

@@ -3,6 +3,7 @@ import { SymbolView, type SymbolViewProps } from 'expo-symbols';
 import { useEffect, useState } from 'react';
 import { Pressable, Text } from 'react-native';
 
+import { useDataContextVersion } from '@/lib/local-first';
 import { useThemeColors } from '@/lib/theme';
 
 import { listMySessions, type SessionItem } from './data';
@@ -45,11 +46,12 @@ export function LnbSessions({ onNavigate }: { onNavigate: (href: string) => void
   // 펼친 묶음. 'drafts'는 미완성 세션, 나머지는 분류(blog 등)
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const { colors } = useThemeColors();
+  const dataVersion = useDataContextVersion();
   useEffect(() => {
     listMySessions()
       .then(setItems)
       .catch(() => setItems([]));
-  }, []);
+  }, [dataVersion]);
 
   const sessions = items.filter((s) => s.templateId !== null);
   const drafts = items.filter((s) => s.templateId === null);

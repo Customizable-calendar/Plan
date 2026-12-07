@@ -1,4 +1,5 @@
 import { CountTabs, Icon, NoteRow, palette, Text } from '@noteapp/ui';
+import { router } from 'expo-router';
 import { FileTextIcon, SearchIcon, XIcon } from 'lucide-react-native';
 import { useMemo, useState } from 'react';
 import { Pressable, ScrollView, TextInput, View } from 'react-native';
@@ -13,7 +14,14 @@ export function SearchScreen() {
 
   const trimmed = query.trim().toLowerCase();
   const matched = useMemo(
-    () => (trimmed ? items.filter((it) => it.title.toLowerCase().includes(trimmed)) : items),
+    () =>
+      trimmed
+        ? items.filter(
+            (it) =>
+              it.title.toLowerCase().includes(trimmed) ||
+              (it.preview?.toLowerCase().includes(trimmed) ?? false),
+          )
+        : items,
     [items, trimmed],
   );
 
@@ -56,7 +64,14 @@ export function SearchScreen() {
           matched.map((item, index) => (
             <View key={item.id}>
               {index > 0 ? <View className="h-px bg-border" /> : null}
-              <NoteRow icon={FileTextIcon} title={item.title} when="예시" />
+              <Pressable onPress={() => router.push(`/editor/${item.id}`)} accessibilityRole="link">
+                <NoteRow
+                  icon={FileTextIcon}
+                  title={item.title}
+                  preview={item.preview}
+                  when={item.when ?? ''}
+                />
+              </Pressable>
             </View>
           ))
         )}

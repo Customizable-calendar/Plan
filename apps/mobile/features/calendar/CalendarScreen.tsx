@@ -38,6 +38,8 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { useIsDeveloper } from '@/lib/auth';
+
 import { CalendarDayList } from './CalendarDayList';
 import { CalendarDaySheet } from './CalendarDaySheet';
 import { CalendarQuickMenu } from './CalendarQuickMenu';
@@ -222,6 +224,7 @@ export function CalendarScreen() {
   const [contentTab, setContentTab] = useState<ContentTab>('목록');
   const [timelineSpan, setTimelineSpan] = useState<TimelineSpan>('day');
   const [fullDay, setFullDay] = useState(false);
+  const isDeveloper = useIsDeveloper();
   const testMode = useCalendarTestMode();
   const executionRecords = useExecutionRecords();
   const checkedTaskIds = useMemo(() => {
@@ -681,22 +684,24 @@ export function CalendarScreen() {
               >
                 <Icon as={HashIcon} size={19} className="text-foreground" />
               </Pressable>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={testMode ? '테스트 모드 끄기' : '테스트 모드 켜기'}
-                onPress={toggleCalendarTestMode}
-                className={`h-8 items-center justify-center rounded-full border px-2.5 ${
-                  testMode ? 'border-primary bg-primary-soft' : 'border-border bg-background'
-                }`}
-              >
-                <Text
-                  className={`text-xs font-semibold ${
-                    testMode ? 'text-primary-soft-foreground' : 'text-muted-foreground'
+              {isDeveloper ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={testMode ? '테스트 모드 끄기' : '테스트 모드 켜기'}
+                  onPress={toggleCalendarTestMode}
+                  className={`h-8 items-center justify-center rounded-full border px-2.5 ${
+                    testMode ? 'border-primary bg-primary-soft' : 'border-border bg-background'
                   }`}
                 >
-                  {testMode ? '테스트 중' : '테스트'}
-                </Text>
-              </Pressable>
+                  <Text
+                    className={`text-xs font-semibold ${
+                      testMode ? 'text-primary-soft-foreground' : 'text-muted-foreground'
+                    }`}
+                  >
+                    {testMode ? '테스트 중' : '테스트'}
+                  </Text>
+                </Pressable>
+              ) : null}
             </View>
           </View>
 
@@ -721,7 +726,7 @@ export function CalendarScreen() {
           </View>
         </View>
 
-        {testMode ? (
+        {isDeveloper && testMode ? (
           <View className="flex-row items-center justify-between gap-2 border-b border-border bg-primary-soft/50 px-3 py-1.5">
             <Text className="flex-1 text-xs font-medium text-primary-soft-foreground">
               테스트 모드 (임시 예시 데이터, 저장되지 않음)

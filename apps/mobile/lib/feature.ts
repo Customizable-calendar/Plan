@@ -38,6 +38,8 @@ export interface FeatureLnbItem {
   useCount?: () => number | undefined;
   /** 개수를 눈에 띄게(색 배지) 보여줄지 */
   emphasis?: boolean;
+  /** 개발자 계정(noteapp 계정 또는 팀원)으로 로그인했을 때만 보여요. */
+  devOnly?: boolean;
 }
 
 /** 세션 목록처럼 줄 하나로 안 되는 섹션 내용은 컴포넌트로 넘겨요. `onNavigate`를 부르면 메뉴가 닫혀요. */
@@ -45,6 +47,8 @@ export interface FeatureLnbBlock {
   section: LnbSection;
   order: number;
   Component: ComponentType<{ onNavigate: (href: string) => void }>;
+  /** 개발자 계정으로 로그인했을 때만 보여요. */
+  devOnly?: boolean;
 }
 
 /** @deprecated 홈 위젯(`homeWidget`)으로 옮기는 중이에요. 옮기기 전 섹션은 홈 맨 아래에 그대로 나와요. */

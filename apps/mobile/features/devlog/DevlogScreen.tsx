@@ -1,7 +1,9 @@
 import { colors, fontSize, screen, space } from '@noteapp/ui';
-import { Link } from 'expo-router';
+import { Link, router } from 'expo-router';
 import { type ReactNode, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+
+import { useIsDeveloper } from '@/lib/auth';
 
 import { Markdown } from './Markdown';
 import { memberOf, members } from './members';
@@ -13,10 +15,31 @@ import { look } from './look';
 type Mode = 'logs' | 'study';
 
 export function DevlogScreen() {
+  const isDeveloper = useIsDeveloper();
   const { logs, loading } = useDevlogs();
   const [week, setWeek] = useState(() => weekKey(new Date()));
   const [mode, setMode] = useState<Mode>('logs');
   const thisWeek = weekKey(new Date());
+
+  if (!isDeveloper) {
+    return (
+      <View className="flex-1 items-center justify-center gap-3 bg-background p-6">
+        <Text className="text-center text-base font-bold text-foreground">
+          개발자 계정으로 로그인해야 볼 수 있어요.
+        </Text>
+        <Text className="text-center text-sm text-muted-foreground">
+          설정에서 개발자 계정으로 로그인해 주세요.
+        </Text>
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => router.replace('/settings')}
+          className="rounded-lg bg-primary px-4 py-2.5"
+        >
+          <Text className="text-sm font-bold text-primary-foreground">설정으로 이동</Text>
+        </Pressable>
+      </View>
+    );
+  }
 
   const weekLogs = members.flatMap((m) =>
     logs.filter((l) => l.week === week && l.author === m.role),

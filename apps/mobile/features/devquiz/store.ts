@@ -4,9 +4,10 @@ import { useEffect, useSyncExternalStore } from 'react';
 import { failed, signedIn } from '@/features/cards';
 import type { Role } from '@/features/devlog';
 import { sourceFor } from '@/lib/data-source';
+import { isDevDummyMode, onDevDummyModeChange } from '@/lib/dev-mode';
+import { onAccountChange } from '@/lib/local-first';
 
 // 퀴즈 결과. 빌보드가 이걸로 순위를 매겨요.
-// fixtures: 앱이 켜져 있는 동안만(폰마다 따로).
 // supabase: devquiz_results 테이블. 팀원 누구나 읽고, 한 번 낸 결과는 못 바꿔요(RLS).
 const source = () => sourceFor('devquiz');
 const TABLE = 'devquiz_results';
@@ -53,7 +54,7 @@ const subscribe = (l: () => void) => {
 };
 
 async function listResults(): Promise<QuizResult[]> {
-  if (source() === 'fixtures') return [];
+  if (source() === 'fixtures' || isDevDummyMode()) return [];
   const supabase = await signedIn();
   const { data, error } = await supabase
     .from(TABLE)
@@ -72,10 +73,20 @@ function load() {
     .catch((error: unknown) => {
       // 다음에 화면을 열 때 다시 시도해요.
       loading = null;
+      results = [];
+      emit();
       console.warn('[devquiz]', error instanceof Error ? error.message : error);
     });
   return loading;
 }
+
+function reload() {
+  loading = null;
+  void load();
+}
+
+onAccountChange(reload);
+onDevDummyModeChange(reload);
 
 export function useQuizResults(): QuizResult[] {
   useEffect(() => {
@@ -97,7 +108,7 @@ export async function saveQuizResult(input: Omit<QuizResult, 'id' | 'createdAt'>
     id: `${input.week}-${input.author}`,
     createdAt: new Date().toISOString(),
   };
-  if (source() === 'supabase') {
+  if (source() === 'supabase' && !isDevDummyMode()) {
     const supabase = await signedIn();
     // user_id는 DB가 auth.uid()로 채워요. 같은 주·사람은 기본 키라 두 번 못 내요.
     const { data, error } = await supabase
