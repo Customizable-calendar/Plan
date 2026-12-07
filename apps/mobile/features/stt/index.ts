@@ -5,6 +5,7 @@ import { defineFeature } from '@/lib/feature';
 export { SttScreen } from './SttScreen';
 
 // 편집기(A) 녹음 버튼 같은 데서 받아쓰기를 붙일 때 써요(README).
+export { EditorDictationBar, type EditorDictationBarProps } from './EditorDictationBar';
 export { useDictation, type DictationState } from './useDictation';
 export {
   discardLeftover,

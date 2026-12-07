@@ -3,6 +3,9 @@ import { describe, expect, it } from 'vitest';
 import {
   assignSpeakers,
   clockOf,
+  mergeSpeakerIds,
+  mergeSpeakerNames,
+  mergeSpeakerTurnWindows,
   speakerLabel,
   timedLines,
   toSpeakerText,
@@ -137,5 +140,65 @@ describe('화자 이름', () => {
     expect(toSpeakerText(lines, names)).toBe('민성: 시작할게요.\n화자 2: 네 좋아요.');
     expect(toTimedText(lines, names)).toBe('[0:00] 민성: 시작할게요.\n[0:01] 화자 2: 네 좋아요.');
     expect(toSrt(lines, names)).toContain('민성: 시작할게요.');
+  });
+
+  it('같은 사람으로 합치면 구간과 이름표가 정리된다', () => {
+    const segs = [
+      { text: '하나', startMs: 0, endMs: 1000, speaker: 0 },
+      { text: '둘', startMs: 1000, endMs: 2000, speaker: 1 },
+      { text: '셋', startMs: 2000, endMs: 3000, speaker: 2 },
+    ];
+    expect(mergeSpeakerIds(segs, 2, 0).map((s) => s.speaker)).toEqual([0, 1, 0]);
+    expect(mergeSpeakerNames({ 0: '민성', 2: '민성2' }, 2, 0)).toEqual({ 0: '민성' });
+    expect(mergeSpeakerNames({ 2: '서현' }, 2, 0)).toEqual({ 0: '서현' });
+  });
+});
+
+describe('긴 녹음 겹침 창 화자 이어 붙이기', () => {
+  it('겹치는 구간에서 뒤바뀐 로컬 화자 번호를 같은 전역 화자로 맞춘다', () => {
+    // 첫 창: 0~100초, 두 번째 창: 80~180초 (20초 겹침, 창 안 로컬 번호는 0과 1이 뒤바뀜)
+    const merged = mergeSpeakerTurnWindows([
+      {
+        offsetMs: 0,
+        turns: [
+          { startMs: 0, endMs: 50_000, speaker: 0 },
+          { startMs: 50_000, endMs: 90_000, speaker: 1 },
+          { startMs: 90_000, endMs: 100_000, speaker: 0 },
+        ],
+      },
+      {
+        offsetMs: 80_000,
+        turns: [
+          { startMs: 0, endMs: 10_000, speaker: 0 }, // 전역 80~90초 -> 첫 창 speaker 1과 일치
+          { startMs: 10_000, endMs: 50_000, speaker: 1 }, // 전역 90~130초 -> 첫 창 speaker 0과 일치
+          { startMs: 50_000, endMs: 80_000, speaker: 2 }, // 새 화자 -> 전역 speaker 2
+        ],
+      },
+    ]);
+    expect(merged).toEqual([
+      { startMs: 0, endMs: 50_000, speaker: 0 },
+      { startMs: 50_000, endMs: 90_000, speaker: 1 },
+      { startMs: 90_000, endMs: 130_000, speaker: 0 },
+      { startMs: 130_000, endMs: 160_000, speaker: 2 },
+    ]);
+  });
+
+  it('빈 창은 건너뛰고 단일 창은 등장 순서대로 번호를 매긴다', () => {
+    expect(mergeSpeakerTurnWindows([])).toEqual([]);
+    expect(
+      mergeSpeakerTurnWindows([
+        { offsetMs: 0, turns: [] },
+        {
+          offsetMs: 10_000,
+          turns: [
+            { startMs: 0, endMs: 2000, speaker: 5 },
+            { startMs: 2000, endMs: 4000, speaker: 2 },
+          ],
+        },
+      ]),
+    ).toEqual([
+      { startMs: 10_000, endMs: 12_000, speaker: 0 },
+      { startMs: 12_000, endMs: 14_000, speaker: 1 },
+    ]);
   });
 });

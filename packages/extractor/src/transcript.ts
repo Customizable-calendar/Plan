@@ -157,6 +157,142 @@ export function assignSpeakers<T extends { startMs: number; endMs: number }>(
   });
 }
 
+/** 긴 녹음을 겹치는 창으로 나눠 화자 구분한 결과 하나. turns의 시각은 창 시작 기준(ms)이에요. */
+export interface SpeakerTurnWindow {
+  /** 녹음 시작부터 이 창이 시작하는 시각(ms) */
+  offsetMs: number;
+  turns: SpeakerTurn[];
+}
+
+/**
+ * 겹치는 시간 창마다 따로 나눈 화자 구간을 하나의 이어진 화자 번호로 합쳐요.
+ * 앞 창과 겹치는 구간에서 가장 오래 겹치는 화자끼리 1대1로 짝짓고,
+ * 겹침 구간의 중간 시각(seam)을 기준으로 중복 없이 이어 붙여요.
+ */
+export function mergeSpeakerTurnWindows(windows: SpeakerTurnWindow[]): SpeakerTurn[] {
+  const nonEmpty = windows
+    .map((w) => ({
+      offsetMs: w.offsetMs,
+      turns: w.turns
+        .filter((t) => t.endMs > t.startMs)
+        .map((t) => ({
+          startMs: w.offsetMs + t.startMs,
+          endMs: w.offsetMs + t.endMs,
+          speaker: t.speaker,
+        }))
+        .sort((a, b) => a.startMs - b.startMs),
+    }))
+    .filter((w) => w.turns.length > 0)
+    .sort((a, b) => a.offsetMs - b.offsetMs);
+
+  if (nonEmpty.length === 0) return [];
+
+  let nextGlobalId = 0;
+  let merged: SpeakerTurn[] = [];
+
+  // 첫 창은 등장 순서대로 0, 1, 2… 전역 번호를 매겨요.
+  const firstMap = new Map<number, number>();
+  for (const t of nonEmpty[0]!.turns) {
+    if (!firstMap.has(t.speaker)) firstMap.set(t.speaker, nextGlobalId++);
+    merged.push({ startMs: t.startMs, endMs: t.endMs, speaker: firstMap.get(t.speaker)! });
+  }
+
+  for (let i = 1; i < nonEmpty.length; i++) {
+    const win = nonEmpty[i]!;
+    const prevEndMs = merged.reduce((max, t) => Math.max(max, t.endMs), 0);
+    const overlapStartMs = win.offsetMs;
+    const overlapEndMs = Math.max(overlapStartMs, prevEndMs);
+
+    // 겹침 구간 안에서 (현재 창 로컬 화자, 기존 전역 화자)별 겹친 시간(ms)을 집계해요.
+    const pairOverlap = new Map<string, { local: number; global: number; ms: number }>();
+    const prevInOverlap = merged.filter((t) => t.endMs > overlapStartMs);
+    for (const cur of win.turns) {
+      if (cur.startMs >= overlapEndMs) break;
+      for (const prev of prevInOverlap) {
+        const ms = Math.min(cur.endMs, prev.endMs) - Math.max(cur.startMs, prev.startMs);
+        if (ms <= 0) continue;
+        const key = `${cur.speaker}:${prev.speaker}`;
+        const existing = pairOverlap.get(key);
+        if (existing) existing.ms += ms;
+        else pairOverlap.set(key, { local: cur.speaker, global: prev.speaker, ms });
+      }
+    }
+
+    // 겹친 시간이 긴 순서대로 1:1 매핑을 결정해요.
+    const localToGlobal = new Map<number, number>();
+    const usedGlobal = new Set<number>();
+    for (const pair of [...pairOverlap.values()].sort((a, b) => b.ms - a.ms)) {
+      if (localToGlobal.has(pair.local) || usedGlobal.has(pair.global)) continue;
+      localToGlobal.set(pair.local, pair.global);
+      usedGlobal.add(pair.global);
+    }
+    for (const cur of win.turns) {
+      if (!localToGlobal.has(cur.speaker)) localToGlobal.set(cur.speaker, nextGlobalId++);
+    }
+
+    // 겹침 구간의 가운데 시각(seamMs)에서 앞 창을 자르고 뒤 창을 이어 중복을 없애요.
+    const seamMs =
+      overlapEndMs > overlapStartMs
+        ? Math.round((overlapStartMs + overlapEndMs) / 2)
+        : overlapStartMs;
+
+    const keptPrev: SpeakerTurn[] = [];
+    for (const t of merged) {
+      if (t.startMs >= seamMs) continue;
+      keptPrev.push(t.endMs > seamMs ? { ...t, endMs: seamMs } : t);
+    }
+
+    const mappedCur: SpeakerTurn[] = [];
+    for (const t of win.turns) {
+      if (t.endMs <= seamMs) continue;
+      mappedCur.push({
+        startMs: Math.max(t.startMs, seamMs),
+        endMs: t.endMs,
+        speaker: localToGlobal.get(t.speaker)!,
+      });
+    }
+
+    merged = [...keptPrev, ...mappedCur];
+  }
+
+  // 경계에서 같은 화자가 바로 이어지면 하나로 합쳐요.
+  const compacted: SpeakerTurn[] = [];
+  for (const t of merged) {
+    const last = compacted[compacted.length - 1];
+    if (last && last.speaker === t.speaker && t.startMs <= last.endMs + 50) {
+      last.endMs = Math.max(last.endMs, t.endMs);
+    } else {
+      compacted.push({ ...t });
+    }
+  }
+  return compacted;
+}
+
+/** 두 화자가 사실 같은 사람일 때 fromSpeaker를 intoSpeaker로 합쳐요. */
+export function mergeSpeakerIds<T extends { speaker?: number }>(
+  segments: T[],
+  fromSpeaker: number,
+  intoSpeaker: number,
+): T[] {
+  if (fromSpeaker === intoSpeaker) return segments;
+  return segments.map((s) => (s.speaker === fromSpeaker ? { ...s, speaker: intoSpeaker } : s));
+}
+
+/** 화자를 합칠 때 이름표도 정리해요. 받는 쪽에 이름이 없고 옮기는 쪽에만 있으면 이름을 이어받아요. */
+export function mergeSpeakerNames(
+  names: SpeakerNames,
+  fromSpeaker: number,
+  intoSpeaker: number,
+): SpeakerNames {
+  if (fromSpeaker === intoSpeaker) return names;
+  const next: SpeakerNames = { ...names };
+  const fromName = next[fromSpeaker]?.trim();
+  const intoName = next[intoSpeaker]?.trim();
+  if (!intoName && fromName) next[intoSpeaker] = fromName;
+  delete next[fromSpeaker];
+  return next;
+}
+
 /** 3723456 → "01:02:03,456" (SRT 시각) */
 function srtTime(ms: number): string {
   const t = Math.max(0, Math.round(ms));

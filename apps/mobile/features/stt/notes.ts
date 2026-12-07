@@ -47,16 +47,17 @@ export function noteTitle(at: Date): string {
 export function noteFromResult(input: {
   id: string;
   createdAt: string;
+  title?: string;
   result: SttResult;
   segments: SttSegment[];
   marks: SttMark[];
   modelId?: string;
   speakerNames?: SpeakerNames;
 }): SttNote {
-  const { id, createdAt, result, segments, marks, modelId, speakerNames } = input;
+  const { id, createdAt, title, result, segments, marks, modelId, speakerNames } = input;
   const note: SttNote = {
     id,
-    title: noteTitle(new Date(createdAt)),
+    title: title?.trim() || noteTitle(new Date(createdAt)),
     text: result.text,
     segments: segments.map((s) =>
       s.speaker === undefined

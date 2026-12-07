@@ -23,8 +23,12 @@ export {
 export {
   assignSpeakers,
   clockOf,
+  mergeSpeakerIds,
+  mergeSpeakerNames,
+  mergeSpeakerTurnWindows,
   type SpeakerNames,
   type SpeakerTurn,
+  type SpeakerTurnWindow,
   speakerLabel,
   timedLines,
   toSpeakerText,

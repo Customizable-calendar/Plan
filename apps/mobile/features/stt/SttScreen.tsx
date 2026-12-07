@@ -17,14 +17,16 @@ import {
   Text,
 } from '@noteapp/ui';
 import {
+  CalendarIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronUpIcon,
   DownloadIcon,
   MicIcon,
   Trash2Icon,
+  XIcon,
 } from 'lucide-react-native';
-import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Platform, Pressable, ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -39,6 +41,7 @@ import { hasKeepAlive } from '@/modules/stt-native';
 import { canUseAi } from './ai';
 import {
   AutoPolishToggle,
+  AutoSpeakersToggle,
   DenoiseToggle,
   ImportAudio,
   KeepAudioToggle,
@@ -58,13 +61,22 @@ import {
 } from './engine';
 import { REFINE_MODEL_IDS, type SttModel, type SttModelId } from './models';
 import { type Mark, NoteView } from './NoteView';
-import { listSttNotes, noteFromResult, removeSttNote, resultOfNote, saveSttNote } from './notes';
+import {
+  listSttNotes,
+  noteFromResult,
+  noteTitle,
+  removeSttNote,
+  resultOfNote,
+  saveSttNote,
+} from './notes';
 import {
   autoPolishEnabled,
+  autoSpeakersEnabled,
   denoiseEnabled,
   keepAudioEnabled,
   listRecordings,
   setAutoPolish,
+  setAutoSpeakers,
   setDenoise,
   setKeepAudio,
   setTwoPass,
@@ -72,6 +84,7 @@ import {
 } from './recordings';
 import { MyWords } from './MyWords';
 import { SmallButton } from './SmallButton';
+import { canFindSpeakers, speakerModelReady } from './speakers';
 import type { Found } from './TranscriptAi';
 import { useDictation } from './useDictation';
 import { type ModelRow, useModels } from './useModels';
@@ -155,10 +168,12 @@ function SttMain() {
   }, [rows]);
 
   // 카드에서 "들어 보기"로 오면 그 녹음 노트를 그 시각으로 열어요(?note=id&at=ms).
-  const params = useLocalSearchParams<{ note?: string; at?: string }>();
+  // 홈 일정에서 "이 일정 녹음하기"로 오면 일정 제목(?title=...)을 기본 제목과 문맥으로 써요.
+  const params = useLocalSearchParams<{ note?: string; at?: string; title?: string }>();
   const focus = params.note
     ? { noteId: params.note, ms: params.at ? Number(params.at) || 0 : 0 }
     : undefined;
+  const initialTitle = params.title?.trim() || undefined;
 
   if (available && model)
     return (
@@ -169,6 +184,7 @@ function SttMain() {
         onDownloadRefine={() => refineRow && download(refineRow.model)}
         models={models}
         focus={focus}
+        initialTitle={initialTitle}
       />
     );
   if (focus) return <FocusedNote key={`${focus.noteId}:${focus.ms}`} focus={focus} />;
@@ -289,6 +305,9 @@ function Fold({ title, hint, children }: { title: string; hint?: string; childre
 function FocusedNote({ focus }: { focus: { noteId: string; ms: number } }) {
   const note = useOpenedNote(focus);
   const [current, setCurrent] = useState<SttNote | null>(null);
+  useEffect(() => {
+    if (current) void saveSttNote(current).catch(() => {});
+  }, [current]);
   const shown = current ?? note;
   if (!shown)
     return (
@@ -296,27 +315,26 @@ function FocusedNote({ focus }: { focus: { noteId: string; ms: number } }) {
         <Text className="text-[14px] text-muted-foreground">녹음 노트를 찾는 중이에요.</Text>
       </View>
     );
-  const save = (next: SttNote) => {
-    setCurrent(next);
-    void saveSttNote(next).catch(() => {});
-  };
+  const update = (patch: (prev: SttNote) => SttNote) => setCurrent((prev) => patch(prev ?? shown));
   return (
     <NoteView
+      title={shown.title}
+      onTitleChange={(title) => update((prev) => ({ ...prev, title }))}
       result={resultOfNote(shown)}
       segments={shown.segments}
       marks={shown.marks}
       found={null}
       onCards={() => {}}
       onSegments={(segments) =>
-        save({
-          ...shown,
+        update((prev) => ({
+          ...prev,
           segments,
-          text: punctuateSpoken(segments.map((s) => s.text).join(' ')) || shown.text,
-        })
+          text: punctuateSpoken(segments.map((s) => s.text).join(' ')) || prev.text,
+        }))
       }
-      onMarks={(marks) => save({ ...shown, marks })}
+      onMarks={(marks) => update((prev) => ({ ...prev, marks }))}
       speakerNames={shown.speakerNames}
-      onSpeakerNames={(speakerNames) => save({ ...shown, speakerNames })}
+      onSpeakerNames={(speakerNames) => update((prev) => ({ ...prev, speakerNames }))}
       onLearnWord={(word) => void learnWord(word)}
       noteId={shown.id}
       focusMs={focus.ms}
@@ -413,6 +431,7 @@ function Recorder({
   onDownloadRefine,
   models,
   focus,
+  initialTitle,
 }: {
   model: SttModel;
   refineRow?: ModelRow;
@@ -420,11 +439,16 @@ function Recorder({
   models: ReactNode;
   /** 카드에서 "들어 보기"로 왔을 때 열 녹음 노트와 시각 */
   focus?: { noteId: string; ms: number };
+  /** 홈 일정에서 "이 일정 녹음하기"로 넘어온 일정 제목 */
+  initialTitle?: string;
 }) {
   const insets = useSafeAreaInsets();
   const [found, setFound] = useState<Found | null>(null);
   // 앱이 꺼져서 다 못 받아쓴 녹음(초). 없으면 null
   const [left, setLeft] = useState(() => leftoverSeconds());
+  // 홈 일정에서 넘어온 제목(사용자가 닫아 해제할 수 있어요)
+  const [dismissedTitle, setDismissedTitle] = useState<string | undefined>(undefined);
+  const eventTitle = initialTitle && initialTitle !== dismissedTitle ? initialTitle : undefined;
 
   // 받아쓰기가 끝나면 바로 회의록에서 일정·약속·할 일을 찾아 확인 기다리는 카드로 넣어요.
   const findCards = useCallback(async (result: SttResult) => {
@@ -540,6 +564,18 @@ function Recorder({
     void setAutoPolish(on);
   };
 
+  // 녹음 원본과 화자 모델이 준비돼 있으면 받아쓰기 뒤 자동으로 화자를 나눌지(기본 꺼짐).
+  const speakersSupported = canFindSpeakers();
+  const [autoSpeakers, setAutoSpeakersState] = useState(false);
+  useEffect(() => {
+    if (!speakersSupported) return;
+    autoSpeakersEnabled().then(setAutoSpeakersState, () => {});
+  }, [speakersSupported]);
+  const toggleAutoSpeakers = (on: boolean) => {
+    setAutoSpeakersState(on);
+    void setAutoSpeakers(on);
+  };
+
   const precisionModel = refineRow?.downloaded ? refineRow.model : undefined;
   const refineModel = model.id === 'sensevoice' && twoPass ? precisionModel : undefined;
 
@@ -566,13 +602,15 @@ function Recorder({
         ? labeled.segments
         : state.result.segments
       : null;
-  // 받아쓰기가 끝나면 기록(stt_notes)으로 남겨요. 받아쓰기를 시작할 때 기록 id를 정해 두고(session),
-  // 정밀 보정이나 문맥 교정으로 글이 바뀌어도 같은 기록을 고쳐 써요. 찾은 카드도 이 id로 녹음에 이어요.
-  const [session, setSession] = useState<{ id: string; createdAt: string } | null>(null);
+  // 받아쓰기가 끝나면 기록(stt_notes)으로 남겨요. 받아쓰기를 시작할 때 기록 id와 기본 제목을 정해 두고(session),
+  // 정밀 보정이나 문맥 교정, 제목 편집으로 바뀌어도 같은 기록을 고쳐 써요. 찾은 카드도 이 id로 녹음에 이어요.
+  const [session, setSession] = useState<{ id: string; createdAt: string; title: string } | null>(
+    null,
+  );
   const doneResult = state.phase === 'done' ? state.result : null;
   useEffect(() => {
     if (!doneResult || !segmentsNow || !doneResult.text.trim() || !session) return;
-    const { id, createdAt } = session;
+    const { id, createdAt, title } = session;
     const resultToSave =
       segmentsNow === doneResult.segments
         ? doneResult
@@ -584,6 +622,7 @@ function Recorder({
       noteFromResult({
         id,
         createdAt,
+        title,
         result: resultToSave,
         segments: segmentsNow,
         marks,
@@ -610,6 +649,12 @@ function Recorder({
 
   // 지난 받아쓰기를 다시 열었을 때
   const [opened, setOpened] = useState<SttNote | null>(null);
+  const openedDirtyRef = useRef(false);
+  useEffect(() => {
+    if (!opened || !openedDirtyRef.current) return;
+    openedDirtyRef.current = false;
+    void saveSttNote(opened).catch(() => {});
+  }, [opened]);
   // 카드에서 "들어 보기"로 왔으면 그 녹음 노트를 그 시각으로 열어요.
   const focusNote = useOpenedNote(focus);
   const [focusClosed, setFocusClosed] = useState(false);
@@ -617,7 +662,12 @@ function Recorder({
 
   const begin = (run: () => void) => {
     const now = new Date();
-    setSession({ id: `stt-note-${now.getTime()}`, createdAt: now.toISOString() });
+    const defaultTitle = eventTitle?.trim() || nearbyEvents[0]?.trim() || noteTitle(now);
+    setSession({
+      id: `stt-note-${now.getTime()}`,
+      createdAt: now.toISOString(),
+      title: defaultTitle,
+    });
     setFound(null);
     setLeft(null); // 새로 받아쓰면 남은 녹음은 지워져요.
     setMarks([]);
@@ -630,7 +680,7 @@ function Recorder({
     const rec = listRecordings().find((r) => r.id === recordingId);
     if (!rec) return;
     if (fromNote) {
-      setSession({ id: fromNote.id, createdAt: fromNote.createdAt });
+      setSession({ id: fromNote.id, createdAt: fromNote.createdAt, title: fromNote.title });
       setOpened(null);
       setFocusClosed(true);
       setMarks(fromNote.marks);
@@ -641,35 +691,44 @@ function Recorder({
     void refine(rec, precisionModel);
   };
 
-  const noteContext = useMemo(() => ({ events: nearbyEvents, words }), [nearbyEvents, words]);
+  const noteContext = useMemo(() => {
+    const events =
+      eventTitle && !nearbyEvents.includes(eventTitle)
+        ? [eventTitle, ...nearbyEvents]
+        : nearbyEvents;
+    return { events, words };
+  }, [eventTitle, nearbyEvents, words]);
 
   if (shownOpened) {
-    const saveOpened = (updated: SttNote) => {
-      setOpened(updated);
-      void saveSttNote(updated).catch(() => {});
+    const updateOpened = (patch: (prev: SttNote) => SttNote) => {
+      openedDirtyRef.current = true;
+      setOpened((prev) => patch(prev ?? shownOpened));
     };
     return (
       <NoteView
         key={shownOpened.id}
+        title={shownOpened.title}
+        onTitleChange={(title) => updateOpened((prev) => ({ ...prev, title }))}
         result={resultOfNote(shownOpened)}
         segments={shownOpened.segments}
         marks={shownOpened.marks}
         found={null}
         context={noteContext}
+        denoise={denoiserSupported && denoise}
         refineModelLabel={precisionModel?.label}
         onCards={() => {}}
         onSegments={(next) =>
-          saveOpened({
-            ...shownOpened,
+          updateOpened((prev) => ({
+            ...prev,
             segments: next,
-            text: punctuateSpoken(next.map((s) => s.text).join(' ')) || shownOpened.text,
-          })
+            text: punctuateSpoken(next.map((s) => s.text).join(' ')) || prev.text,
+          }))
         }
-        onMarks={(next) => saveOpened({ ...shownOpened, marks: next })}
+        onMarks={(next) => updateOpened((prev) => ({ ...prev, marks: next }))}
         speakerNames={shownOpened.speakerNames}
         onSpeakerNames={(next) => {
           absorbSpeakerNames(next);
-          saveOpened({ ...shownOpened, speakerNames: next });
+          updateOpened((prev) => ({ ...prev, speakerNames: next }));
         }}
         onLearnWord={learnIntoWords}
         noteId={shownOpened.id}
@@ -691,6 +750,8 @@ function Recorder({
     return (
       <NoteView
         key={resultKey}
+        title={session?.title}
+        onTitleChange={(title) => setSession((prev) => (prev ? { ...prev, title } : prev))}
         result={state.result}
         segments={labeled?.key === segmentVersion ? labeled.segments : state.result.segments}
         marks={marks}
@@ -698,6 +759,8 @@ function Recorder({
         context={noteContext}
         refining={state.refining}
         refineModelLabel={precisionModel?.label}
+        denoise={denoiserSupported && denoise}
+        autoSpeakers={speakersSupported && autoSpeakers}
         autoPolish={autoPolish}
         polishKey={segmentVersion}
         onCards={(cards: Card[], byAi?: boolean) => setFound({ kind: 'found', cards, byAi })}
@@ -771,6 +834,25 @@ function Recorder({
           <LiveText partial={state.partial} preview={state.preview} backlog={state.backlog} />
         ) : (
           <>
+            {eventTitle ? (
+              <View className="flex-row items-center gap-2 rounded-xl bg-primary-soft px-3 py-2.5">
+                <Icon as={CalendarIcon} size={15} className="text-primary-soft-foreground" />
+                <Text
+                  numberOfLines={1}
+                  className="flex-1 text-[13px] font-semibold text-primary-soft-foreground"
+                >
+                  {`이 일정으로 기록해요: ${eventTitle}`}
+                </Text>
+                <Pressable
+                  onPress={() => setDismissedTitle(initialTitle)}
+                  accessibilityRole="button"
+                  accessibilityLabel="일정 연결 해제"
+                  hitSlop={8}
+                >
+                  <Icon as={XIcon} size={14} className="text-primary-soft-foreground" />
+                </Pressable>
+              </View>
+            ) : null}
             <Button size="lg" onPress={() => begin(() => void start())}>
               <Icon as={MicIcon} size={18} className="text-primary-foreground" />
               <Text>말하기 시작</Text>
@@ -790,8 +872,8 @@ function Recorder({
               hint={`${model.label}, 내 단어 ${words.length}개${keepAudio ? ', 원본 남기기 켜짐' : ''}${
                 model.id === 'sensevoice' && twoPass && precisionModel ? ', 정밀 보정 켜짐' : ''
               }${denoiserSupported && denoise ? ', 잡음 제거 켜짐' : ''}${
-                aiAllowed && autoPolish ? ', 자동 문맥 교정 켜짐' : ''
-              }`}
+                speakersSupported && autoSpeakers ? ', 자동 화자 나누기 켜짐' : ''
+              }${aiAllowed && autoPolish ? ', 자동 문맥 교정 켜짐' : ''}`}
             >
               <View>
                 <MicCheck />
@@ -806,6 +888,13 @@ function Recorder({
                   />
                 ) : null}
                 {denoiserSupported ? <DenoiseToggle on={denoise} onChange={toggleDenoise} /> : null}
+                {speakersSupported ? (
+                  <AutoSpeakersToggle
+                    ready={speakerModelReady()}
+                    on={autoSpeakers}
+                    onChange={toggleAutoSpeakers}
+                  />
+                ) : null}
                 {aiAllowed ? (
                   <AutoPolishToggle on={autoPolish} onChange={toggleAutoPolish} />
                 ) : null}

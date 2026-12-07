@@ -4,6 +4,7 @@ import { router, Stack, useLocalSearchParams } from 'expo-router';
 import {
   EyeIcon,
   ImageIcon,
+  MicIcon,
   PaperclipIcon,
   PencilIcon,
   ShareIcon,
@@ -23,6 +24,8 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+import { EditorDictationBar, isSttAvailable } from '@/features/stt';
 
 import {
   fileUrl,
@@ -89,6 +92,7 @@ export function EditorScreen() {
   const [previewFocus, setPreviewFocus] = useState<number | null>(null);
   const [activeLine, setActiveLine] = useState<number | null>(null);
   const [trayOpen, setTrayOpen] = useState(false);
+  const [dictating, setDictating] = useState(false);
   // 상단바 오른쪽 버튼 줄의 너비. 양식 이름이 길면 남은 자리까지만 보여주고 말줄임해요.
   const [headerRightWidth, setHeaderRightWidth] = useState(0);
   const { width: screenWidth } = useWindowDimensions();
@@ -252,6 +256,20 @@ export function EditorScreen() {
       bodyRef.current?.focus();
       moveCursor(bodyRef.current, cursor);
     });
+  }
+
+  /** 빠른 받아쓰기 결과를 본문에 넣어요(편집: 커서 위치, 미리보기: 마지막 줄 아래). */
+  function insertDictated(text: string) {
+    if (!doc || !text.trim()) return;
+    if (previewing) {
+      const after = activeLine ?? lastFilledLine(doc.body);
+      edit({ body: insertLineAfter(doc.body, after, text) }, 'block');
+      setActiveLine(after + 1);
+      return;
+    }
+    const before = doc.body[selection.start - 1];
+    const pad = before && !/\s/.test(before) ? ' ' : '';
+    insert(`${pad}${text}`);
   }
 
   /**
@@ -487,6 +505,9 @@ export function EditorScreen() {
       {!previewing && slash ? <SlashMenu items={slashItems} onPick={pickSlash} /> : null}
 
       {trayOpen ? <PhotoTray onClose={() => setTrayOpen(false)} onPick={insertPhoto} /> : null}
+      {dictating ? (
+        <EditorDictationBar onInsert={insertDictated} onClose={() => setDictating(false)} />
+      ) : null}
       {/* 아래에는 서식 막대 한 줄만 둬요. 일정은 본문에 // 를 쳐서, 사진은 위 헤더에서 넣어요. */}
       <View className="bg-card" style={{ paddingBottom: insets.bottom }}>
         <FormatBar
@@ -507,6 +528,21 @@ export function EditorScreen() {
                 disabled={!history.canRedo}
                 onPress={redo}
               />
+              {Platform.OS !== 'web' && isSttAvailable() ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={dictating ? '받아쓰기 닫기' : '말로 받아쓰기'}
+                  accessibilityState={{ expanded: dictating }}
+                  onPress={() => setDictating((on) => !on)}
+                  className="h-12 w-10 items-center justify-center rounded-md active:bg-muted"
+                >
+                  <Icon
+                    as={MicIcon}
+                    size={19}
+                    className={dictating ? 'text-primary' : 'text-foreground'}
+                  />
+                </Pressable>
+              ) : null}
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="AI로 초안 만들기"

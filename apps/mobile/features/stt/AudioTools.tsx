@@ -7,6 +7,7 @@ import {
   Share2Icon,
   SparklesIcon,
   Trash2Icon,
+  UsersIcon,
   type LucideIcon,
 } from 'lucide-react-native';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
@@ -255,6 +256,37 @@ export function AutoPolishToggle({
           checked={on}
           onCheckedChange={onChange}
           accessibilityLabel="끝나면 자동 문맥 교정"
+        />
+      }
+    />
+  );
+}
+
+/** 받아쓰기나 정밀 보정 뒤 녹음 원본으로 자동 화자 나누기 켜고 끄기 */
+export function AutoSpeakersToggle({
+  ready,
+  on,
+  onChange,
+}: {
+  ready: boolean;
+  on: boolean;
+  onChange: (on: boolean) => void;
+}) {
+  return (
+    <ToolRow
+      icon={UsersIcon}
+      label="끝나면 자동 화자 나누기"
+      hint={
+        ready
+          ? '녹음 원본이 남았을 때 받아쓰기가 끝나면 기기 안에서 자동으로 목소리를 나눠요.'
+          : '화자 구분 모델(45MB)을 한 번 받아 두고 녹음 원본을 남기면 자동으로 목소리를 나눠요.'
+      }
+      onPress={() => onChange(!on)}
+      right={
+        <Switch
+          checked={on}
+          onCheckedChange={onChange}
+          accessibilityLabel="끝나면 자동 화자 나누기"
         />
       }
     />
