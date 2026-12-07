@@ -376,7 +376,9 @@ function Recorder({
         onCards={(cards: Card[], byAi?: boolean) => setFound({ kind: 'found', cards, byAi })}
         onSegments={(next) => setLabeled({ key: resultKey, segments: next })}
         onRefine={
-          turboModel && state.result.recordingId && model.id !== turboModel.id && !refineModel
+          turboModel &&
+          state.result.recordingId &&
+          (state.result.modelId ?? model.id) !== turboModel.id
             ? () => refineRecordingById(state.result.recordingId)
             : undefined
         }
