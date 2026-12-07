@@ -1,6 +1,6 @@
 // 긴 녹음을 말이 쉬는 곳에서 20~30초 조각으로 잘라요. (담당: B)
 // 조각마다 따로 받아써서 녹음 길이에 상관없이 메모리는 조각 하나만큼만 써요.
-// 쉬는 곳은 소리 크기(RMS)로 찾고, 30초가 되도록 못 찾으면 findGap(말소리 감지)으로 찾아요.
+// 조각 경계에 0.45초 겹침을 두어 말이 잘리지 않게 하고, 쉬는 곳은 소리 크기(RMS)와 VAD로 찾아요.
 
 export const SAMPLE_RATE = 16_000;
 export const BYTES_PER_SECOND = SAMPLE_RATE * 2; // 16비트 모노
@@ -17,6 +17,8 @@ const HARD_BYTES = 40 * BYTES_PER_SECOND;
 const PAUSE_BYTES = 0.4 * BYTES_PER_SECOND;
 /** 이만큼 길게 조용하면 한 문단이 끝난 거로 봐요. */
 const LONG_PAUSE_BYTES = 1.2 * BYTES_PER_SECOND;
+/** 조각 경계 기본 겹침(초). 자른 지점의 단어가 반으로 끊기지 않게 앞 조각 끝을 다음 조각 머리에 붙여요. */
+const DEFAULT_OVERLAP_SECONDS = 0.45;
 /** 조각 전체에서 제일 큰 소리가 이보다 작으면 말이 없는 조각이에요. (16비트 최대 32767) */
 export const SILENT_RMS = 300;
 
@@ -75,6 +77,21 @@ function concat(pieces: Piece[]): Uint8Array {
   return out;
 }
 
+/** taken 끝부분에서 최대 maxBytes만큼 겹침용 조각을 골라요(항상 최소 1개는 비워 앞으로 진행해요). */
+function tailOverlap(taken: Piece[], maxBytes: number): { pieces: Piece[]; bytes: number } {
+  if (maxBytes <= 0 || taken.length <= 1) return { pieces: [], bytes: 0 };
+  const kept: Piece[] = [];
+  let bytes = 0;
+  for (let i = taken.length - 1; i >= 1; i--) {
+    const piece = taken[i]!;
+    if (bytes + piece.bytes.length > maxBytes && kept.length > 0) break;
+    kept.unshift(piece);
+    bytes += piece.bytes.length;
+    if (bytes >= maxBytes) break;
+  }
+  return { pieces: kept, bytes };
+}
+
 /** 모델 속도에 따라 조각 분할 간격을 조절할 때 넘기는 옵션(초 단위) */
 export interface ChunkerOptions {
   /** 이만큼 모이면 짧은 쉼(0.4초)에서 자르기 시작해요. */
@@ -83,6 +100,8 @@ export interface ChunkerOptions {
   earlyMinSeconds?: number;
   /** 길게 쉰 거로 볼 무음 길이(초). */
   longPauseSeconds?: number;
+  /** 다음 조각 머리에 남길 경계 겹침 길이(초). 기본 0.45초 */
+  overlapSeconds?: number;
 }
 
 /**
@@ -104,19 +123,24 @@ export function createChunker(
   const longPauseBytes = Math.round(
     (options?.longPauseSeconds ?? LONG_PAUSE_BYTES / BYTES_PER_SECOND) * BYTES_PER_SECOND,
   );
+  const overlapBytes =
+    Math.round((options?.overlapSeconds ?? DEFAULT_OVERLAP_SECONDS) * BYTES_PER_SECOND) & ~1;
 
   let pieces: Piece[] = [];
   let pending = 0;
-  let emitted = 0; // 지금까지 넘긴 바이트
+  let emitted = 0; // 현재 pieces[0]이 가리키는 녹음 시작 위치(바이트)
 
-  const emit = (count: number) => {
+  const emit = (count: number, keepOverlap = true) => {
     const taken = pieces.slice(0, count);
-    pieces = pieces.slice(count);
+    const rest = pieces.slice(count);
     const size = taken.reduce((s, p) => s + p.bytes.length, 0);
-    pending -= size;
+    const overlap = keepOverlap ? tailOverlap(taken, overlapBytes) : { pieces: [], bytes: 0 };
+    pieces = [...overlap.pieces, ...rest];
+    const advanced = size - overlap.bytes;
+    pending = Math.max(0, pending - advanced);
     const pcm = concat(taken);
     const offsetMs = Math.round((emitted / BYTES_PER_SECOND) * 1000);
-    emitted += size;
+    emitted += advanced;
     const loudest = taken.reduce((m, p) => Math.max(m, p.rms), 0);
     if (pcm.length > 0) onChunk({ pcm, offsetMs, silent: loudest < SILENT_RMS });
   };
@@ -188,13 +212,13 @@ export function createChunker(
       else if (pending >= MAX_BYTES && !searching) searchGap(findGap!);
     },
     flush() {
-      if (pieces.length) emit(pieces.length);
+      if (pieces.length) emit(pieces.length, false);
     },
     /** 아직 조각이 안 된 소리 길이(바이트) */
     pendingBytes: () => pending,
     /** 아직 조각이 안 된 소리 (미리 받아쓰기용) */
     pendingPcm: () => concat(pieces),
-    /** 지금까지 조각으로 넘긴 소리 길이(바이트) */
+    /** 현재 조각 시작 위치(바이트) */
     emittedBytes: () => emitted,
   };
 }

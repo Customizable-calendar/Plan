@@ -26,7 +26,7 @@ export type DictationState =
       level: number;
       paused: boolean;
     }
-  | { phase: 'transcribing'; ratio: number }
+  | { phase: 'transcribing'; ratio: number; refining?: boolean }
   | { phase: 'done'; result: SttResult }
   | { phase: 'error'; message: string };
 
@@ -74,10 +74,10 @@ export function useDictation(
   }, [model]);
 
   const transcribe = useCallback(
-    async (work: (onProgress: (ratio: number) => void) => Promise<SttResult>) => {
-      setState({ phase: 'transcribing', ratio: 0 });
+    async (work: (onProgress: (ratio: number) => void) => Promise<SttResult>, refining = false) => {
+      setState({ phase: 'transcribing', ratio: 0, refining });
       try {
-        const result = await work((ratio) => setState({ phase: 'transcribing', ratio }));
+        const result = await work((ratio) => setState({ phase: 'transcribing', ratio, refining }));
         setState({ phase: 'done', result });
         done.current?.(result);
       } catch (e) {
@@ -91,18 +91,26 @@ export function useDictation(
     const dictation = current.current;
     if (!dictation) return;
     current.current = null;
-    await transcribe((onProgress) => dictation.finish(onProgress));
-  }, [transcribe]);
+    const refining = Boolean(
+      latest.current.refineModel && latest.current.refineModel.id !== model.id,
+    );
+    await transcribe((onProgress) => dictation.finish(onProgress), refining);
+  }, [model.id, transcribe]);
 
   const resume = useCallback(
     () => transcribe((onProgress) => resumeLeftover(model, onProgress, latest.current)),
     [model, transcribe],
   );
 
-  /** 남겨 둔 녹음 원본을 지금 모델로 다시 받아써요. */
+  /** 남겨 둔 녹음 원본을 지금 모델(또는 지정한 정밀 모델)로 다시 받아써요. */
   const again = useCallback(
-    (recording: Recording) =>
-      transcribe((onProgress) => transcribeRecording(model, recording, onProgress, latest.current)),
+    (recording: Recording, targetModel?: SttModel) => {
+      const useModel = targetModel ?? model;
+      return transcribe(
+        (onProgress) => transcribeRecording(useModel, recording, onProgress, latest.current),
+        Boolean(targetModel),
+      );
+    },
     [model, transcribe],
   );
 

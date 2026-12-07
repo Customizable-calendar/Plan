@@ -1,28 +1,27 @@
-// whisper가 받아쓴 글을 다듬는 순수 함수들이에요. (담당: B)
+import { cleanSpokenKorean, dedupeBoundaryOverlap } from '@noteapp/extractor';
+
+// whisper·SenseVoice가 받아쓴 글을 다듬는 순수 함수들이에요. (담당: B)
 // 네이티브 모듈 없이 돌아서 따로 시험해 볼 수 있어요.
 
 /**
- * whisper에 먼저 들려주는 예시 문장. 부호가 찍힌 문장을 보여 주면 받아쓴 글에도 마침표·물음표를
- * 찍고 문장을 나눠요. 자주 나오는 팀 이름·말도 같이 넣어서 맞게 받아쓰게 해요.
+ * whisper에 먼저 들려주는 중립 한국어 예시 문장.
+ * 특정 가짜 이름 대신 자연스러운 구두점과 회의·메모 말투만 보여 줘서 오인식 환각을 줄여요.
  */
 export const PROMPT =
-  '안녕하세요. 오늘 회의를 시작하겠습니다. 민성, 준호, 재민, 서현이 참석했어요. ' +
-  '다음 주 화요일 오후 2시에 디자인 리뷰를 해요. 금요일까지 발표 자료를 만들어 주세요. 질문 있나요?';
-
-/** 앞 조각 글을 이어 붙일 때 쓰는 짧은 예시. whisper 예시 길이 한도(224토큰) 안에 들게 짧게 둬요. */
-const NAMES = '민성, 준호, 재민, 서현이 참석한 회의예요.';
+  '안녕하세요. 오늘 회의를 시작하겠습니다. 다음 주 화요일 오후 2시에 디자인 리뷰를 진행해요. ' +
+  '금요일까지 발표 자료를 정리해서 공유해 주세요. 질문 있으신가요?';
 
 /** 앞 조각 끝에서 이만큼(글자)을 다음 조각 예시로 넘겨요. */
-const TAIL_CHARS = 60;
+const TAIL_CHARS = 72;
 
 /** 내 단어 줄 앞말. 이 말로 시작하는 글은 받아쓴 말이 아니라 예시가 그대로 나온 거예요. */
 const WORDS_LEAD = '자주 쓰는 말:';
-/** 내 단어 줄 길이 한도(글자). 예시 길이 한도 안에 들게 짧게 둬요. */
-const WORDS_CHARS = 50;
+/** 내 단어 줄 길이 한도(글자). whisper 224토큰 한도 안에서 사람 이름·태그를 넉넉히 넣어요. */
+const WORDS_CHARS = 96;
 
 /**
- * 사용자가 자주 쓰는 말(해시태그·카테고리 이름 등)을 예시 한 줄로 만들어요(SimulStreaming의
- * static prompt 참고). 앞에 둔 말일수록 먼저 넣고, 한도를 넘으면 뒤는 빼요. 없으면 빈 글이에요.
+ * 사용자가 자주 쓰는 말(사람 카드·해시태그·카테고리·문서 제목)을 예시 한 줄로 만들어요
+ * (SimulStreaming의 static prompt 참고). 앞에 둔 말일수록 먼저 넣고, 한도를 넘으면 뒤는 빼요.
  */
 export function wordsLine(words: string[]): string {
   const picked: string[] = [];
@@ -52,15 +51,15 @@ export function promptFor(previous: string[], words: string[] = []): string {
     const space = tail.indexOf(' ');
     if (space >= 0) tail = tail.slice(space + 1);
   }
-  return [NAMES, line, tail].filter(Boolean).join(' ');
+  return [line, tail].filter(Boolean).join(' ');
 }
 
 /** 조용할 때 whisper가 자주 지어내는 말이에요(방송·영상 자막에서 배운 말). */
 const MADE_UP =
-  /시청해\s?주셔서\s?감사합니다|구독과\s?좋아요|좋아요와\s?구독|자막\s?(제공|협찬)|다음\s?영상에서\s?(만나요|뵙겠습니다)|(MBC|KBS|SBS|YTN)\s?뉴스/;
+  /시청해\s?주셔서\s?감사합니다|구독과\s?좋아요|좋아요와\s?구독|알람\s?설정|자막\s?(제공|협찬|번역)|영상\s?편집|다음\s?영상에서\s?(만나요|뵙겠습니다)|(MBC|KBS|SBS|YTN|JTBC)\s?뉴스/;
 
-/** 예시 문장(PROMPT·NAMES)이 그대로 나온 것도 지어낸 말로 봐요. */
-const PROMPT_SENTENCES = [...PROMPT.split(/(?<=[.?])\s+/), NAMES].filter((t) => t.length >= 15);
+/** 예시 문장(PROMPT)이 그대로 나온 것도 지어낸 말로 봐요. */
+const PROMPT_SENTENCES = PROMPT.split(/(?<=[.?])\s+/).filter((t) => t.length >= 14);
 
 export const isMadeUp = (text: string) =>
   MADE_UP.test(text) || PROMPT_SENTENCES.includes(text) || text.startsWith(WORDS_LEAD);
@@ -109,12 +108,14 @@ export const UNCLEAR = '(잘 안 들린 말)';
 /** 이보다 짧은 말("네", "좋아요")은 앞 문장과 같아도 남겨요. 실제로 두 번 말했을 때가 많아요. */
 const SAME_AS_PREVIOUS_MIN = 6;
 
-/** 받아쓴 조각 하나를 다듬어요. 쓸 말이 없으면 빈 글이에요. */
+/** 받아쓴 조각 하나를 다듬어요. 경계 겹침과 음향 잡음 표기를 정리하고, 쓸 말이 없으면 빈 글이에요. */
 export function cleanSegment(text: string, previous?: string): string {
-  const squashed = squashRepeats(text.trim());
-  if (!squashed || isMadeUp(squashed)) return '';
-  // 조각이 바뀌는 곳에서 같은 문장을 두 번 받아쓰면 한 번만 둬요. 짧은 말은 그대로 둬요.
-  if (previous && squashed.length >= SAME_AS_PREVIOUS_MIN && squashed === previous.trim())
+  const cleaned = cleanSpokenKorean(squashRepeats(text.trim()));
+  if (!cleaned || isMadeUp(cleaned)) return '';
+  // 0.45초 경계 겹침으로 앞 조각 끝과 겹치는 단어는 깔끔하게 이어 붙여요.
+  const stitched = previous ? dedupeBoundaryOverlap(previous, cleaned) : cleaned;
+  if (!stitched || isMadeUp(stitched)) return '';
+  if (previous && stitched.length >= SAME_AS_PREVIOUS_MIN && stitched === previous.trim())
     return '';
-  return squashed;
+  return stitched;
 }
