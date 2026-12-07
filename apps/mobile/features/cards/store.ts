@@ -9,6 +9,10 @@ import { deleteCards, extractFromText, listCards, saveCard, saveCards } from './
 // 카드 탭과 오늘 화면 섹션이 같은 카드 목록을 보도록 한곳에 둬요.
 // useSyncExternalStore: 컴포넌트 밖의 값이 바뀌면 그 값을 쓰는 화면을 다시 그려요.
 
+export type CardPatch = Partial<
+  Pick<Card, 'status' | 'title' | 'type' | 'startAt' | 'endAt' | 'dueAt' | 'personName'>
+>;
+
 let cards: Card[] | null = null;
 let loading: Promise<void> | null = null;
 const listeners = new Set<() => void>();
@@ -48,7 +52,7 @@ export function useCards() {
 }
 
 /** 화면을 먼저 바꾸고 저장해요. 저장이 실패하면 원래대로 돌려요. */
-async function update(id: string, patch: Partial<Pick<Card, 'status' | 'title'>>) {
+async function update(id: string, patch: CardPatch) {
   const before = cards?.find((c) => c.id === id);
   if (!cards || !before) return;
   const after = { ...before, ...patch };
@@ -93,6 +97,29 @@ export async function replaceCards(replaced: string[], found: Card[]): Promise<C
     }
   }
   return addCards(found);
+}
+
+/** 중복 카드 묶음을 대표 카드 1장으로 합쳐요. 중복 카드는 지우고 대표 카드는 확인 상태로 둬요. */
+export async function mergeDuplicateGroup(keepId: string, duplicateIds: string[]): Promise<void> {
+  await load();
+  const drop = new Set(duplicateIds.filter((id) => id !== keepId));
+  if (drop.size === 0) return;
+
+  const before = cards ?? [];
+  cards = before.filter((c) => !drop.has(c.id));
+  emit();
+  try {
+    await deleteCards([...drop]);
+  } catch (error) {
+    cards = before;
+    emit();
+    throw error;
+  }
+
+  const kept = cards?.find((c) => c.id === keepId);
+  if (kept && kept.status === 'suggested') {
+    await update(keepId, { status: 'confirmed' });
+  }
 }
 
 async function addCards(found: Card[]): Promise<Card[]> {
@@ -153,5 +180,8 @@ export const confirmCard = (id: string) => setStatus([id], 'confirmed', '확인�
 export const dismissCard = (id: string) => setStatus([id], 'dismissed', '버렸어요');
 export const confirmCards = (ids: string[]) =>
   setStatus(ids, 'confirmed', `${ids.length}장을 확인했어요`);
+export const dismissCards = (ids: string[]) =>
+  setStatus(ids, 'dismissed', `${ids.length}장을 버렸어요`);
 export const restoreCard = (id: string) => update(id, { status: 'suggested' });
 export const renameCard = (id: string, title: string) => update(id, { title });
+export const updateCard = (id: string, patch: CardPatch) => update(id, patch);
