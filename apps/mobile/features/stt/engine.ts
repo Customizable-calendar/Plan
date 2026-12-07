@@ -50,6 +50,18 @@ const chunkerOptionsFor = (model: SttModel): ChunkerOptions | undefined =>
     : undefined;
 
 /**
+ * 저장된 녹음을 오프라인으로 다시 받아쓸 때의 조각 설정이에요.
+ * Whisper는 짧은 조각도 항상 30초 인코더 전체를 돌리므로, 30초 창에 가깝게 묶어 인코더 호출 수를 줄여요.
+ */
+const offlineChunkerOptionsFor = (model: SttModel): ChunkerOptions | undefined =>
+  model.engine === 'whisper'
+    ? { minSeconds: 24, earlyMinSeconds: 20, longPauseSeconds: 1.0 }
+    : chunkerOptionsFor(model);
+
+/** 이 길이(초) 이하 녹음은 Whisper 30초 창 하나에 그대로 들어가므로 별도 분할·VAD 없이 한 번에 처리해요. */
+const SHORT_WHISPER_SECONDS = 28;
+
+/**
  * 한 번에 녹음할 수 있는 최대 길이. 녹음 형식은 whisper가 받는 16kHz 모노 16비트 PCM이에요.
  * 20~30초 조각마다 받아써서 메모리는 조각 하나(약 1MB)만큼만 써요.
  */
@@ -85,6 +97,7 @@ interface WhisperContext {
       beamSize?: number;
       bestOf?: number;
       temperatureInc?: number;
+      maxThreads?: number;
       onProgress?: (percent: number) => void;
     },
   ): { stop(): Promise<void>; promise: Promise<WhisperResult> };
@@ -129,6 +142,13 @@ export interface DictationOptions {
   refineModel?: SttModel;
 }
 
+export interface TranscribeJob {
+  /** 받아쓰기가 끝나면 결과, 중간에 취소하면 null이에요. */
+  promise: Promise<SttResult | null>;
+  /** 진행 중인 받아쓰기를 바로 멈춰요. */
+  cancel(): Promise<void>;
+}
+
 export interface Dictation {
   /** 녹음한 길이(초) */
   seconds(): number;
@@ -144,8 +164,14 @@ export interface Dictation {
   pause(): void;
   resume(): void;
   paused(): boolean;
-  /** 녹음을 끝내고 남은 조각을 받아써요. onProgress는 0~1 */
+  /** 녹음을 끝내고 남은 조각을 빠르게 받아써요. onProgress는 0~1 */
   finish(onProgress?: (ratio: number) => void): Promise<SttResult>;
+  /** 녹음이 끝난 뒤 뒤에서 정밀 보정(2단계)을 돌릴 수 있는지 */
+  canRefine(): boolean;
+  /** 녹음 결과 화면을 먼저 보여 준 상태에서 뒤에서 정밀 모델로 다시 받아써요. */
+  refine(onProgress?: (ratio: number) => void): TranscribeJob | null;
+  /** 정밀 보정을 하지 않을 때 임시로 남긴 녹음 파일을 지워요. */
+  discardRefine(): void;
   /** 녹음을 버려요 */
   cancel(): Promise<void>;
 }
@@ -418,9 +444,9 @@ function createTranscriber(
     bytes: Uint8Array,
     withPrompt: boolean,
   ): Promise<SttSegment[] | null> => {
-    // 밀린 게 적으면 후보 여러 개를 비교해서 더 정확하게, 많으면 빠르게 받아써요.
-    // whisper.cpp 기본 best_of(5)·temperature_inc(0.2)는 CPU에서 여러 번 재시도해 크게 느려져요.
-    const careful = queued - done <= BEAM_BACKLOG;
+    // iOS(Metal GPU)는 후보 2개(beam search)로 정확도를 높이고,
+    // Android(CPU)는 greedy(후보 1개) + 4스레드로 디코딩 지연을 크게 줄여요.
+    const careful = Platform.OS === 'ios' && queued - done <= BEAM_BACKLOG;
     const job = (await context).transcribeData(toArrayBuffer(bytes), {
       language: 'ko',
       // 앞에서 받아쓴 글 끝을 같이 줘서 조각이 바뀌어도 말이 이어지게 해요.
@@ -434,6 +460,7 @@ function createTranscriber(
         : {}),
       bestOf: 1,
       temperatureInc: 0,
+      ...(Platform.OS === 'android' ? { maxThreads: 4 } : {}),
       ...(careful ? { beamSize: BEAM_SIZE } : {}),
       onProgress: (p) => (inChunk = p / 100),
     });
@@ -537,6 +564,7 @@ function createTranscriber(
           // 미리보기는 후보 1개(greedy), 온도 재시도 없음으로 가장 빠르게 돌려요.
           bestOf: 1,
           temperatureInc: 0,
+          ...(Platform.OS === 'android' ? { maxThreads: 4 } : {}),
         });
         previewJob = job;
         previewDone = job.promise.catch(() => {});
@@ -780,6 +808,7 @@ export async function startDictation(
       try {
         if (total < BYTES_PER_SECOND / 2) {
           original?.discard();
+          original = null;
           await transcriber.cancel();
           clearSession();
           throw new SttError('녹음이 너무 짧아요. 다시 말해 주세요.');
@@ -787,48 +816,8 @@ export async function startDictation(
         // 원본은 받아쓰기가 실패해도 남겨요. 나중에 다시 받아쓸 수 있어요.
         original?.finish();
 
-        // 2단계 온디바이스 정밀 보정: 빠른 모델(SenseVoice)을 먼저 내려 메모리를 확보한 뒤
-        // 한국어 정밀 모델(turbo-ko)로 전체 녹음 WAV를 다시 받아써요.
-        if (refineModel && original) {
-          const savedId = original.id;
-          const fallback = [...segments];
-          await transcriber.cancel();
-          clearSession();
-          updateKeepAlive('받아쓰기 정밀 보정 중', '한국어 정밀 모델로 다시 다듬고 있어요.');
-          const rec = listRecordings().find((r) => r.id === savedId);
-          if (rec) {
-            try {
-              // SenseVoice(240MB)를 닫아 메모리를 비운 뒤 turbo-ko(547MB)를 열어요.
-              await releaseStt();
-              const refined = await transcribeRecording(refineModel, rec, onProgress, {
-                words: options.words,
-              });
-              if (tempAudioForRefine) {
-                removeRecording(rec.id);
-                return {
-                  text: refined.text,
-                  segments: refined.segments,
-                  durationMs: refined.durationMs,
-                  modelId: refineModel.id,
-                };
-              }
-              return { ...refined, modelId: refineModel.id };
-            } catch {
-              if (tempAudioForRefine) removeRecording(rec.id);
-              if (fallback.length > 0) {
-                return {
-                  ...resultOf(fallback, Math.round((total / BYTES_PER_SECOND) * 1000)),
-                  modelId: model.id,
-                  ...(!tempAudioForRefine ? { recordingId: savedId } : {}),
-                };
-              }
-              throw new SttError(
-                '정밀 보정 중에 문제가 생겼어요. 남긴 녹음이나 기본 모델로 다시 해 주세요.',
-              );
-            }
-          }
-        }
-
+        // 먼저 빠른 모델(예: SenseVoice)로 남은 조각을 바로 마무리해 결과를 즉시 보여 줘요.
+        // 2단계 정밀 보정이 켜져 있으면 결과 화면을 띄운 뒤 refine()으로 뒤에서 다듬어요.
         chunker.flush();
         await transcriber.idle(onProgress);
         clearSession();
@@ -841,6 +830,52 @@ export async function startDictation(
         stopKeepAlive();
         release();
       }
+    },
+    canRefine: () => Boolean(refineModel && original),
+    refine(onProgress) {
+      if (!refineModel || !original) return null;
+      const savedId = original.id;
+      const rec = listRecordings().find((r) => r.id === savedId);
+      if (!rec) return null;
+      let cancelled = false;
+      let activeJob: TranscribeJob | null = null;
+      const cleanupTemp = () => {
+        if (tempAudioForRefine) removeRecording(rec.id);
+      };
+      const promise = (async (): Promise<SttResult | null> => {
+        try {
+          // SenseVoice(240MB)를 닫아 메모리를 비운 뒤 turbo-ko(547MB)를 열어요.
+          await releaseStt();
+          if (cancelled) return null;
+          activeJob = transcribeRecordingJob(refineModel, rec, onProgress, {
+            words: options.words,
+          });
+          const refined = await activeJob.promise;
+          if (!refined || cancelled) return null;
+          if (tempAudioForRefine) {
+            return {
+              text: refined.text,
+              segments: refined.segments,
+              durationMs: refined.durationMs,
+              modelId: refineModel.id,
+            };
+          }
+          return { ...refined, modelId: refineModel.id };
+        } finally {
+          cleanupTemp();
+        }
+      })();
+      return {
+        promise,
+        async cancel() {
+          cancelled = true;
+          await activeJob?.cancel();
+          cleanupTemp();
+        },
+      };
+    },
+    discardRefine() {
+      if (tempAudioForRefine && original) removeRecording(original.id);
     },
   };
 }
@@ -923,8 +958,133 @@ const READ_BYTES = 4096;
 const READ_AHEAD = 2;
 
 /**
+ * 남겨 둔 녹음 원본을 다시 받아쓰는 취소 가능한 작업이에요.
+ * - Whisper 모델로 28초 이하 짧은 녹음을 처리할 때는 30초 창 하나에 바로 넣어 인코더를 1번만 돌리고
+ *   중복 Silero VAD도 건너뛰어 지연 시간을 크게 줄여요.
+ * - 긴 녹음은 Whisper 30초 창에 가깝게 묶어(20~24초) 인코더 호출 수를 줄여요.
+ */
+export function transcribeRecordingJob(
+  model: SttModel,
+  recording: Recording,
+  onProgress?: (ratio: number) => void,
+  options: DictationOptions = {},
+): TranscribeJob {
+  ensureAvailable();
+  if (!isDownloaded(model)) throw new SttError('먼저 음성 인식 모델을 받아 주세요.');
+  let cancelled = false;
+  let transcriber: ReturnType<typeof createTranscriber> | null = null;
+
+  const promise = (async (): Promise<SttResult | null> => {
+    const release = hold();
+    try {
+      clearSession();
+      const segments: SttSegment[] = [];
+      transcriber = createTranscriber(contextFor(model, options.words), segments, options.words);
+      const total = Math.max(0, recording.file.size - WAV_HEADER_BYTES);
+      const shortSinglePass =
+        model.engine === 'whisper' &&
+        total > 0 &&
+        total <= SHORT_WHISPER_SECONDS * BYTES_PER_SECOND;
+
+      if (shortSinglePass) {
+        const handle = recording.file.open(FileMode.ReadOnly);
+        let pcm: Uint8Array;
+        try {
+          handle.offset = WAV_HEADER_BYTES;
+          pcm = handle.readBytesSync(total);
+        } finally {
+          handle.close();
+        }
+        if (cancelled) return null;
+        if (rmsOf(pcm) >= SILENT_RMS) {
+          const enhanced = enhanceSpeechPcm(pcm);
+          transcriber.add(saveChunk(0, enhanced), undefined, { sure: true });
+        }
+        await transcriber.idle(onProgress);
+      } else {
+        prepareVad();
+        let confirmed = 0;
+        const chunker = createChunker(
+          (chunk) => {
+            if (cancelled) return;
+            const end = Math.round((chunk.offsetMs / 1000) * BYTES_PER_SECOND) + chunk.pcm.length;
+            let sure = true;
+            const saved = speechOnly(chunk).then((kept) => {
+              if (!kept || cancelled) return null;
+              sure = kept.sure;
+              return saveChunk(kept.offsetMs, kept.pcm);
+            });
+            transcriber!.add(saved, () => (confirmed = Math.max(confirmed, end)), {
+              get sure() {
+                return sure;
+              },
+            });
+          },
+          findGap,
+          offlineChunkerOptionsFor(model),
+        );
+        const report = () => onProgress?.(total === 0 ? 1 : Math.min(0.99, confirmed / total));
+        const timer = onProgress ? setInterval(report, 300) : null;
+        try {
+          const handle = recording.file.open(FileMode.ReadOnly);
+          try {
+            handle.offset = WAV_HEADER_BYTES;
+            let read = 0;
+            while (read < total && !cancelled) {
+              while (transcriber.backlog() >= READ_AHEAD && !cancelled) {
+                await new Promise((r) => setTimeout(r, 200));
+              }
+              if (cancelled) break;
+              const bytes = handle.readBytesSync(Math.min(READ_BYTES, total - read));
+              if (bytes.length === 0) break;
+              read += bytes.length;
+              chunker.push(bytes);
+            }
+          } finally {
+            handle.close();
+          }
+          if (!cancelled) {
+            chunker.flush();
+            await transcriber.idle();
+          }
+        } catch (e) {
+          if (cancelled) return null;
+          if (e instanceof SttError) throw e;
+          throw new SttError('녹음 원본을 다시 받아쓰지 못했어요.', e);
+        } finally {
+          if (timer) clearInterval(timer);
+        }
+      }
+
+      if (cancelled) return null;
+      clearSession();
+      onProgress?.(1);
+      return {
+        ...resultOf(segments, Math.round((total / BYTES_PER_SECOND) * 1000)),
+        recordingId: recording.id,
+        modelId: model.id,
+      };
+    } catch (e) {
+      if (cancelled) return null;
+      if (e instanceof SttError) throw e;
+      throw new SttError('녹음 원본을 다시 받아쓰지 못했어요.', e);
+    } finally {
+      release();
+    }
+  })();
+
+  return {
+    promise,
+    async cancel() {
+      cancelled = true;
+      await transcriber?.cancel().catch(() => {});
+      clearSession();
+    },
+  };
+}
+
+/**
  * 남겨 둔 녹음 원본을 다시 받아써요. 예: 빠른 모델로 받아쓴 걸 정확한 모델로 다시.
- * 녹음할 때처럼 쉬는 곳에서 조각으로 나눠 차례로 받아써요. 중간에 앱이 꺼지면 "이어서 받아쓰기"로 이어요.
  */
 export async function transcribeRecording(
   model: SttModel,
@@ -932,75 +1092,9 @@ export async function transcribeRecording(
   onProgress?: (ratio: number) => void,
   options: DictationOptions = {},
 ): Promise<SttResult> {
-  ensureAvailable();
-  if (!isDownloaded(model)) throw new SttError('먼저 음성 인식 모델을 받아 주세요.');
-  const release = hold();
-  try {
-    clearSession();
-    prepareVad();
-    const segments: SttSegment[] = [];
-    const transcriber = createTranscriber(
-      contextFor(model, options.words),
-      segments,
-      options.words,
-    );
-    const total = Math.max(0, recording.file.size - WAV_HEADER_BYTES);
-    let confirmed = 0;
-    const chunker = createChunker(
-      (chunk) => {
-        const end = Math.round((chunk.offsetMs / 1000) * BYTES_PER_SECOND) + chunk.pcm.length;
-        let sure = true;
-        const saved = speechOnly(chunk).then((kept) => {
-          if (!kept) return null;
-          sure = kept.sure;
-          return saveChunk(kept.offsetMs, kept.pcm);
-        });
-        transcriber.add(saved, () => (confirmed = Math.max(confirmed, end)), {
-          get sure() {
-            return sure;
-          },
-        });
-      },
-      findGap,
-      chunkerOptionsFor(model),
-    );
-    const report = () => onProgress?.(total === 0 ? 1 : Math.min(0.99, confirmed / total));
-    const timer = onProgress ? setInterval(report, 300) : null;
-    try {
-      const handle = recording.file.open(FileMode.ReadOnly);
-      try {
-        handle.offset = WAV_HEADER_BYTES;
-        let read = 0;
-        while (read < total) {
-          while (transcriber.backlog() >= READ_AHEAD) {
-            await new Promise((r) => setTimeout(r, 200));
-          }
-          const bytes = handle.readBytesSync(Math.min(READ_BYTES, total - read));
-          if (bytes.length === 0) break;
-          read += bytes.length;
-          chunker.push(bytes);
-        }
-      } finally {
-        handle.close();
-      }
-      chunker.flush();
-      await transcriber.idle();
-    } catch (e) {
-      if (e instanceof SttError) throw e;
-      throw new SttError('녹음 원본을 다시 받아쓰지 못했어요.', e);
-    } finally {
-      if (timer) clearInterval(timer);
-    }
-    clearSession();
-    onProgress?.(1);
-    return {
-      ...resultOf(segments, Math.round((total / BYTES_PER_SECOND) * 1000)),
-      recordingId: recording.id,
-      modelId: model.id,
-    };
-  } finally {
-    release();
-  }
+  const result = await transcribeRecordingJob(model, recording, onProgress, options).promise;
+  if (!result) throw new SttError('받아쓰기를 취소했어요.');
+  return result;
 }
 
 /** 다 못 받아쓴 녹음을 버려요. */

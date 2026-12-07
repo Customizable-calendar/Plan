@@ -1,6 +1,14 @@
 import { speakerLabel, timedLines, toSpeakerText, toSrt, toTimedText } from '@noteapp/extractor';
 import type { Card, SttMark } from '@noteapp/shared';
-import { ActionRow, CountTabs, Icon, PlayerBar, Text, TranscriptBlock } from '@noteapp/ui';
+import {
+  ActionRow,
+  CountTabs,
+  Icon,
+  PlayerBar,
+  Progress,
+  Text,
+  TranscriptBlock,
+} from '@noteapp/ui';
 import { useAudioPlayer, useAudioPlayerStatus } from 'expo-audio';
 import {
   BookmarkIcon,
@@ -12,11 +20,12 @@ import {
   type LucideIcon,
 } from 'lucide-react-native';
 import { useMemo, useState } from 'react';
-import { Pressable, ScrollView, Share, View } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, Share, View } from 'react-native';
 
 import type { SttResult, SttSegment } from './engine';
 import { listRecordings } from './recordings';
 import { shareTextFile, stamp } from './share';
+import { SmallButton } from './SmallButton';
 import { SpeakerSplit } from './SpeakerSplit';
 import { type Found, SummaryTab } from './TranscriptAi';
 
@@ -42,9 +51,11 @@ export function NoteView({
   segments,
   marks,
   found,
+  refining,
   onCards,
   onSegments,
   onRefine,
+  onCancelRefine,
   onNew,
 }: {
   result: SttResult;
@@ -52,10 +63,14 @@ export function NoteView({
   segments: SttSegment[];
   marks: Mark[];
   found: Found | null;
+  /** 뒤에서 한국어 정밀 모델로 다듬는 중일 때 진행률(0~1) */
+  refining?: { ratio: number };
   onCards: (cards: Card[], byAi?: boolean) => void;
   onSegments: (segments: SttSegment[]) => void;
   /** 저장된 녹음 원본이 있을 때 한국어 정밀 모델(turbo-ko)로 한 번 더 받아써요. */
   onRefine?: () => void;
+  /** 진행 중인 백그라운드 정밀 보정을 취소해요. */
+  onCancelRefine?: () => void;
   onNew: () => void;
 }) {
   const [tab, setTab] = useState('text');
@@ -99,6 +114,22 @@ export function NoteView({
         active={tab}
         onChange={setTab}
       />
+      {refining ? (
+        <View className="gap-1.5 border-b border-border bg-muted px-5 py-2.5">
+          <View className="flex-row items-center gap-2">
+            <ActivityIndicator size="small" />
+            <Text className="flex-1 text-[13px] font-bold text-foreground">
+              {Math.round(refining.ratio * 100) > 0
+                ? `한국어 정밀 모델로 다듬는 중 ${Math.round(refining.ratio * 100)}%`
+                : '한국어 정밀 모델로 다듬는 중'}
+            </Text>
+            {onCancelRefine ? <SmallButton label="취소" onPress={onCancelRefine} /> : null}
+          </View>
+          {Math.round(refining.ratio * 100) > 0 ? (
+            <Progress value={Math.round(refining.ratio * 100)} className="h-1" />
+          ) : null}
+        </View>
+      ) : null}
       <ScrollView
         className="flex-1"
         contentContainerClassName={tab === 'text' ? 'gap-1 px-2 pb-6 pt-3' : 'px-5 pb-6 pt-4'}
@@ -176,7 +207,7 @@ export function NoteView({
                   ).catch(() => {})
                 }
               />
-              {recording && onRefine ? (
+              {recording && onRefine && !refining ? (
                 <Action
                   icon={RefreshCwIcon}
                   label="정밀 모델로 다시 받아쓰기"

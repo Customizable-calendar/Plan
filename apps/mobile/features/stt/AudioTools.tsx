@@ -171,7 +171,7 @@ export function KeepAudioToggle({
   );
 }
 
-/** 2단계 온디바이스 정밀 보정(SenseVoice 실시간 → 종료 후 turbo-ko 자동 재전사) */
+/** 2단계 온디바이스 정밀 보정(SenseVoice 즉시 완료 후 뒤에서 turbo-ko로 보정) */
 export function TwoPassToggle({
   ready,
   downloading,
@@ -190,7 +190,7 @@ export function TwoPassToggle({
       <ToolRow
         icon={SparklesIcon}
         label="녹음 후 정밀 보정 (2단계)"
-        hint="한국어 정밀 모델(547MB)을 함께 받으면 녹음 중엔 빠르게 보여주고 끝나면 자동으로 정확하게 다시 써요."
+        hint="한국어 정밀 모델(547MB)을 받으면 결과를 먼저 보여 주고 뒤에서 더 정확하게 다듬을 수 있어요."
         right={
           <SmallButton
             label={downloading ? '받는 중' : '모델 받기'}
@@ -205,7 +205,7 @@ export function TwoPassToggle({
     <ToolRow
       icon={SparklesIcon}
       label="녹음 후 정밀 보정 (2단계)"
-      hint="녹음 중엔 빠르게 보여주고, 끝나면 한국어 정밀 모델로 이 기기 안에서 자동 보정해요."
+      hint="결과를 먼저 바로 보여 주고, 뒤에서 한국어 정밀 모델로 한 번 더 다듬어요."
       onPress={() => onChange(!on)}
       right={
         <Switch checked={on} onCheckedChange={onChange} accessibilityLabel="녹음 후 정밀 보정" />

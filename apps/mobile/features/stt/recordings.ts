@@ -184,13 +184,13 @@ export async function setKeepAudio(on: boolean): Promise<void> {
 
 const TWO_PASS_KEY = 'stt.twoPassRefine';
 
-/** SenseVoice로 실시간 녹음 뒤 turbo-ko로 자동 정밀 보정할지(기기 설정). 기본값 켜짐 */
+/** SenseVoice로 실시간 녹음 뒤 뒤에서 turbo-ko로 자동 정밀 보정할지(기기 설정). 기본값 꺼짐 */
 export async function twoPassEnabled(): Promise<boolean> {
   try {
     const raw = await AsyncStorage.getItem(TWO_PASS_KEY);
-    return raw !== '0';
+    return raw === '1';
   } catch {
-    return true;
+    return false;
   }
 }
 
