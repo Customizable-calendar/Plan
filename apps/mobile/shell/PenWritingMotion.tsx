@@ -9,40 +9,53 @@ import Animated, {
   withSequence,
   withTiming,
 } from 'react-native-reanimated';
-import Svg, { Circle, Line, Path, Rect } from 'react-native-svg';
+import Svg, {
+  Circle,
+  Defs,
+  Ellipse,
+  G,
+  Line,
+  LinearGradient,
+  Path,
+  RadialGradient,
+  Rect,
+  Stop,
+} from 'react-native-svg';
 import { scheduleOnRN } from 'react-native-worklets';
 
-import { useThemeColors } from '@/lib/theme';
+import { DOT_POINT, STAGE_HEIGHT, STAGE_WIDTH, WAVE_STROKE, sampleTable } from './penWritingPath';
 
-import {
-  DOT_POINT,
-  LINE_1,
-  LINE_2,
-  STAGE_HEIGHT,
-  STAGE_WIDTH,
-  sampleTable,
-} from './penWritingPath';
+// 새 앱 아이콘(인디고 스쿼클 + 접힌 문서 말풍선 + 발광 라벤더 파형)과 일체감 있게 이어지는 로딩 모션이에요.
+// 스플래시 아이콘에서 자연스럽게 넘어와, 인디고·라벤더 만년필이 아이콘 속 시그니처 파형을 직접 그려 완성해요.
 
-// 디자인 시스템 색으로 펜이 노트에 두 줄을 쓰고 마침표를 찍는 모션이에요.
-// 잉크 노출은 SVG animatedProps 대신 GPU translateX 클립 마스크로 구현해 Android Fabric에서도 60fps로 안정적으로 그려져요.
-
-const PEN_SIZE = 44;
-// 펜 SVG(44x44)에서 펜 촉 끝은 (4, 40)이에요. 중심(22, 22)에서 펜 촉까지 오프셋을 보정해
+const PEN_SIZE = 48;
+// 펜 SVG(48x48)에서 펜 촉 끝은 (4, 44)예요. 중심(24, 24)에서 펜 촉까지 오프셋을 보정해
 // 회전·크기 변환의 기준점이 정확히 펜 촉 끝에 오도록 맞춰요.
-const NIB_PIVOT_X = 18;
-const NIB_PIVOT_Y = -18;
+const NIB_PIVOT_X = 20;
+const NIB_PIVOT_Y = -20;
 
-const DOT_SIZE = 6.4;
-const RIPPLE_SIZE = 22;
+const DOT_SIZE = 7;
+const RIPPLE_SIZE = 24;
 
-export const PEN_WRITING_DURATION_MS = 1850;
+// 앱 아이콘 1024 좌표계의 접힌 문서+말풍선 외곽선과 접힘 조각을 그대로 옮겨 왔어요.
+const ICON_OUTLINE_PATH =
+  'M 810 352 V 686 A 84 84 0 0 1 726 770 H 460 L 358 860 Q 336 879 336 849 V 770 H 298 A 84 84 0 0 1 214 686 V 244 A 84 84 0 0 1 298 160 H 618';
+const ICON_FLAP_PATH = 'M 614 132 V 302 A 54 54 0 0 0 668 356 H 838 Z';
+
+// 144x144 배지(x=38, y=22) 안에서 1024 좌표계 심볼을 1.04배 스케일로 배치해요.
+const BADGE_X = 38;
+const BADGE_Y = 22;
+const BADGE_SIZE = 144;
+const BADGE_SCALE = BADGE_SIZE / 1024;
+
+export const PEN_WRITING_DURATION_MS = 1480;
 
 export interface PenWritingMotionProps {
   /** true일 때 필기 모션을 시작해요. 네이티브 스플래시가 닫힌 뒤 시작하려고 분리했어요. */
   playing?: boolean;
   /** true면 필기가 끝난 뒤 부드럽게 지우고 다시 써요. 로딩 인디케이터로 재사용할 때 써요. */
   loop?: boolean;
-  /** 기기의 동작 줄이기(Reduced Motion)가 켜져 있으면 완성된 필기 마크만 정적으로 보여 줘요. */
+  /** 기기의 동작 줄이기(Reduced Motion)가 켜져 있으면 완성된 아이콘 파형만 정적으로 보여 줘요. */
   reducedMotion?: boolean;
   /** 1회 필기 모션(loop=false)이 실제로 끝났을 때 호출해요. */
   onComplete?: () => void;
@@ -54,7 +67,6 @@ export function PenWritingMotion({
   reducedMotion = false,
   onComplete,
 }: PenWritingMotionProps) {
-  const { colors } = useThemeColors();
   const progress = useSharedValue(reducedMotion ? 1 : 0);
   const inkFade = useSharedValue(1);
 
@@ -123,50 +135,30 @@ export function PenWritingMotion({
     };
   }, [inkFade, loop, notifyComplete, playing, progress, reducedMotion]);
 
-  // 1번째 줄(0.08 ~ 0.52): 외곽 클립 뷰와 내부 역이동 뷰의 translateX 쌍으로 펜 촉 x좌표까지만 잉크를 드러내요.
-  const line1ClipStyle = useAnimatedStyle(() => {
+  // 시그니처 파형 노출(0.12 ~ 0.78): GPU translateX 클립 쌍으로 펜 촉 x좌표까지만 부드럽게 드러내요.
+  const waveClipStyle = useAnimatedStyle(() => {
     const t = progress.value;
-    const p = t <= 0.08 ? 0 : t >= 0.52 ? 1 : (t - 0.08) / 0.44;
-    const revealX = p <= 0 ? 0 : p >= 1 ? STAGE_WIDTH : sampleTable(LINE_1.xs, p) + 1.4;
+    const p = t <= 0.12 ? 0 : t >= 0.78 ? 1 : (t - 0.12) / 0.66;
+    const revealX = p <= 0 ? 0 : p >= 1 ? STAGE_WIDTH : sampleTable(WAVE_STROKE.xs, p) + 3.2;
     return {
       opacity: p > 0 ? inkFade.value : 0,
       transform: [{ translateX: revealX - STAGE_WIDTH }],
     };
   });
 
-  const line1InnerStyle = useAnimatedStyle(() => {
+  const waveInnerStyle = useAnimatedStyle(() => {
     const t = progress.value;
-    const p = t <= 0.08 ? 0 : t >= 0.52 ? 1 : (t - 0.08) / 0.44;
-    const revealX = p <= 0 ? 0 : p >= 1 ? STAGE_WIDTH : sampleTable(LINE_1.xs, p) + 1.4;
+    const p = t <= 0.12 ? 0 : t >= 0.78 ? 1 : (t - 0.12) / 0.66;
+    const revealX = p <= 0 ? 0 : p >= 1 ? STAGE_WIDTH : sampleTable(WAVE_STROKE.xs, p) + 3.2;
     return {
       transform: [{ translateX: STAGE_WIDTH - revealX }],
     };
   });
 
-  // 2번째 줄(0.63 ~ 0.87)
-  const line2ClipStyle = useAnimatedStyle(() => {
-    const t = progress.value;
-    const p = t <= 0.63 ? 0 : t >= 0.87 ? 1 : (t - 0.63) / 0.24;
-    const revealX = p <= 0 ? 0 : p >= 1 ? STAGE_WIDTH : sampleTable(LINE_2.xs, p) + 1.4;
-    return {
-      opacity: p > 0 ? inkFade.value : 0,
-      transform: [{ translateX: revealX - STAGE_WIDTH }],
-    };
-  });
-
-  const line2InnerStyle = useAnimatedStyle(() => {
-    const t = progress.value;
-    const p = t <= 0.63 ? 0 : t >= 0.87 ? 1 : (t - 0.63) / 0.24;
-    const revealX = p <= 0 ? 0 : p >= 1 ? STAGE_WIDTH : sampleTable(LINE_2.xs, p) + 1.4;
-    return {
-      transform: [{ translateX: STAGE_WIDTH - revealX }],
-    };
-  });
-
-  // 마침표 점과 퍼지는 잔물결(0.92 ~ 1.00)
+  // 마무리 빛점과 퍼지는 라벤더 잔물결(0.84 ~ 1.00)
   const dotStyle = useAnimatedStyle(() => {
     const t = progress.value;
-    const p = t <= 0.92 ? 0 : t >= 0.97 ? 1 : (t - 0.92) / 0.05;
+    const p = t <= 0.84 ? 0 : t >= 0.92 ? 1 : (t - 0.84) / 0.08;
     return {
       opacity: p * inkFade.value,
       transform: [{ scale: Math.max(0.01, p) }],
@@ -175,72 +167,56 @@ export function PenWritingMotion({
 
   const rippleStyle = useAnimatedStyle(() => {
     const t = progress.value;
-    const p = t <= 0.92 ? 0 : t >= 1 ? 1 : (t - 0.92) / 0.08;
+    const p = t <= 0.84 ? 0 : t >= 1 ? 1 : (t - 0.84) / 0.16;
     return {
-      opacity: p > 0 && p < 1 ? (1 - p) * 0.65 * inkFade.value : 0,
-      transform: [{ scale: 0.28 + p * 0.72 }],
+      opacity: p > 0 && p < 1 ? (1 - p) * 0.72 * inkFade.value : 0,
+      transform: [{ scale: 0.25 + p * 0.85 }],
     };
   });
 
-  // 펜 촉의 실시간 위치·기울기·들어올림을 경로 샘플과 정확히 동기화해요.
+  // 인디고·라벤더 만년필의 위치·기울기·들어올림을 파형 경로와 정확히 동기화해요.
   const penStyle = useAnimatedStyle(() => {
     const t = progress.value;
-    let x = LINE_1.xs[0];
-    let y = LINE_1.ys[0];
+    let x = WAVE_STROKE.xs[0];
+    let y = WAVE_STROKE.ys[0];
     let angle = 0;
     let opacity = 1;
     let scale = 1;
 
-    if (t < 0.08) {
+    if (t < 0.12) {
       // 시작점으로 부드럽게 내려앉기
-      const u = t / 0.08;
+      const u = t / 0.12;
       const ease = 1 - (1 - u) * (1 - u);
-      x = LINE_1.xs[0] + (1 - ease) * 6;
-      y = LINE_1.ys[0] - (1 - ease) * 12;
-      angle = (1 - ease) * 8;
+      x = WAVE_STROKE.xs[0] + (1 - ease) * 9;
+      y = WAVE_STROKE.ys[0] - (1 - ease) * 14;
+      angle = (1 - ease) * 10;
       opacity = ease;
       scale = 0.94 + ease * 0.06;
-    } else if (t <= 0.52) {
-      // 1번째 줄 필기
-      const p = (t - 0.08) / 0.44;
-      x = sampleTable(LINE_1.xs, p);
-      y = sampleTable(LINE_1.ys, p);
-      angle = sampleTable(LINE_1.tilts, p);
-    } else if (t < 0.63) {
-      // 줄바꿈: 펜을 살짝 들어 올려 2번째 줄 시작으로 이동
-      const u = (t - 0.52) / 0.11;
+    } else if (t <= 0.78) {
+      // 시그니처 파형 그리기
+      const p = (t - 0.12) / 0.66;
+      x = sampleTable(WAVE_STROKE.xs, p);
+      y = sampleTable(WAVE_STROKE.ys, p);
+      angle = sampleTable(WAVE_STROKE.tilts, p);
+    } else if (t < 0.86) {
+      // 마무리 빛점으로 가볍게 이동
+      const u = (t - 0.78) / 0.08;
       const smooth = u * u * (3 - 2 * u);
       const lift = Math.sin(u * Math.PI);
-      const x0 = LINE_1.xs[LINE_1.xs.length - 1];
-      const y0 = LINE_1.ys[LINE_1.ys.length - 1];
-      x = x0 + (LINE_2.xs[0] - x0) * smooth;
-      y = y0 + (LINE_2.ys[0] - y0) * smooth - lift * 13;
-      angle = lift * 7;
-      scale = 1 + lift * 0.04;
-    } else if (t <= 0.87) {
-      // 2번째 줄 필기
-      const p = (t - 0.63) / 0.24;
-      x = sampleTable(LINE_2.xs, p);
-      y = sampleTable(LINE_2.ys, p);
-      angle = sampleTable(LINE_2.tilts, p);
-    } else if (t < 0.93) {
-      // 마침표 찍으러 살짝 이동
-      const u = (t - 0.87) / 0.06;
-      const smooth = u * u * (3 - 2 * u);
-      const lift = Math.sin(u * Math.PI);
-      const x0 = LINE_2.xs[LINE_2.xs.length - 1];
-      const y0 = LINE_2.ys[LINE_2.ys.length - 1];
+      const x0 = WAVE_STROKE.xs[WAVE_STROKE.xs.length - 1];
+      const y0 = WAVE_STROKE.ys[WAVE_STROKE.ys.length - 1];
       x = x0 + (DOT_POINT.x - x0) * smooth;
-      y = y0 + (DOT_POINT.y - y0) * smooth - lift * 6;
-      angle = lift * 4;
+      y = y0 + (DOT_POINT.y - y0) * smooth - lift * 7;
+      angle = lift * 5;
     } else {
-      // 마침표를 찍은 뒤 펜을 우아하게 들어 올려 마무리
-      const u = Math.min(1, (t - 0.93) / 0.07);
+      // 빛점을 찍은 뒤 펜을 우아하게 들어 올려 완성된 아이콘을 드러내요.
+      const u = Math.min(1, (t - 0.86) / 0.14);
       const ease = 1 - (1 - u) * (1 - u);
-      x = DOT_POINT.x + ease * 8;
-      y = DOT_POINT.y - ease * 11;
-      angle = ease * 9;
-      scale = 1 - ease * 0.02;
+      x = DOT_POINT.x + ease * 13;
+      y = DOT_POINT.y - ease * 16;
+      angle = ease * 12;
+      opacity = 1 - ease * 0.88;
+      scale = 1 - ease * 0.04;
     }
 
     return {
@@ -263,57 +239,88 @@ export function PenWritingMotion({
       accessibilityRole="progressbar"
       accessibilityLabel="기록을 준비하는 중"
     >
-      {/* 정적 노트 카드 바탕과 가이드 줄 */}
+      {/* 앱 아이콘과 동일한 인디고 스쿼클 배지 + 접힌 문서 말풍선 외곽선 */}
       <Svg width={STAGE_WIDTH} height={STAGE_HEIGHT} viewBox={`0 0 ${STAGE_WIDTH} ${STAGE_HEIGHT}`}>
-        {/* 겹쳐 놓은 종이 느낌의 연한 보라 바탕 카드 */}
+        <Defs>
+          <LinearGradient id="badgeBg" x1="15%" y1="0%" x2="85%" y2="100%">
+            <Stop offset="0%" stopColor="#3E2ED6" />
+            <Stop offset="52%" stopColor="#271CA3" />
+            <Stop offset="100%" stopColor="#130D5E" />
+          </LinearGradient>
+          <RadialGradient id="badgeSheen" cx="50%" cy="18%" r="60%">
+            <Stop offset="0%" stopColor="#6F63FF" stopOpacity={0.34} />
+            <Stop offset="100%" stopColor="#3E2ED6" stopOpacity={0} />
+          </RadialGradient>
+          <RadialGradient id="badgeGlow" cx="50%" cy="52%" r="48%">
+            <Stop offset="0%" stopColor="#B799FF" stopOpacity={0.28} />
+            <Stop offset="100%" stopColor="#1A1278" stopOpacity={0} />
+          </RadialGradient>
+          <LinearGradient id="paperStroke" x1="0%" y1="0%" x2="0%" y2="100%">
+            <Stop offset="0%" stopColor="#FFFFFF" />
+            <Stop offset="100%" stopColor="#E9ECFA" />
+          </LinearGradient>
+          <LinearGradient id="flapFill" x1="0%" y1="100%" x2="100%" y2="0%">
+            <Stop offset="0%" stopColor="#F2F4FC" />
+            <Stop offset="100%" stopColor="#FFFFFF" />
+          </LinearGradient>
+          <LinearGradient id="topCrease" x1="0%" y1="0%" x2="100%" y2="0%">
+            <Stop offset="0%" stopColor="#150E5C" stopOpacity={0} />
+            <Stop offset="100%" stopColor="#150E5C" stopOpacity={0.28} />
+          </LinearGradient>
+          <LinearGradient id="rightCrease" x1="0%" y1="0%" x2="0%" y2="100%">
+            <Stop offset="0%" stopColor="#150E5C" stopOpacity={0.28} />
+            <Stop offset="100%" stopColor="#150E5C" stopOpacity={0} />
+          </LinearGradient>
+        </Defs>
+
+        {/* 바닥 은은한 인디고 그림자 */}
+        <Ellipse cx={110} cy={173} rx={56} ry={7} fill="#181260" opacity={0.18} />
+
+        {/* 메인 스쿼클 배지 */}
         <Rect
-          x={28}
-          y={24}
-          width={174}
-          height={116}
-          rx={16}
-          fill={colors.primarySoft}
-          opacity={0.72}
+          x={BADGE_X}
+          y={BADGE_Y}
+          width={BADGE_SIZE}
+          height={BADGE_SIZE}
+          rx={34}
+          fill="url(#badgeBg)"
         />
-
-        {/* 메인 노트 시트 */}
         <Rect
-          x={20}
-          y={16}
-          width={174}
-          height={116}
-          rx={16}
-          fill={colors.card}
-          stroke={colors.border}
-          strokeWidth={1.2}
+          x={BADGE_X}
+          y={BADGE_Y}
+          width={BADGE_SIZE}
+          height={BADGE_SIZE}
+          rx={34}
+          fill="url(#badgeSheen)"
+        />
+        <Rect
+          x={BADGE_X}
+          y={BADGE_Y}
+          width={BADGE_SIZE}
+          height={BADGE_SIZE}
+          rx={34}
+          fill="url(#badgeGlow)"
         />
 
-        {/* 상단 메모 제목 바 & 작은 포인트 점 */}
-        <Rect x={40} y={34} width={42} height={5} rx={2.5} fill={colors.primarySoft} />
-        <Circle cx={170} cy={36.5} r={3} fill={colors.primarySoft} />
-
-        {/* 노트 가이드 줄 2개 */}
-        <Line
-          x1={40}
-          y1={74}
-          x2={174}
-          y2={74}
-          stroke={colors.border}
-          strokeWidth={1}
-          strokeOpacity={0.85}
-        />
-        <Line
-          x1={40}
-          y1={108}
-          x2={174}
-          y2={108}
-          stroke={colors.border}
-          strokeWidth={1}
-          strokeOpacity={0.85}
-        />
+        {/* 앱 아이콘 심볼(접힌 문서 + 말풍선 테두리) */}
+        <G
+          transform={`translate(${BADGE_X} ${BADGE_Y}) scale(${BADGE_SCALE}) translate(512 506) scale(1.04) translate(-512 -512)`}
+        >
+          <Path
+            d={ICON_OUTLINE_PATH}
+            fill="none"
+            stroke="url(#paperStroke)"
+            strokeWidth={56}
+            strokeLinejoin="round"
+            strokeLinecap="butt"
+          />
+          <Rect x={564} y={132} width={50} height={56} fill="url(#topCrease)" />
+          <Rect x={782} y={356} width={56} height={48} fill="url(#rightCrease)" />
+          <Path d={ICON_FLAP_PATH} fill="url(#flapFill)" />
+        </G>
       </Svg>
 
-      {/* 1번째 줄: GPU 클립 마스크로 펜 촉을 따라 드러나는 잉크 */}
+      {/* GPU 클립 마스크로 펜 촉을 따라 드러나는 발광 라벤더 시그니처 파형 */}
       <Animated.View
         collapsable={false}
         pointerEvents="none"
@@ -326,32 +333,51 @@ export function PenWritingMotion({
             height: STAGE_HEIGHT,
             overflow: 'hidden',
           },
-          line1ClipStyle,
+          waveClipStyle,
         ]}
       >
         <Animated.View
           collapsable={false}
-          style={[{ width: STAGE_WIDTH, height: STAGE_HEIGHT }, line1InnerStyle]}
+          style={[{ width: STAGE_WIDTH, height: STAGE_HEIGHT }, waveInnerStyle]}
         >
           <Svg
             width={STAGE_WIDTH}
             height={STAGE_HEIGHT}
             viewBox={`0 0 ${STAGE_WIDTH} ${STAGE_HEIGHT}`}
           >
+            <Defs>
+              <LinearGradient id="waveInkGrad" x1="0%" y1="50%" x2="100%" y2="50%">
+                <Stop offset="0%" stopColor="#CDBFFF" />
+                <Stop offset="50%" stopColor="#F2ECFF" />
+                <Stop offset="100%" stopColor="#B99CFF" />
+              </LinearGradient>
+            </Defs>
+            {/* 외곽 라벤더 발광 오라 */}
             <Path
-              d={LINE_1.d}
+              d={WAVE_STROKE.d}
               fill="none"
-              stroke={colors.primarySoft}
-              strokeWidth={7}
-              strokeOpacity={0.55}
+              stroke="#B799FF"
+              strokeWidth={13}
+              strokeOpacity={0.34}
               strokeLinecap="round"
               strokeLinejoin="round"
             />
+            {/* 본체 하이 콘트라스트 라벤더 파형 */}
             <Path
-              d={LINE_1.d}
+              d={WAVE_STROKE.d}
               fill="none"
-              stroke={colors.primary}
-              strokeWidth={2.8}
+              stroke="url(#waveInkGrad)"
+              strokeWidth={7.8}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            {/* 안쪽 화이트 광택 하이라이트 */}
+            <Path
+              d={WAVE_STROKE.d}
+              fill="none"
+              stroke="#FFFFFF"
+              strokeWidth={2}
+              strokeOpacity={0.5}
               strokeLinecap="round"
               strokeLinejoin="round"
             />
@@ -359,53 +385,7 @@ export function PenWritingMotion({
         </Animated.View>
       </Animated.View>
 
-      {/* 2번째 줄: GPU 클립 마스크로 펜 촉을 따라 드러나는 잉크 */}
-      <Animated.View
-        collapsable={false}
-        pointerEvents="none"
-        style={[
-          {
-            position: 'absolute',
-            left: 0,
-            top: 0,
-            width: STAGE_WIDTH,
-            height: STAGE_HEIGHT,
-            overflow: 'hidden',
-          },
-          line2ClipStyle,
-        ]}
-      >
-        <Animated.View
-          collapsable={false}
-          style={[{ width: STAGE_WIDTH, height: STAGE_HEIGHT }, line2InnerStyle]}
-        >
-          <Svg
-            width={STAGE_WIDTH}
-            height={STAGE_HEIGHT}
-            viewBox={`0 0 ${STAGE_WIDTH} ${STAGE_HEIGHT}`}
-          >
-            <Path
-              d={LINE_2.d}
-              fill="none"
-              stroke={colors.primarySoft}
-              strokeWidth={7}
-              strokeOpacity={0.55}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-            <Path
-              d={LINE_2.d}
-              fill="none"
-              stroke={colors.primary}
-              strokeWidth={2.8}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          </Svg>
-        </Animated.View>
-      </Animated.View>
-
-      {/* 마무리 마침표 잔물결 & 마침표 점 */}
+      {/* 마무리 빛점 잔물결 & 빛점 */}
       <Animated.View
         pointerEvents="none"
         style={[
@@ -417,7 +397,7 @@ export function PenWritingMotion({
             height: RIPPLE_SIZE,
             borderRadius: RIPPLE_SIZE / 2,
             borderWidth: 1.5,
-            borderColor: colors.primary,
+            borderColor: '#DDD2FF',
           },
           rippleStyle,
         ]}
@@ -432,13 +412,13 @@ export function PenWritingMotion({
             width: DOT_SIZE,
             height: DOT_SIZE,
             borderRadius: DOT_SIZE / 2,
-            backgroundColor: colors.primary,
+            backgroundColor: '#F2ECFF',
           },
           dotStyle,
         ]}
       />
 
-      {/* 하드웨어 가속으로 움직이는 슬림 만년필 */}
+      {/* 앱 아이콘 컬러(딥 인디고·화이트·라벤더)로 맞춘 슬림 만년필 */}
       <Animated.View
         pointerEvents="none"
         style={[
@@ -453,46 +433,60 @@ export function PenWritingMotion({
         ]}
       >
         <Svg width={PEN_SIZE} height={PEN_SIZE} viewBox={`0 0 ${PEN_SIZE} ${PEN_SIZE}`}>
-          {/* 펜 몸통 */}
+          <Defs>
+            <LinearGradient id="penBarrel" x1="0%" y1="100%" x2="100%" y2="0%">
+              <Stop offset="0%" stopColor="#1B136B" />
+              <Stop offset="55%" stopColor="#3527B8" />
+              <Stop offset="100%" stopColor="#5645E8" />
+            </LinearGradient>
+            <LinearGradient id="penNib" x1="0%" y1="100%" x2="100%" y2="0%">
+              <Stop offset="0%" stopColor="#F5F0FF" />
+              <Stop offset="100%" stopColor="#C8B6FF" />
+            </LinearGradient>
+          </Defs>
+          {/* 펜 몸통 (외곽 얇은 화이트 테두리로 인디고 배지 위에서도 또렷하게 분리) */}
           <Path
-            d="M 13.0 26.0 L 31.2 7.8 C 32.6 6.4 34.8 6.4 36.2 7.8 C 37.6 9.2 37.6 11.4 36.2 12.8 L 18.0 31.0 Z"
-            fill={colors.foreground}
+            d="M 14.2 28.4 L 34.0 8.6 C 35.6 7.0 38.0 7.0 39.6 8.6 C 41.2 10.2 41.2 12.6 39.6 14.2 L 19.8 34.0 Z"
+            fill="url(#penBarrel)"
+            stroke="#FFFFFF"
+            strokeWidth={1.2}
+            strokeOpacity={0.85}
           />
-          {/* 캡에 이어진 슬림 클립 */}
+          {/* 슬림 라벤더 클립 */}
           <Path
-            d="M 32.0 8.2 L 29.8 6.0 L 22.8 13.0"
+            d="M 35.0 9.0 L 32.5 6.5 L 24.8 14.2"
             fill="none"
-            stroke={colors.primary}
-            strokeWidth={1.6}
+            stroke="#DDD2FF"
+            strokeWidth={1.8}
             strokeLinecap="round"
             strokeLinejoin="round"
           />
           {/* 몸통 광택 하이라이트 */}
           <Line
-            x1={16.8}
-            y1={24.8}
-            x2={31.2}
-            y2={10.4}
-            stroke={colors.background}
-            strokeWidth={1.2}
+            x1={18.4}
+            y1={27.0}
+            x2={34.0}
+            y2={11.4}
+            stroke="#FFFFFF"
+            strokeWidth={1.4}
             strokeLinecap="round"
-            strokeOpacity={0.28}
+            strokeOpacity={0.42}
           />
-          {/* 그립 링 */}
-          <Path d="M 10.9 28.1 L 13.1 25.9 L 18.1 30.9 L 15.9 33.1 Z" fill={colors.primary} />
-          {/* 만년필 촉 */}
-          <Path d="M 4 40 L 11.0 28.2 L 15.8 33.0 Z" fill={colors.primary} />
+          {/* 라벤더 그립 링 */}
+          <Path d="M 11.8 30.8 L 14.2 28.4 L 19.8 34.0 L 17.4 36.4 Z" fill="#CDBFFF" />
+          {/* 밝은 라벤더·화이트 만년필 촉 */}
+          <Path d="M 4 44 L 11.8 30.8 L 17.4 36.4 Z" fill="url(#penNib)" />
           {/* 촉 갈라짐 선 & 숨구멍 */}
           <Line
-            x1={4.4}
-            y1={39.6}
-            x2={10.8}
-            y2={33.2}
-            stroke={colors.background}
-            strokeWidth={1}
+            x1={4.6}
+            y1={43.4}
+            x2={11.6}
+            y2={36.4}
+            stroke="#271CA3"
+            strokeWidth={1.1}
             strokeLinecap="round"
           />
-          <Circle cx={11.1} cy={32.9} r={1.05} fill={colors.background} />
+          <Circle cx={12.0} cy={36.0} r={1.15} fill="#271CA3" />
         </Svg>
       </Animated.View>
     </View>
