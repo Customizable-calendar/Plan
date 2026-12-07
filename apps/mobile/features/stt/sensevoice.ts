@@ -20,6 +20,7 @@ interface AsrResult {
 interface SherpaAsr {
   initialize(config: Record<string, unknown>): Promise<{ success: boolean; error?: string }>;
   recognizeFromFile(filePath: string): Promise<AsrResult>;
+  recognizeFromSamples?(sampleRate: number, samples: number[]): Promise<AsrResult>;
   release(): Promise<unknown>;
 }
 
@@ -49,8 +50,18 @@ export const stripTags = (text: string) =>
     .replace(/\s+/g, ' ')
     .trim();
 
+const SAMPLE_RATE = 16_000;
 /** 16비트 16kHz라 1초 = 32000바이트 */
-const BYTES_PER_SECOND = 32_000;
+const BYTES_PER_SECOND = SAMPLE_RATE * 2;
+
+/** 16비트 부호 있는 리틀엔디안 PCM을 -1~1 부동소수점 배열로 바꿔요. */
+export function pcmToFloatSamples(bytes: Uint8Array): number[] {
+  const count = Math.floor(bytes.length / 2);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, count * 2);
+  const out = new Array<number>(count);
+  for (let i = 0; i < count; i++) out[i] = view.getInt16(i * 2, true) / 32768;
+  return out;
+}
 
 /** 받아쓸 소리를 maxSeconds 이하 조각으로 나눠요. 2바이트 단위로 자르고, 나눈 조각 길이는 비슷하게 해요. */
 export function splitPcm(bytes: Uint8Array, maxSeconds: number): Uint8Array[] {
@@ -73,6 +84,15 @@ async function openSherpa(
 
   let seq = 0;
   const recognize = async (bytes: Uint8Array): Promise<string> => {
+    if (bytes.length < 2) return '';
+    const api = asr();
+    // Android recognizeFromFile은 MediaCodec WAV 디코더가 조각을 중간에 잘라내는 경우가 있어
+    // PCM 샘플 배열을 직접 넘겨 오디오 손실과 임시 파일 쓰기를 없애요.
+    if (typeof api.recognizeFromSamples === 'function') {
+      const answer = await api.recognizeFromSamples(SAMPLE_RATE, pcmToFloatSamples(bytes));
+      if (!answer.success) throw new SttError(answer.error ?? `${name}로 받아쓰지 못했어요.`);
+      return stripTags(answer.text ?? '');
+    }
     const file = new File(Paths.cache, `stt-sherpa-${Date.now()}-${seq++}.wav`);
     try {
       const wav = new Uint8Array(44 + bytes.length);
@@ -81,7 +101,7 @@ async function openSherpa(
       if (file.exists) file.delete();
       file.create();
       file.write(wav);
-      const answer = await asr().recognizeFromFile(file.uri);
+      const answer = await api.recognizeFromFile(file.uri);
       if (!answer.success) throw new SttError(answer.error ?? `${name}로 받아쓰지 못했어요.`);
       return stripTags(answer.text ?? '');
     } finally {

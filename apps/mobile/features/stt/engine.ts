@@ -441,14 +441,21 @@ function createTranscriber(
     const result = await job.promise;
     running = null;
     if (result.isAborted || cancelled) return null;
+    const chunkEndMs = chunk.offsetMs + Math.round((bytes.length / BYTES_PER_SECOND) * 1000);
+    const prevStartMs = segments[segments.length - 1]?.startMs ?? 0;
+    const maxMs = Math.max(chunkEndMs, prevStartMs);
+    let floorMs = Math.max(chunk.offsetMs, prevStartMs);
     const out: SttSegment[] = [];
     let previous = segments[segments.length - 1]?.text;
     for (const s of result.segments) {
       const text = cleanSegment(s.text, previous);
       if (!text) continue;
       previous = text;
-      // whisper.cpp 시간 단위는 10ms예요.
-      out.push({ text, startMs: chunk.offsetMs + s.t0 * 10, endMs: chunk.offsetMs + s.t1 * 10 });
+      // whisper.cpp 시간 단위는 10ms예요. 30초 패딩으로 조각 길이를 넘거나 앞 문장보다 뒤로 가는 시각을 보정해요.
+      const startMs = Math.min(maxMs, Math.max(floorMs, chunk.offsetMs + Math.max(0, s.t0) * 10));
+      const endMs = Math.min(maxMs, Math.max(startMs, chunk.offsetMs + Math.max(0, s.t1) * 10));
+      floorMs = startMs;
+      out.push({ text, startMs, endMs });
     }
     return out;
   };
@@ -470,14 +477,16 @@ function createTranscriber(
       if (found === null) return;
     }
     const chunkEndMs = chunk.offsetMs + Math.round((bytes.length / BYTES_PER_SECOND) * 1000);
+    const fallbackStartMs = Math.max(chunk.offsetMs, segments[segments.length - 1]?.startMs ?? 0);
+    const fallbackEndMs = Math.max(fallbackStartMs, chunkEndMs);
     // 2) 녹음하는 동안 이 조각을 미리 받아써서 보여 준 글(회색 글)이 있으면 그걸 써요.
     if (found.length === 0 && extra.hint) {
       const text = cleanSegment(extra.hint, segments[segments.length - 1]?.text);
-      if (text) found = [{ text, startMs: chunk.offsetMs, endMs: chunkEndMs }];
+      if (text) found = [{ text, startMs: fallbackStartMs, endMs: fallbackEndMs }];
     }
     // 3) 말소리는 확실히 있었는데 글이 안 나오면 자리를 남겨요. 시각이 남아서 원본을 다시 들어 볼 수 있어요.
     if (found.length === 0 && extra.sure !== false) {
-      found = [{ text: UNCLEAR, startMs: chunk.offsetMs, endMs: chunkEndMs }];
+      found = [{ text: UNCLEAR, startMs: fallbackStartMs, endMs: fallbackEndMs }];
     }
     segments.push(...found);
     await saveSegments(segments);
