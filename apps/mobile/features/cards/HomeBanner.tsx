@@ -60,6 +60,13 @@ export function HomeBanner() {
         >
           <Text className="text-[15px] font-bold text-foreground">초안 만들기</Text>
         </Pressable>
+        <Pressable
+          onPress={() => router.push('/cards?ask=1')}
+          accessibilityRole="button"
+          className="h-9 justify-center"
+        >
+          <Text className="text-[15px] font-bold text-muted-foreground">AI 질문</Text>
+        </Pressable>
       </View>
     </View>
   );
