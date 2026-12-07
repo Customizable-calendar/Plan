@@ -2,6 +2,9 @@
 import { defineFeature } from '@/lib/feature';
 
 export { DraftScreen } from './DraftScreen';
+// 일정끼리 묶는 쪽(캘린더)에서 읽어 가는 일정 키워드
+export { listScheduleKeywords, type ScheduleKeywordRecord } from './keywords';
+export type { ScheduleKeywords } from './organize';
 
 export const feature = defineFeature({
   id: 'ai-draft',

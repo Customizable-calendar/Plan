@@ -20,10 +20,12 @@ export const useTaskCount = () => useTypeCount('task');
 export const usePersonCount = () => useTypeCount('person');
 export const useIdeaCount = () => useTypeCount('idea');
 
-/** 막 쓰기(notes)로 저장한 글에서 카드를 찾고, 사용자에게 보여 줄 한 줄을 돌려줘요. */
-export async function findCardsFromMemo(text: string): Promise<string> {
-  const { length } = await addFromText(text);
-  return length ? `카드 ${length}장을 찾았어요. 아래에서 확인해 주세요.` : '찾은 카드가 없어요.';
+/**
+ * 막 쓰기(notes)로 저장한 글에서 일정과 할 일을 찾아 둬요(캘린더가 읽어요).
+ * 카드를 확인하는 화면은 없앨 예정이라 저장 뒤에 따로 알리지 않아요.
+ */
+export async function findCardsFromMemo(text: string): Promise<void> {
+  await addFromText(text);
 }
 
 /**
