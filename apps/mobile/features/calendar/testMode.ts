@@ -1,6 +1,11 @@
 import { useSyncExternalStore } from 'react';
 
-import { isDevDummyMode, isDevEligible, onDevDummyModeChange } from '@/lib/dev-mode';
+import {
+  isDevDummyMode,
+  isDevModeEnabled,
+  onDevDummyModeChange,
+  onDevModeChange,
+} from '@/lib/dev-mode';
 
 interface TestModeState {
   enabled: boolean;
@@ -16,7 +21,7 @@ const listeners = new Set<() => void>();
 const changeListeners = new Set<(enabled: boolean) => void>();
 
 function effectiveEnabled(): boolean {
-  return isDevEligible() && (state.enabled || isDevDummyMode());
+  return isDevModeEnabled() && state.enabled;
 }
 
 function emit(prevEnabled: boolean) {
@@ -29,6 +34,13 @@ function emit(prevEnabled: boolean) {
   }
 }
 
+onDevModeChange((enabled) => {
+  if (enabled) return;
+  const prev = effectiveEnabled();
+  state = { enabled: false, revision: state.revision + 1 };
+  emit(prev);
+});
+
 onDevDummyModeChange((enabled) => {
   const prev = effectiveEnabled();
   state = { enabled, revision: state.revision + 1 };
@@ -40,7 +52,7 @@ export function isCalendarTestMode(): boolean {
 }
 
 export function setCalendarTestMode(enabled: boolean): void {
-  const target = isDevEligible() ? enabled : false;
+  const target = isDevModeEnabled() ? enabled : false;
   const prev = effectiveEnabled();
   if (state.enabled === target && prev === target) return;
   state = { enabled: target, revision: state.revision + 1 };
@@ -48,13 +60,13 @@ export function setCalendarTestMode(enabled: boolean): void {
 }
 
 export function toggleCalendarTestMode(): void {
-  if (!isDevEligible()) return;
+  if (!isDevModeEnabled()) return;
   setCalendarTestMode(!effectiveEnabled());
 }
 
 /** 테스트 모드 상태를 처음 예시 데이터 그대로 되돌려요. */
 export function resetCalendarTestMode(): void {
-  if (!isDevEligible()) return;
+  if (!isDevModeEnabled()) return;
   if (!effectiveEnabled()) {
     setCalendarTestMode(true);
     return;

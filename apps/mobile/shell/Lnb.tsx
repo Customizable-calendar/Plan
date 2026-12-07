@@ -4,7 +4,7 @@ import { Modal, Pressable, ScrollView, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { lnbEntries } from '@/features/registry';
-import { useIsDeveloper } from '@/lib/auth';
+import { useDevMode } from '@/lib/dev-mode';
 import type { FeatureLnbBlock, FeatureLnbItem, LnbSection } from '@/lib/feature';
 import { useThemeColors } from '@/lib/theme';
 
@@ -56,7 +56,7 @@ function Item({ item, onNavigate }: { item: FeatureLnbItem; onNavigate: (href: s
 
 export function Lnb() {
   const { open, hide } = useLnb();
-  const isDeveloper = useIsDeveloper();
+  const devMode = useDevMode();
   const insets = useSafeAreaInsets();
 
   const navigate = (href: string) => {
@@ -74,7 +74,7 @@ export function Lnb() {
           <Profile onNavigate={navigate} />
           <ScrollView className="flex-1">
             {SECTIONS.map(({ key, title }) => {
-              const entries = lnbEntries(key).filter(({ entry }) => !entry.devOnly || isDeveloper);
+              const entries = lnbEntries(key).filter(({ entry }) => !entry.devOnly || devMode);
               if (!entries.length) return null;
               return (
                 <View key={key} className="gap-0.5 border-t border-border px-3 py-2.5">
