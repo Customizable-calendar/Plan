@@ -1,5 +1,9 @@
-import { extractPersonalVocabulary } from '@noteapp/extractor';
-import type { Card, SpeakerNames, SttNote } from '@noteapp/shared';
+import {
+  extractPersonalVocabulary,
+  pickNearbyEventTitles,
+  punctuateSpoken,
+} from '@noteapp/extractor';
+import type { CalendarEvent, Card, SpeakerNames, SttNote } from '@noteapp/shared';
 import {
   BottomSheet,
   Button,
@@ -26,12 +30,14 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { router, useLocalSearchParams } from 'expo-router';
 
+import { listCalendarEvents } from '@/features/calendar';
 import { findCardsFromTranscript, linkCardsToRecording, listCards } from '@/features/cards';
 import { listAllDocuments } from '@/lib/documents';
 import { listTagCategories } from '@/lib/tag-categories';
 import { hasKeepAlive } from '@/modules/stt-native';
 
 import {
+  DenoiseToggle,
   ImportAudio,
   KeepAudioToggle,
   LevelBar,
@@ -39,6 +45,7 @@ import {
   RecordingList,
   TwoPassToggle,
 } from './AudioTools';
+import { canDenoise } from './denoiser';
 import {
   discardLeftover,
   leftoverSeconds,
@@ -47,12 +54,14 @@ import {
   type SttResult,
   type SttSegment,
 } from './engine';
-import type { SttModel, SttModelId } from './models';
+import { REFINE_MODEL_IDS, type SttModel, type SttModelId } from './models';
 import { type Mark, NoteView } from './NoteView';
 import { listSttNotes, noteFromResult, removeSttNote, resultOfNote, saveSttNote } from './notes';
 import {
+  denoiseEnabled,
   keepAudioEnabled,
   listRecordings,
+  setDenoise,
   setKeepAudio,
   setTwoPass,
   twoPassEnabled,
@@ -122,7 +131,17 @@ function SttMain() {
     </View>
   );
 
-  const turboRow = rows.find((r) => r.model.id === 'turbo-ko');
+  // 2단계 정밀 보정 모델: 받아 둔 모델 중 BuzzASR 한국어를 우선 쓰고, 없으면 whisper turbo 한국어를 써요.
+  const refineRow = useMemo(() => {
+    const byPriority = REFINE_MODEL_IDS.map((id) => rows.find((r) => r.model.id === id)).filter(
+      (r): r is ModelRow => Boolean(r),
+    );
+    return (
+      byPriority.find((r) => r.downloaded) ??
+      rows.find((r) => r.model.id === 'turbo-ko') ??
+      byPriority[0]
+    );
+  }, [rows]);
 
   // 카드에서 "들어 보기"로 오면 그 녹음 노트를 그 시각으로 열어요(?note=id&at=ms).
   const params = useLocalSearchParams<{ note?: string; at?: string }>();
@@ -135,8 +154,8 @@ function SttMain() {
       <Recorder
         key={model.id}
         model={model}
-        turboRow={turboRow}
-        onDownloadTurbo={() => turboRow && download(turboRow.model)}
+        refineRow={refineRow}
+        onDownloadRefine={() => refineRow && download(refineRow.model)}
         models={models}
         focus={focus}
       />
@@ -277,7 +296,13 @@ function FocusedNote({ focus }: { focus: { noteId: string; ms: number } }) {
       marks={shown.marks}
       found={null}
       onCards={() => {}}
-      onSegments={(segments) => save({ ...shown, segments })}
+      onSegments={(segments) =>
+        save({
+          ...shown,
+          segments,
+          text: punctuateSpoken(segments.map((s) => s.text).join(' ')) || shown.text,
+        })
+      }
       onMarks={(marks) => save({ ...shown, marks })}
       speakerNames={shown.speakerNames}
       onSpeakerNames={(speakerNames) => save({ ...shown, speakerNames })}
@@ -372,14 +397,14 @@ function ModelItem({
 
 function Recorder({
   model,
-  turboRow,
-  onDownloadTurbo,
+  refineRow,
+  onDownloadRefine,
   models,
   focus,
 }: {
   model: SttModel;
-  turboRow?: ModelRow;
-  onDownloadTurbo: () => void;
+  refineRow?: ModelRow;
+  onDownloadRefine: () => void;
   models: ReactNode;
   /** 카드에서 "들어 보기"로 왔을 때 열 녹음 노트와 시각 */
   focus?: { noteId: string; ms: number };
@@ -401,7 +426,8 @@ function Recorder({
     }
   }, []);
 
-  // 사람 카드 이름, 해시태그 카테고리·태그, 최근 문서 제목을 개인 단어 사전으로 넣어 고유명사 인식률을 높여요.
+  // 진행 중·전후 캘린더 일정, 사람 카드 이름, 해시태그, 최근 문서 제목을 개인 단어 사전과 AI 문맥으로 써요.
+  const [nearbyEvents, setNearbyEvents] = useState<string[]>([]);
   const [autoWords, setAutoWords] = useState<string[]>([]);
   // 내 단어: 직접 더한 단어와 자동 단어 중 뺀 단어(이 기기에 남겨요).
   const [wordPrefs, setWordPrefs] = useState<WordPrefs>({ added: [], hidden: [] });
@@ -415,15 +441,21 @@ function Recorder({
   const words = useMemo(() => mergeWords(autoWords, wordPrefs), [autoWords, wordPrefs]);
   useEffect(() => {
     Promise.all([
+      listCalendarEvents().catch(() => [] as CalendarEvent[]),
       listCards().catch(() => [] as Card[]),
       listTagCategories().catch(() => []),
       listAllDocuments().catch(() => []),
     ])
-      .then(([cards, categories, docs]) => {
+      .then(([calendarEvents, cards, categories, docs]) => {
+        const eventCards = cards
+          .filter((c) => c.type === 'event' && c.startAt)
+          .map((c) => ({ title: c.title, startAt: c.startAt, endAt: c.endAt }));
+        const eventTitles = pickNearbyEventTitles([...calendarEvents, ...eventCards], Date.now());
         const personNames = cards.filter((c) => c.type === 'person').map((c) => c.title);
         const tagNames = categories.flatMap((c) => [c.name, ...c.tags]);
         const docTitles = docs.slice(0, 20).map((d) => d.title);
-        setAutoWords(extractPersonalVocabulary({ personNames, tagNames, docTitles }));
+        setNearbyEvents(eventTitles);
+        setAutoWords(extractPersonalVocabulary({ eventTitles, personNames, tagNames, docTitles }));
       })
       .catch(() => {});
   }, []);
@@ -444,7 +476,7 @@ function Recorder({
     void setKeepAudio(on);
   };
 
-  // SenseVoice로 실시간 녹음 뒤 뒤에서 turbo-ko로 자동 정밀 보정(2단계) 설정. 기본은 꺼져 있어요.
+  // SenseVoice로 실시간 녹음 뒤 뒤에서 정밀 모델로 자동 보정(2단계) 설정. 기본은 꺼져 있어요.
   const [twoPass, setTwoPassState] = useState(false);
   useEffect(() => {
     twoPassEnabled().then(setTwoPassState, () => {});
@@ -454,11 +486,28 @@ function Recorder({
     void setTwoPass(on);
   };
 
-  const turboModel = turboRow?.downloaded ? turboRow.model : undefined;
-  const refineModel = model.id === 'sensevoice' && twoPass ? turboModel : undefined;
+  // GTCRN 신경망 잡음 제거(정밀 보정 및 파일 받아쓰기 전처리). 지원 빌드에서 기본 켜짐.
+  const denoiserSupported = canDenoise();
+  const [denoise, setDenoiseState] = useState(true);
+  useEffect(() => {
+    if (!denoiserSupported) return;
+    denoiseEnabled().then(setDenoiseState, () => {});
+  }, [denoiserSupported]);
+  const toggleDenoise = (on: boolean) => {
+    setDenoiseState(on);
+    void setDenoise(on);
+  };
+
+  const precisionModel = refineRow?.downloaded ? refineRow.model : undefined;
+  const refineModel = model.id === 'sensevoice' && twoPass ? precisionModel : undefined;
 
   const { state, start, finish, resume, again, refine, cancelRefine, togglePause, cancel, reset } =
-    useDictation(model, findCards, { words, keepAudio, refineModel });
+    useDictation(model, findCards, {
+      words,
+      keepAudio,
+      refineModel,
+      denoise: denoiserSupported && denoise,
+    });
 
   // 녹음 중 북마크와 메모(녹음 시작부터 ms). 새로 녹음하면 비워요.
   const [marks, setMarks] = useState<Mark[]>([]);
@@ -476,17 +525,24 @@ function Recorder({
         : state.result.segments
       : null;
   // 받아쓰기가 끝나면 기록(stt_notes)으로 남겨요. 받아쓰기를 시작할 때 기록 id를 정해 두고(session),
-  // 정밀 보정으로 글이 바뀌어도 같은 기록을 고쳐 써요. 찾은 카드도 이 id로 녹음에 이어요.
+  // 정밀 보정이나 문맥 교정으로 글이 바뀌어도 같은 기록을 고쳐 써요. 찾은 카드도 이 id로 녹음에 이어요.
   const [session, setSession] = useState<{ id: string; createdAt: string } | null>(null);
   const doneResult = state.phase === 'done' ? state.result : null;
   useEffect(() => {
     if (!doneResult || !segmentsNow || !doneResult.text.trim() || !session) return;
     const { id, createdAt } = session;
+    const resultToSave =
+      segmentsNow === doneResult.segments
+        ? doneResult
+        : {
+            ...doneResult,
+            text: punctuateSpoken(segmentsNow.map((s) => s.text).join(' ')) || doneResult.text,
+          };
     void saveSttNote(
       noteFromResult({
         id,
         createdAt,
-        result: doneResult,
+        result: resultToSave,
         segments: segmentsNow,
         marks,
         modelId: doneResult.modelId ?? model.id,
@@ -528,7 +584,7 @@ function Recorder({
   };
 
   const refineRecordingById = (recordingId?: string, fromNote?: SttNote) => {
-    if (!recordingId || !turboModel) return;
+    if (!recordingId || !precisionModel) return;
     const rec = listRecordings().find((r) => r.id === recordingId);
     if (!rec) return;
     if (fromNote) {
@@ -537,11 +593,13 @@ function Recorder({
       setFocusClosed(true);
       setMarks(fromNote.marks);
       setSpeakerNames(fromNote.speakerNames ?? {});
-      void refine(rec, turboModel, resultOfNote(fromNote));
+      void refine(rec, precisionModel, resultOfNote(fromNote));
       return;
     }
-    void refine(rec, turboModel);
+    void refine(rec, precisionModel);
   };
+
+  const noteContext = useMemo(() => ({ events: nearbyEvents, words }), [nearbyEvents, words]);
 
   if (shownOpened) {
     const saveOpened = (updated: SttNote) => {
@@ -555,15 +613,23 @@ function Recorder({
         segments={shownOpened.segments}
         marks={shownOpened.marks}
         found={null}
+        context={noteContext}
+        refineModelLabel={precisionModel?.label}
         onCards={() => {}}
-        onSegments={(next) => saveOpened({ ...shownOpened, segments: next })}
+        onSegments={(next) =>
+          saveOpened({
+            ...shownOpened,
+            segments: next,
+            text: punctuateSpoken(next.map((s) => s.text).join(' ')) || shownOpened.text,
+          })
+        }
         onMarks={(next) => saveOpened({ ...shownOpened, marks: next })}
         speakerNames={shownOpened.speakerNames}
         onSpeakerNames={(next) => saveOpened({ ...shownOpened, speakerNames: next })}
         noteId={shownOpened.id}
         focusMs={!opened && focus ? focus.ms : undefined}
         onRefine={
-          turboModel && shownOpened.recordingId && shownOpened.modelId !== turboModel.id
+          precisionModel && shownOpened.recordingId && shownOpened.modelId !== precisionModel.id
             ? () => refineRecordingById(shownOpened.recordingId, shownOpened)
             : undefined
         }
@@ -583,13 +649,15 @@ function Recorder({
         segments={labeled?.key === segmentVersion ? labeled.segments : state.result.segments}
         marks={marks}
         found={found}
+        context={noteContext}
         refining={state.refining}
+        refineModelLabel={precisionModel?.label}
         onCards={(cards: Card[], byAi?: boolean) => setFound({ kind: 'found', cards, byAi })}
         onSegments={(next) => setLabeled({ key: segmentVersion, segments: next })}
         onRefine={
-          turboModel &&
+          precisionModel &&
           state.result.recordingId &&
-          (state.result.modelId ?? model.id) !== turboModel.id
+          (state.result.modelId ?? model.id) !== precisionModel.id
             ? () => refineRecordingById(state.result.recordingId)
             : undefined
         }
@@ -668,20 +736,22 @@ function Recorder({
             <Fold
               title="설정과 모델"
               hint={`${model.label}, 내 단어 ${words.length}개${keepAudio ? ', 원본 남기기 켜짐' : ''}${
-                model.id === 'sensevoice' && twoPass && turboModel ? ', 정밀 보정 켜짐' : ''
-              }`}
+                model.id === 'sensevoice' && twoPass && precisionModel ? ', 정밀 보정 켜짐' : ''
+              }${denoiserSupported && denoise ? ', 잡음 제거 켜짐' : ''}`}
             >
               <View>
                 <MicCheck />
-                {model.id === 'sensevoice' && turboRow ? (
+                {model.id === 'sensevoice' && refineRow ? (
                   <TwoPassToggle
-                    ready={turboRow.downloaded}
-                    downloading={turboRow.progress !== undefined}
+                    ready={refineRow.downloaded}
+                    downloading={refineRow.progress !== undefined}
+                    modelLabel={precisionModel?.label}
                     on={twoPass}
                     onChange={toggleTwoPass}
-                    onDownload={onDownloadTurbo}
+                    onDownload={onDownloadRefine}
                   />
                 ) : null}
+                {denoiserSupported ? <DenoiseToggle on={denoise} onChange={toggleDenoise} /> : null}
                 <KeepAudioToggle on={keepAudio} onChange={toggleKeepAudio} />
                 <RecordingList
                   refreshKey={`${state.phase}:${keepAudio}`}

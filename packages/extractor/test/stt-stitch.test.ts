@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { cleanSpokenKorean, dedupeBoundaryOverlap, extractPersonalVocabulary } from '../src';
+import {
+  cleanSpokenKorean,
+  dedupeBoundaryOverlap,
+  extractPersonalVocabulary,
+  pickNearbyEventTitles,
+} from '../src';
 
 describe('cleanSpokenKorean', () => {
   it('음향 꼬리표와 부호 앞 불필요한 공백을 정리한다', () => {
@@ -36,17 +41,56 @@ describe('dedupeBoundaryOverlap', () => {
 });
 
 describe('extractPersonalVocabulary', () => {
-  it('사람 이름을 우선으로 넣고 일반 양식 이름과 중복을 걸러낸다', () => {
+  it('진행 중 일정과 사람 이름을 우선으로 넣고 일반 양식 이름과 중복을 걸러낸다', () => {
     const words = extractPersonalVocabulary({
+      eventTitles: ['스프린트 킥오프 미팅'],
       personNames: ['김지수', '박민호'],
       tagNames: ['#Expo', '개발', '김지수'],
       docTitles: ['업무일지 12/07', '캘린더 위젯 기획'],
     });
-    expect(words.slice(0, 2)).toEqual(['김지수', '박민호']);
+    expect(words.slice(0, 5)).toEqual(['스프린트', '킥오프', '미팅', '김지수', '박민호']);
     expect(words).toContain('Expo');
     expect(words).toContain('캘린더');
     expect(words).toContain('위젯');
     expect(words).not.toContain('업무일지');
     expect(words).not.toContain('12/07');
+  });
+});
+
+describe('pickNearbyEventTitles', () => {
+  it('진행 중 일정을 가장 앞에 두고 전후 90분 이내 일정을 가까운 순으로 고른다', () => {
+    const now = Date.parse('2026-12-07T14:30:00+09:00');
+    const picked = pickNearbyEventTitles(
+      [
+        {
+          title: '아침 스탠드업',
+          startAt: '2026-12-07T09:00:00+09:00',
+          endAt: '2026-12-07T09:30:00+09:00',
+        },
+        {
+          title: '디자인 리뷰',
+          startAt: '2026-12-07T15:00:00+09:00',
+          endAt: '2026-12-07T16:00:00+09:00',
+        },
+        {
+          title: 'Plan 받아쓰기 회의',
+          startAt: '2026-12-07T14:00:00+09:00',
+          endAt: '2026-12-07T15:00:00+09:00',
+        },
+        {
+          title: '저녁 약속',
+          startAt: '2026-12-07T19:00:00+09:00',
+          endAt: '2026-12-07T20:00:00+09:00',
+        },
+        {
+          title: '출시 주간',
+          startAt: '2026-12-07T00:00:00+09:00',
+          endAt: '2026-12-07T23:59:59+09:00',
+          allDay: true,
+        },
+      ],
+      now,
+    );
+    expect(picked).toEqual(['Plan 받아쓰기 회의', '디자인 리뷰', '출시 주간']);
   });
 });

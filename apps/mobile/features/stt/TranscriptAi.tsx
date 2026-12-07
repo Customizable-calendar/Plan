@@ -15,7 +15,7 @@ import { ActivityIndicator, Pressable, Share, View } from 'react-native';
 
 import { cardDetail, saveCard } from '@/features/cards';
 
-import { canUseAi, organizeTranscript, runTransform } from './ai';
+import { canUseAi, organizeTranscript, runTransform, type TranscriptContext } from './ai';
 import { SmallButton } from './SmallButton';
 import {
   autoTransformId,
@@ -53,11 +53,13 @@ const linesOf = (text: string) =>
 export function SummaryTab({
   text,
   found,
+  context,
   onCards,
   onSeek,
 }: {
   text: string;
   found: Found | null;
+  context?: TranscriptContext;
   onCards: (cards: Card[], byAi?: boolean) => void;
   /** 녹음 원본이 있으면 카드 옆 시각을 눌러 그 부분을 들어요. */
   onSeek?: (ms: number) => void;
@@ -80,11 +82,20 @@ export function SummaryTab({
         </Text>
       ) : null}
       {allowed ? (
-        <Organize text={text} replaced={replaced} onCards={(c) => onCards(c, true)} />
+        <Organize
+          text={text}
+          replaced={replaced}
+          context={context}
+          onCards={(c) => onCards(c, true)}
+        />
       ) : null}
       <NextActions found={found} onCards={onCards} onSeek={onSeek} />
       {allowed ? (
-        <Transforms text={text} onPicked={(t) => setTemplate(t?.title ?? '요약')} />
+        <Transforms
+          text={text}
+          context={context}
+          onPicked={(t) => setTemplate(t?.title ?? '요약')}
+        />
       ) : null}
       <View className="border-t border-border py-3">
         <AiNotice />
@@ -96,10 +107,12 @@ export function SummaryTab({
 function Organize({
   text,
   replaced,
+  context,
   onCards,
 }: {
   text: string;
   replaced: string[];
+  context?: TranscriptContext;
   onCards: (cards: Card[]) => void;
 }) {
   const [run, setRun] = useState<Run | null>(null);
@@ -107,7 +120,7 @@ function Organize({
   const start = async () => {
     setRun({ kind: 'running' });
     try {
-      const result = await organizeTranscript(text, replaced);
+      const result = await organizeTranscript(text, replaced, context);
       onCards(result.cards);
       setRun({ kind: 'done', text: result.summary });
     } catch (e) {
@@ -223,9 +236,11 @@ function NextActions({
 /** 지시문 고르기, 돌리기, 자동으로 돌리기, 내 지시문 만들기와 지우기 */
 function Transforms({
   text,
+  context,
   onPicked,
 }: {
   text: string;
+  context?: TranscriptContext;
   onPicked: (transform: SttTransform | undefined) => void;
 }) {
   const [list, setList] = useState<SttTransform[]>([]);
@@ -241,13 +256,13 @@ function Transforms({
       onPicked(transform);
       setRuns((r) => ({ ...r, [transform.id]: { kind: 'running' } }));
       try {
-        const answer = await runTransform(transform, text);
+        const answer = await runTransform(transform, text, context);
         setRuns((r) => ({ ...r, [transform.id]: { kind: 'done', text: answer } }));
       } catch (e) {
         setRuns((r) => ({ ...r, [transform.id]: { kind: 'error', message: messageOf(e) } }));
       }
     },
-    [text, onPicked],
+    [text, context, onPicked],
   );
 
   // 처음 열 때 목록을 불러오고, 자동으로 돌릴 지시문이 있으면 한 번 돌려요.

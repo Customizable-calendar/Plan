@@ -184,7 +184,7 @@ export async function setKeepAudio(on: boolean): Promise<void> {
 
 const TWO_PASS_KEY = 'stt.twoPassRefine';
 
-/** SenseVoice로 실시간 녹음 뒤 뒤에서 turbo-ko로 자동 정밀 보정할지(기기 설정). 기본값 꺼짐 */
+/** SenseVoice로 실시간 녹음 뒤 뒤에서 정밀 모델로 자동 보정할지(기기 설정). 기본값 꺼짐 */
 export async function twoPassEnabled(): Promise<boolean> {
   try {
     const raw = await AsyncStorage.getItem(TWO_PASS_KEY);
@@ -197,6 +197,26 @@ export async function twoPassEnabled(): Promise<boolean> {
 export async function setTwoPass(on: boolean): Promise<void> {
   try {
     await AsyncStorage.setItem(TWO_PASS_KEY, on ? '1' : '0');
+  } catch {
+    // 기억 못 하면 다음에 다시 바꾸면 돼요.
+  }
+}
+
+const DENOISE_KEY = 'stt.neuralDenoise';
+
+/** 정밀 재전사나 음성 파일 받아쓰기 전에 GTCRN 신경망 잡음 제거를 돌릴지(기기 설정). 기본값 켜짐 */
+export async function denoiseEnabled(): Promise<boolean> {
+  try {
+    const raw = await AsyncStorage.getItem(DENOISE_KEY);
+    return raw !== '0';
+  } catch {
+    return true;
+  }
+}
+
+export async function setDenoise(on: boolean): Promise<void> {
+  try {
+    await AsyncStorage.setItem(DENOISE_KEY, on ? '1' : '0');
   } catch {
     // 기억 못 하면 다음에 다시 바꾸면 돼요.
   }
