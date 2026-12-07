@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   cleanSpokenKorean,
   dedupeBoundaryOverlap,
+  extractCorrectedWords,
   extractPersonalVocabulary,
   pickNearbyEventTitles,
 } from '../src';
@@ -92,5 +93,33 @@ describe('pickNearbyEventTitles', () => {
       now,
     );
     expect(picked).toEqual(['Plan 받아쓰기 회의', '디자인 리뷰', '출시 주간']);
+  });
+});
+
+describe('extractCorrectedWords', () => {
+  it('고친 고유명사, 복합명사, 영문 약어를 뽑고 조사와 호칭을 깔끔하게 떼어낸다', () => {
+    expect(
+      extractCorrectedWords(
+        '오늘 플래넷 회의에서 지수님이랑 피알 머지하고 에이피아이를 확인했어요.',
+        '오늘 플랜 앱 회의에서 김지수 님이랑 PR 머지하고 API를 확인했어요.',
+      ),
+    ).toEqual(['플랜 앱', '김지수', 'PR', 'API']);
+  });
+
+  it('3글자 한글 이름(김지은 등)의 끝 글자를 조사로 오인해 자르지 않는다', () => {
+    expect(extractCorrectedWords('지은이한테 보낼게요.', '김지은한테 보낼게요.')).toEqual([
+      '김지은',
+    ]);
+    expect(extractCorrectedWords('지은이랑 만나요.', '김지은이랑 만나요.')).toEqual(['김지은']);
+  });
+
+  it('띄어쓰기·조사·용언 어미만 바꾼 경우나 이미 등록된 단어는 제안하지 않는다', () => {
+    expect(extractCorrectedWords('오늘회의가 끝났어요', '오늘 회의는 끝났어요.')).toEqual([]);
+    expect(
+      extractCorrectedWords('오르카 짱 데모 준비해요.', '오르카짱 데모 준비해요.', ['오르카짱']),
+    ).toEqual([]);
+    expect(extractCorrectedWords('오르카 짱 데모 준비해요.', '오르카짱 데모 준비해요.')).toEqual([
+      '오르카짱',
+    ]);
   });
 });

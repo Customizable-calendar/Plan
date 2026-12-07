@@ -221,3 +221,22 @@ export async function setDenoise(on: boolean): Promise<void> {
     // 기억 못 하면 다음에 다시 바꾸면 돼요.
   }
 }
+
+const AUTO_POLISH_KEY = 'stt.autoPolish';
+
+/** 받아쓰기나 2단계 정밀 보정이 끝나면 캘린더 일정과 내 단어로 자동 문맥 교정할지(기기 설정). 기본값 꺼짐 */
+export async function autoPolishEnabled(): Promise<boolean> {
+  try {
+    return (await AsyncStorage.getItem(AUTO_POLISH_KEY)) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export async function setAutoPolish(on: boolean): Promise<void> {
+  try {
+    await AsyncStorage.setItem(AUTO_POLISH_KEY, on ? '1' : '0');
+  } catch {
+    // 기억 못 하면 다음에 다시 바꾸면 돼요.
+  }
+}

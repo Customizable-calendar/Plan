@@ -236,6 +236,31 @@ export function DenoiseToggle({ on, onChange }: { on: boolean; onChange: (on: bo
   );
 }
 
+/** 받아쓰기나 정밀 보정 완료 후 팀 AI 문맥 정밀 교정 자동 실행 켜고 끄기 */
+export function AutoPolishToggle({
+  on,
+  onChange,
+}: {
+  on: boolean;
+  onChange: (on: boolean) => void;
+}) {
+  return (
+    <ToolRow
+      icon={SparklesIcon}
+      label="끝나면 자동 문맥 교정"
+      hint="받아쓰기나 정밀 보정이 끝나면 일정과 내 단어로 오인식을 자동 교정해요. 원문은 그대로 남고 글만 보내요."
+      onPress={() => onChange(!on)}
+      right={
+        <Switch
+          checked={on}
+          onCheckedChange={onChange}
+          accessibilityLabel="끝나면 자동 문맥 교정"
+        />
+      }
+    />
+  );
+}
+
 const sizeLabel = (bytes: number) =>
   bytes >= 1024 * 1024 * 1024
     ? `${(bytes / 1024 / 1024 / 1024).toFixed(1)}GB`

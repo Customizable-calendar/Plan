@@ -36,7 +36,9 @@ import { listAllDocuments } from '@/lib/documents';
 import { listTagCategories } from '@/lib/tag-categories';
 import { hasKeepAlive } from '@/modules/stt-native';
 
+import { canUseAi } from './ai';
 import {
+  AutoPolishToggle,
   DenoiseToggle,
   ImportAudio,
   KeepAudioToggle,
@@ -58,9 +60,11 @@ import { REFINE_MODEL_IDS, type SttModel, type SttModelId } from './models';
 import { type Mark, NoteView } from './NoteView';
 import { listSttNotes, noteFromResult, removeSttNote, resultOfNote, saveSttNote } from './notes';
 import {
+  autoPolishEnabled,
   denoiseEnabled,
   keepAudioEnabled,
   listRecordings,
+  setAutoPolish,
   setDenoise,
   setKeepAudio,
   setTwoPass,
@@ -71,7 +75,14 @@ import { SmallButton } from './SmallButton';
 import type { Found } from './TranscriptAi';
 import { useDictation } from './useDictation';
 import { type ModelRow, useModels } from './useModels';
-import { loadWordPrefs, mergeWords, saveWordPrefs, type WordPrefs } from './words';
+import {
+  addWordToPrefs,
+  learnWord,
+  loadWordPrefs,
+  mergeWords,
+  saveWordPrefs,
+  type WordPrefs,
+} from './words';
 
 // 받아쓰기 화면. 디자인 시스템(note-app-design-system)의 녹음 시트, 녹음 노트를 따라요(클로바노트 참고).
 // 1) 첫 화면: 말하기 시작, 음성 파일 가져오기, 지난 받아쓰기만 앞에 두고
@@ -306,6 +317,7 @@ function FocusedNote({ focus }: { focus: { noteId: string; ms: number } }) {
       onMarks={(marks) => save({ ...shown, marks })}
       speakerNames={shown.speakerNames}
       onSpeakerNames={(speakerNames) => save({ ...shown, speakerNames })}
+      onLearnWord={(word) => void learnWord(word)}
       noteId={shown.id}
       focusMs={focus.ms}
       onNew={() => router.replace('/stt')}
@@ -438,6 +450,24 @@ function Recorder({
     setWordPrefs(next);
     void saveWordPrefs(next);
   };
+  const learnIntoWords = useCallback((word: string) => {
+    setWordPrefs((prev) => {
+      const next = addWordToPrefs(prev, word);
+      if (next !== prev) void saveWordPrefs(next);
+      return next;
+    });
+  }, []);
+  const absorbSpeakerNames = useCallback((names: SpeakerNames) => {
+    const clean = Object.values(names)
+      .map((v) => v?.trim() ?? '')
+      .filter((v) => v.length >= 2 && v.length <= 15);
+    if (clean.length === 0) return;
+    setAutoWords((prev) => {
+      const seen = new Set(prev.map((w) => w.toLowerCase()));
+      const added = clean.filter((n) => !seen.has(n.toLowerCase()));
+      return added.length > 0 ? [...added, ...prev] : prev;
+    });
+  }, []);
   const words = useMemo(() => mergeWords(autoWords, wordPrefs), [autoWords, wordPrefs]);
   useEffect(() => {
     Promise.all([
@@ -496,6 +526,18 @@ function Recorder({
   const toggleDenoise = (on: boolean) => {
     setDenoiseState(on);
     void setDenoise(on);
+  };
+
+  // 받아쓰기나 정밀 보정이 끝나면 팀 AI 문맥 정밀 교정을 자동으로 돌릴지(기본 꺼짐).
+  const [aiAllowed, setAiAllowed] = useState(false);
+  const [autoPolish, setAutoPolishState] = useState(false);
+  useEffect(() => {
+    canUseAi().then(setAiAllowed, () => setAiAllowed(false));
+    autoPolishEnabled().then(setAutoPolishState, () => {});
+  }, []);
+  const toggleAutoPolish = (on: boolean) => {
+    setAutoPolishState(on);
+    void setAutoPolish(on);
   };
 
   const precisionModel = refineRow?.downloaded ? refineRow.model : undefined;
@@ -625,7 +667,11 @@ function Recorder({
         }
         onMarks={(next) => saveOpened({ ...shownOpened, marks: next })}
         speakerNames={shownOpened.speakerNames}
-        onSpeakerNames={(next) => saveOpened({ ...shownOpened, speakerNames: next })}
+        onSpeakerNames={(next) => {
+          absorbSpeakerNames(next);
+          saveOpened({ ...shownOpened, speakerNames: next });
+        }}
+        onLearnWord={learnIntoWords}
         noteId={shownOpened.id}
         focusMs={!opened && focus ? focus.ms : undefined}
         onRefine={
@@ -652,6 +698,8 @@ function Recorder({
         context={noteContext}
         refining={state.refining}
         refineModelLabel={precisionModel?.label}
+        autoPolish={autoPolish}
+        polishKey={segmentVersion}
         onCards={(cards: Card[], byAi?: boolean) => setFound({ kind: 'found', cards, byAi })}
         onSegments={(next) => setLabeled({ key: segmentVersion, segments: next })}
         onRefine={
@@ -664,7 +712,11 @@ function Recorder({
         onCancelRefine={() => void cancelRefine()}
         onMarks={setMarks}
         speakerNames={speakerNames}
-        onSpeakerNames={setSpeakerNames}
+        onSpeakerNames={(next) => {
+          absorbSpeakerNames(next);
+          setSpeakerNames(next);
+        }}
+        onLearnWord={learnIntoWords}
         noteId={session?.id}
         onNew={() => {
           setFound(null);
@@ -737,7 +789,9 @@ function Recorder({
               title="설정과 모델"
               hint={`${model.label}, 내 단어 ${words.length}개${keepAudio ? ', 원본 남기기 켜짐' : ''}${
                 model.id === 'sensevoice' && twoPass && precisionModel ? ', 정밀 보정 켜짐' : ''
-              }${denoiserSupported && denoise ? ', 잡음 제거 켜짐' : ''}`}
+              }${denoiserSupported && denoise ? ', 잡음 제거 켜짐' : ''}${
+                aiAllowed && autoPolish ? ', 자동 문맥 교정 켜짐' : ''
+              }`}
             >
               <View>
                 <MicCheck />
@@ -752,6 +806,9 @@ function Recorder({
                   />
                 ) : null}
                 {denoiserSupported ? <DenoiseToggle on={denoise} onChange={toggleDenoise} /> : null}
+                {aiAllowed ? (
+                  <AutoPolishToggle on={autoPolish} onChange={toggleAutoPolish} />
+                ) : null}
                 <KeepAudioToggle on={keepAudio} onChange={toggleKeepAudio} />
                 <RecordingList
                   refreshKey={`${state.phase}:${keepAudio}`}
