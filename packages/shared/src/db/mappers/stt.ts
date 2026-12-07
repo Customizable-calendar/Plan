@@ -54,7 +54,10 @@ function marksOf(value: unknown): SttMark[] {
   return value.flatMap((v) => {
     const m = v as Partial<SttMark>;
     if (typeof m.ms !== 'number') return [];
-    return [typeof m.text === 'string' ? { ms: m.ms, text: m.text } : { ms: m.ms }];
+    const mark: SttMark = { ms: m.ms };
+    if (typeof m.text === 'string') mark.text = m.text;
+    if (m.highlight === true) mark.highlight = true;
+    return [mark];
   });
 }
 

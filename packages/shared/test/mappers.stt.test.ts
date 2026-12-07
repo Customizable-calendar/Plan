@@ -46,7 +46,7 @@ describe('stt_notes 변환', () => {
       { text: '회의 시작할게요', startMs: 0, endMs: 2000, speaker: 0 },
       { text: '네 좋아요', startMs: 2200, endMs: 3000, speaker: 1 },
     ],
-    marks: [{ ms: 1500 }, { ms: 2500, text: '견적서 확인' }],
+    marks: [{ ms: 1500 }, { ms: 2500, text: '견적서 확인' }, { ms: 2200, highlight: true }],
     durationMs: 3200,
     recordingId: '1763425800000',
     modelId: 'small',
@@ -73,7 +73,7 @@ describe('stt_notes 변환', () => {
       title: '빈 기록',
       text: '',
       segments: [{ text: '좋아요', startMs: 0, endMs: 500 }, { text: 3 }, 'x'],
-      marks: [{ ms: 10 }, { text: '시각 없음' }],
+      marks: [{ ms: 10 }, { text: '시각 없음' }, { ms: 20, highlight: 'yes' }],
       duration_ms: 500,
       recording_id: null,
       model_id: null,
@@ -82,7 +82,7 @@ describe('stt_notes 변환', () => {
     } as unknown as SttNoteRow;
     const back = toSttNote(row);
     expect(back.segments).toEqual([{ text: '좋아요', startMs: 0, endMs: 500 }]);
-    expect(back.marks).toEqual([{ ms: 10 }]);
+    expect(back.marks).toEqual([{ ms: 10 }, { ms: 20 }]);
     expect(back).not.toHaveProperty('recordingId');
     expect(back).not.toHaveProperty('modelId');
   });

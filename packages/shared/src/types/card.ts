@@ -10,6 +10,8 @@ export interface CardSource {
   noteId: string;
   /** 원문에서의 [시작, 끝) 글자 위치 */
   span: [number, number];
+  /** 받아쓰기에서 나온 카드면 그 녹음 노트(stt_notes)와 말한 시각(녹음 시작부터 ms). 누르면 그 부분을 들어요. */
+  recording?: { sttNoteId: string; ms: number };
 }
 
 export interface Card {

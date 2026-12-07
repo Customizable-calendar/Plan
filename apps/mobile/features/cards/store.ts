@@ -122,6 +122,24 @@ export async function mergeDuplicateGroup(keepId: string, duplicateIds: string[]
   }
 }
 
+/** 카드를 저장해요. 이미 있는 카드는 그 자리에서 바꾸고, 새 카드는 맨 앞에 붙여요. */
+export async function putCards(list: Card[]): Promise<void> {
+  if (list.length === 0) return;
+  await load();
+  const before = cards ?? [];
+  const byId = new Map(list.map((c) => [c.id, c]));
+  const fresh = list.filter((c) => !before.some((b) => b.id === c.id));
+  cards = [...fresh, ...before.map((c) => byId.get(c.id) ?? c)];
+  emit();
+  try {
+    await saveCards(list);
+  } catch (error) {
+    cards = before;
+    emit();
+    throw error;
+  }
+}
+
 async function addCards(found: Card[]): Promise<Card[]> {
   if (found.length === 0) return [];
   const ids = new Set(found.map((c) => c.id));

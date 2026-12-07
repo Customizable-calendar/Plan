@@ -23,6 +23,9 @@ export function toCard(row: CardRow): Card {
       kind: 'note',
       noteId: row.source_note_id,
       span: [row.source_start, row.source_end],
+      ...(row.source_stt_note_id !== null && row.source_ms !== null
+        ? { recording: { sttNoteId: row.source_stt_note_id, ms: row.source_ms } }
+        : {}),
     },
     createdAt: iso(row.created_at),
   };
@@ -42,6 +45,8 @@ export function toCardInsert(card: Card): CardInsert {
     source_note_id: card.source.noteId,
     source_start: card.source.span[0],
     source_end: card.source.span[1],
+    source_stt_note_id: card.source.recording?.sttNoteId ?? null,
+    source_ms: card.source.recording?.ms ?? null,
     created_at: card.createdAt,
   };
 }

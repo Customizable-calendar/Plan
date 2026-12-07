@@ -33,4 +33,19 @@ describe('cards mapper', () => {
     expect(insert.due_at).toBeNull();
     expect(toCard(asRow(insert)).startAt).toBeUndefined();
   });
+
+  it('받아쓰기 녹음 위치는 둘 다 있을 때만 오가고, 없으면 null로 보낸다', () => {
+    const card = fixtures.cards[0];
+    const plain = toCardInsert(card);
+    expect(plain.source_stt_note_id).toBeNull();
+    expect(plain.source_ms).toBeNull();
+    expect(toCard(asRow(plain)).source).not.toHaveProperty('recording');
+
+    const fromRecording = {
+      ...card,
+      source: { ...card.source, recording: { sttNoteId: 'stt-note-1', ms: 754_000 } },
+    };
+    const back = toCard(asRow(toCardInsert(fromRecording)));
+    expect(back.source.recording).toEqual({ sttNoteId: 'stt-note-1', ms: 754_000 });
+  });
 });

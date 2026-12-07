@@ -2,10 +2,13 @@ import { speakerLabel, timedLines, toSpeakerText, toSrt, toTimedText } from '@no
 import type { Card, SttMark } from '@noteapp/shared';
 import {
   ActionRow,
+  BottomSheet,
   CountTabs,
   Icon,
+  Input,
   PlayerBar,
   Progress,
+  Scrim,
   Text,
   TranscriptBlock,
 } from '@noteapp/ui';
@@ -16,12 +19,26 @@ import {
   ClockIcon,
   ListTodoIcon,
   CopyIcon,
+  HighlighterIcon,
+  NotebookPenIcon,
   PlayIcon,
+  SquarePlusIcon,
   RefreshCwIcon,
   type LucideIcon,
 } from 'lucide-react-native';
-import { useMemo, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, Share, View } from 'react-native';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Modal,
+  Pressable,
+  ScrollView,
+  type ScrollViewInstance,
+  Share,
+  View,
+} from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+import { addCardFromLine } from '@/features/cards';
 
 import type { SttResult, SttSegment } from './engine';
 import { listRecordings } from './recordings';
@@ -58,6 +75,9 @@ export function NoteView({
   onRefine,
   onCancelRefine,
   onNew,
+  noteId,
+  focusMs,
+  onMarks,
 }: {
   result: SttResult;
   /** 화자를 나눴으면 화자가 붙은 덩어리 */
@@ -73,8 +93,21 @@ export function NoteView({
   /** 진행 중인 백그라운드 정밀 보정을 취소해요. */
   onCancelRefine?: () => void;
   onNew: () => void;
+  /** 받아쓰기 기록(stt_notes) id. 문장으로 카드를 만들 때 이 녹음에 이어요. */
+  noteId?: string;
+  /** 처음 열 때 이 시각(ms)의 문장으로 가서 들려줘요(카드에서 "들어 보기"). */
+  focusMs?: number;
+  /** 하이라이트, 메모를 더하거나 지웠을 때. 없으면 문장을 길게 눌러도 카드 만들기만 보여요. */
+  onMarks?: (marks: Mark[]) => void;
 }) {
   const [tab, setTab] = useState('text');
+  const insets = useSafeAreaInsets();
+  // 길게 누른 문장(lines 번호). 하이라이트, 메모, 카드로 만들기를 고르는 시트를 열어요.
+  const [picked, setPicked] = useState<number | null>(null);
+  const [memoDraft, setMemoDraft] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const scrollRef = useRef<ScrollViewInstance>(null);
+  const focusDone = useRef(false);
   const lines = useMemo(() => timedLines(segments), [segments]);
   const bySpeaker = segments.some((s) => s.speaker !== undefined);
   const text = bySpeaker ? toSpeakerText(lines) : result.text;
@@ -96,6 +129,60 @@ export function NoteView({
     if (!recording) return;
     void player.seekTo(Math.max(0, Math.min(totalMs, ms)) / 1000);
     if (!status.playing) player.play();
+  };
+
+  const lineAt = (ms: number) => {
+    let at = -1;
+    lines.forEach((l, i) => {
+      if (l.startMs <= ms) at = i;
+    });
+    return at;
+  };
+  const focusLine = focusMs !== undefined ? lineAt(focusMs) : -1;
+  // 카드에서 "들어 보기"로 왔으면 녹음이 열리는 대로 그 자리부터 들려줘요.
+  const loaded = status.isLoaded;
+  useEffect(() => {
+    if (focusMs === undefined || !recording || !loaded || focusDone.current) return;
+    focusDone.current = true;
+    void player.seekTo(Math.max(0, focusMs) / 1000);
+    player.play();
+  }, [focusMs, recording, loaded, player]);
+
+  const isHighlighted = (start: number, end: number) =>
+    marks.some((m) => m.highlight && m.ms >= start && m.ms < end);
+  const pickedLine = picked !== null ? lines[picked] : undefined;
+  const closePicked = () => {
+    setPicked(null);
+    setMemoDraft(null);
+  };
+  const toggleHighlight = () => {
+    if (!pickedLine || !onMarks) return;
+    const { startMs, endMs } = pickedLine;
+    onMarks(
+      isHighlighted(startMs, endMs)
+        ? marks.filter((m) => !(m.highlight && m.ms >= startMs && m.ms < endMs))
+        : [...marks, { ms: startMs, highlight: true }],
+    );
+    closePicked();
+  };
+  const addMemo = () => {
+    if (!pickedLine || !onMarks || !memoDraft?.trim()) return;
+    onMarks([...marks, { ms: pickedLine.startMs, text: memoDraft.trim() }]);
+    closePicked();
+  };
+  const makeCard = () => {
+    if (!pickedLine) return;
+    const line = pickedLine;
+    closePicked();
+    void addCardFromLine(line.text, noteId ? { sttNoteId: noteId, ms: line.startMs } : undefined)
+      .then((cards) =>
+        setNotice(
+          cards.length
+            ? `카드 ${cards.length}장을 만들었어요. 카드 탭의 확인 대기에 있어요.`
+            : '카드를 만들지 못했어요.',
+        ),
+      )
+      .catch((e: unknown) => setNotice(e instanceof Error ? e.message : String(e)));
   };
 
   return (
@@ -155,7 +242,17 @@ export function NoteView({
           ) : null}
         </View>
       ) : null}
+      {notice ? (
+        <Pressable
+          onPress={() => setNotice(null)}
+          accessibilityRole="button"
+          className="border-b border-border bg-muted px-5 py-2.5"
+        >
+          <Text className="text-[13px] text-foreground">{notice}</Text>
+        </Pressable>
+      ) : null}
       <ScrollView
+        ref={scrollRef}
         className="flex-1"
         contentContainerClassName={tab === 'text' ? 'gap-1 px-2 pb-6 pt-3' : 'px-5 pb-6 pt-4'}
       >
@@ -181,27 +278,46 @@ export function NoteView({
                   .filter((m) => m.text && inLine(m.ms))
                   .map((m) => `${clock(m.ms)} ${m.text}`)
                   .join('\n');
+                const lit = isHighlighted(line.startMs, line.endMs);
                 return (
-                  <TranscriptBlock
+                  <View
                     key={`${line.startMs}:${i}`}
-                    time={
-                      line.speaker !== undefined
-                        ? `${clock(line.startMs)}  ${speakerLabel(line.speaker)}`
-                        : clock(line.startMs)
-                    }
-                    words={words}
-                    playingIndex={playing}
-                    bookmarked={marks.some((m) => !m.text && inLine(m.ms))}
-                    memo={memo || undefined}
-                    onWordPress={
-                      recording
-                        ? (w) => seek(line.startMs + (w / Math.max(1, words.length)) * span)
+                    onLayout={
+                      i === focusLine
+                        ? (e) => {
+                            const y = e.nativeEvent.layout.y;
+                            scrollRef.current?.scrollTo({ y: Math.max(0, y - 12), animated: true });
+                          }
                         : undefined
                     }
-                  />
+                  >
+                    <TranscriptBlock
+                      time={
+                        line.speaker !== undefined
+                          ? `${clock(line.startMs)}  ${speakerLabel(line.speaker)}`
+                          : clock(line.startMs)
+                      }
+                      words={lit ? words.map((w) => ({ ...w, highlight: true })) : words}
+                      playingIndex={playing}
+                      bookmarked={marks.some((m) => !m.text && !m.highlight && inLine(m.ms))}
+                      memo={memo || undefined}
+                      selected={i === picked || i === focusLine}
+                      onLongPress={() => setPicked(i)}
+                      onWordPress={
+                        recording
+                          ? (w) => seek(line.startMs + (w / Math.max(1, words.length)) * span)
+                          : undefined
+                      }
+                    />
+                  </View>
                 );
               })
             )}
+            {lines.length > 0 ? (
+              <Text className="px-3 pt-2 text-xs text-muted-foreground">
+                문장을 길게 누르면 하이라이트, 메모, 카드로 만들기를 할 수 있어요.
+              </Text>
+            ) : null}
             <View className="px-3 pt-4">
               <Action
                 icon={CopyIcon}
@@ -248,9 +364,19 @@ export function NoteView({
             </View>
           </>
         ) : tab === 'summary' ? (
-          <SummaryTab text={text} found={found} onCards={onCards} />
+          <SummaryTab
+            text={text}
+            found={found}
+            onCards={onCards}
+            onSeek={recording ? seek : undefined}
+          />
         ) : (
-          <MemoTab marks={marks} memos={memos.length} onSeek={recording ? seek : undefined} />
+          <MemoTab
+            marks={marks}
+            memos={memos.length}
+            lines={lines}
+            onSeek={recording ? seek : undefined}
+          />
         )}
       </ScrollView>
       {recording ? (
@@ -265,6 +391,89 @@ export function NoteView({
           onSpeed={(rate) => player.setPlaybackRate(rate)}
         />
       ) : null}
+
+      <Modal
+        visible={pickedLine !== undefined}
+        transparent
+        animationType="slide"
+        onRequestClose={closePicked}
+      >
+        <View className="flex-1 justify-end">
+          <Pressable
+            onPress={closePicked}
+            className="absolute inset-0"
+            accessibilityRole="button"
+            accessibilityLabel="닫기"
+          >
+            <Scrim />
+          </Pressable>
+          <BottomSheet>
+            {pickedLine ? (
+              <View className="gap-1 pb-2">
+                <Text className="text-xs font-bold text-muted-foreground">
+                  {clock(pickedLine.startMs)}
+                </Text>
+                <Text numberOfLines={3} className="text-[15px] leading-6 text-foreground">
+                  {pickedLine.text}
+                </Text>
+              </View>
+            ) : null}
+            {memoDraft !== null ? (
+              <View className="flex-row items-center gap-2 py-2">
+                <Input
+                  className="flex-1"
+                  value={memoDraft}
+                  onChangeText={setMemoDraft}
+                  placeholder="이 문장에 남길 메모"
+                  autoFocus
+                  returnKeyType="done"
+                  onSubmitEditing={addMemo}
+                  accessibilityLabel="문장 메모"
+                />
+                <SmallButton label="남기기" primary onPress={addMemo} />
+              </View>
+            ) : (
+              <View>
+                {onMarks && pickedLine ? (
+                  <Action
+                    icon={HighlighterIcon}
+                    label={
+                      isHighlighted(pickedLine.startMs, pickedLine.endMs)
+                        ? '하이라이트 지우기'
+                        : '하이라이트'
+                    }
+                    onPress={toggleHighlight}
+                  />
+                ) : null}
+                {onMarks ? (
+                  <Action
+                    icon={NotebookPenIcon}
+                    label="메모 남기기"
+                    onPress={() => setMemoDraft('')}
+                  />
+                ) : null}
+                <Action
+                  icon={SquarePlusIcon}
+                  label="카드로 만들기"
+                  hint="확인 대기로 들어가요"
+                  onPress={makeCard}
+                />
+                {recording && pickedLine ? (
+                  <Action
+                    icon={PlayIcon}
+                    label="여기부터 듣기"
+                    onPress={() => {
+                      seek(pickedLine.startMs);
+                      closePicked();
+                    }}
+                  />
+                ) : null}
+              </View>
+            )}
+            <View style={{ height: insets.bottom }} />
+          </BottomSheet>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -291,22 +500,29 @@ function Action({
 function MemoTab({
   marks,
   memos,
+  lines,
   onSeek,
 }: {
   marks: Mark[];
   memos: number;
+  lines: { startMs: number; endMs: number; text: string }[];
   onSeek?: (ms: number) => void;
 }) {
+  const lineText = (ms: number) =>
+    lines.find((l) => ms >= l.startMs && ms < l.endMs)?.text ??
+    lines.find((l) => l.startMs >= ms)?.text ??
+    '';
   if (marks.length === 0)
     return (
       <Text className="text-base leading-6 text-muted-foreground">
-        녹음하는 동안 북마크나 메모를 남기면 여기에 시각과 같이 모여요.
+        녹음하는 동안 북마크나 메모를 남기거나, 받아쓴 글에서 문장을 길게 눌러 하이라이트하면 여기에
+        시각과 같이 모여요.
       </Text>
     );
   return (
     <View>
       <Text className="pb-2 text-[13px] font-bold text-muted-foreground">
-        녹음 중에 남긴 것 {marks.length}개{memos ? `, 메모 ${memos}개` : ''}
+        남긴 표시 {marks.length}개{memos ? `, 메모 ${memos}개` : ''}
       </Text>
       {[...marks]
         .sort((a, b) => a.ms - b.ms)
@@ -323,6 +539,13 @@ function MemoTab({
             </View>
             {m.text ? (
               <Text className="flex-1 text-base text-foreground">{m.text}</Text>
+            ) : m.highlight ? (
+              <View className="flex-1 flex-row items-center gap-1.5">
+                <Icon as={HighlighterIcon} size={14} className="text-idea" />
+                <Text numberOfLines={2} className="flex-1 bg-idea-soft text-base text-foreground">
+                  {lineText(m.ms)}
+                </Text>
+              </View>
             ) : (
               <View className="flex-1 flex-row items-center gap-1.5">
                 <Icon as={BookmarkIcon} size={14} className="text-secondary" />

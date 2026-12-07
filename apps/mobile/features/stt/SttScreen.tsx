@@ -20,11 +20,13 @@ import {
   MicIcon,
   Trash2Icon,
 } from 'lucide-react-native';
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
 import { Platform, Pressable, ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { findCardsFromTranscript, listCards } from '@/features/cards';
+import { router, useLocalSearchParams } from 'expo-router';
+
+import { findCardsFromTranscript, linkCardsToRecording, listCards } from '@/features/cards';
 import { listAllDocuments } from '@/lib/documents';
 import { listTagCategories } from '@/lib/tag-categories';
 import { hasKeepAlive } from '@/modules/stt-native';
@@ -55,10 +57,12 @@ import {
   setTwoPass,
   twoPassEnabled,
 } from './recordings';
+import { MyWords } from './MyWords';
 import { SmallButton } from './SmallButton';
 import type { Found } from './TranscriptAi';
 import { useDictation } from './useDictation';
 import { type ModelRow, useModels } from './useModels';
+import { loadWordPrefs, mergeWords, saveWordPrefs, type WordPrefs } from './words';
 
 // 받아쓰기 화면. 디자인 시스템(note-app-design-system)의 녹음 시트, 녹음 노트를 따라요(클로바노트 참고).
 // 1) 첫 화면: 말하기 시작, 음성 파일 가져오기, 지난 받아쓰기만 앞에 두고
@@ -120,6 +124,12 @@ function SttMain() {
 
   const turboRow = rows.find((r) => r.model.id === 'turbo-ko');
 
+  // 카드에서 "들어 보기"로 오면 그 녹음 노트를 그 시각으로 열어요(?note=id&at=ms).
+  const params = useLocalSearchParams<{ note?: string; at?: string }>();
+  const focus = params.note
+    ? { noteId: params.note, ms: params.at ? Number(params.at) || 0 : 0 }
+    : undefined;
+
   if (available && model)
     return (
       <Recorder
@@ -128,8 +138,10 @@ function SttMain() {
         turboRow={turboRow}
         onDownloadTurbo={() => turboRow && download(turboRow.model)}
         models={models}
+        focus={focus}
       />
     );
+  if (focus) return <FocusedNote key={`${focus.noteId}:${focus.ms}`} focus={focus} />;
   return (
     <ScrollView
       className="flex-1 bg-background"
@@ -243,6 +255,56 @@ function Fold({ title, hint, children }: { title: string; hint?: string; childre
   );
 }
 
+/** 모델 없이도 카드에서 온 녹음 노트를 열어요(다시 받아쓰기는 못 해요). */
+function FocusedNote({ focus }: { focus: { noteId: string; ms: number } }) {
+  const note = useOpenedNote(focus);
+  const [current, setCurrent] = useState<SttNote | null>(null);
+  const shown = current ?? note;
+  if (!shown)
+    return (
+      <View className="flex-1 bg-background p-5">
+        <Text className="text-[14px] text-muted-foreground">녹음 노트를 찾는 중이에요.</Text>
+      </View>
+    );
+  const save = (next: SttNote) => {
+    setCurrent(next);
+    void saveSttNote(next).catch(() => {});
+  };
+  return (
+    <NoteView
+      result={resultOfNote(shown)}
+      segments={shown.segments}
+      marks={shown.marks}
+      found={null}
+      onCards={() => {}}
+      onSegments={(segments) => save({ ...shown, segments })}
+      onMarks={(marks) => save({ ...shown, marks })}
+      noteId={shown.id}
+      focusMs={focus.ms}
+      onNew={() => router.replace('/stt')}
+    />
+  );
+}
+
+/** 주소로 받은 녹음 노트를 불러와요. 없으면 null */
+function useOpenedNote(focus?: { noteId: string; ms: number }): SttNote | null {
+  const [note, setNote] = useState<SttNote | null>(null);
+  const id = focus?.noteId;
+  useEffect(() => {
+    if (!id) return;
+    let alive = true;
+    listSttNotes()
+      .then((list) => {
+        if (alive) setNote(list.find((n) => n.id === id) ?? null);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [id]);
+  return note;
+}
+
 function Intro() {
   return (
     <View className="gap-1">
@@ -311,11 +373,14 @@ function Recorder({
   turboRow,
   onDownloadTurbo,
   models,
+  focus,
 }: {
   model: SttModel;
   turboRow?: ModelRow;
   onDownloadTurbo: () => void;
   models: ReactNode;
+  /** 카드에서 "들어 보기"로 왔을 때 열 녹음 노트와 시각 */
+  focus?: { noteId: string; ms: number };
 }) {
   const insets = useSafeAreaInsets();
   const [found, setFound] = useState<Found | null>(null);
@@ -335,7 +400,17 @@ function Recorder({
   }, []);
 
   // 사람 카드 이름, 해시태그 카테고리·태그, 최근 문서 제목을 개인 단어 사전으로 넣어 고유명사 인식률을 높여요.
-  const [words, setWords] = useState<string[]>([]);
+  const [autoWords, setAutoWords] = useState<string[]>([]);
+  // 내 단어: 직접 더한 단어와 자동 단어 중 뺀 단어(이 기기에 남겨요).
+  const [wordPrefs, setWordPrefs] = useState<WordPrefs>({ added: [], hidden: [] });
+  useEffect(() => {
+    loadWordPrefs().then(setWordPrefs, () => {});
+  }, []);
+  const changeWords = (next: WordPrefs) => {
+    setWordPrefs(next);
+    void saveWordPrefs(next);
+  };
+  const words = useMemo(() => mergeWords(autoWords, wordPrefs), [autoWords, wordPrefs]);
   useEffect(() => {
     Promise.all([
       listCards().catch(() => [] as Card[]),
@@ -346,7 +421,7 @@ function Recorder({
         const personNames = cards.filter((c) => c.type === 'person').map((c) => c.title);
         const tagNames = categories.flatMap((c) => [c.name, ...c.tags]);
         const docTitles = docs.slice(0, 20).map((d) => d.title);
-        setWords(extractPersonalVocabulary({ personNames, tagNames, docTitles }));
+        setAutoWords(extractPersonalVocabulary({ personNames, tagNames, docTitles }));
       })
       .catch(() => {});
   }, []);
@@ -396,23 +471,13 @@ function Recorder({
         ? labeled.segments
         : state.result.segments
       : null;
-  // 받아쓰기가 끝나면 기록(stt_notes)으로 남겨요. 같은 결과(또는 정밀 보정 후 갱신)면 같은 기록을 고쳐 써요.
-  const noteRef = useRef<{ key: string; id: string; createdAt: string } | null>(null);
-  const pendingNoteRef = useRef<{ id: string; createdAt: string } | null>(null);
+  // 받아쓰기가 끝나면 기록(stt_notes)으로 남겨요. 받아쓰기를 시작할 때 기록 id를 정해 두고(session),
+  // 정밀 보정으로 글이 바뀌어도 같은 기록을 고쳐 써요. 찾은 카드도 이 id로 녹음에 이어요.
+  const [session, setSession] = useState<{ id: string; createdAt: string } | null>(null);
   const doneResult = state.phase === 'done' ? state.result : null;
   useEffect(() => {
-    if (!doneResult || !segmentsNow || !doneResult.text.trim()) return;
-    if (noteRef.current?.key !== resultKey) {
-      const reused = pendingNoteRef.current;
-      pendingNoteRef.current = null;
-      const now = new Date();
-      noteRef.current = {
-        key: resultKey,
-        id: reused?.id ?? `stt-note-${now.getTime()}`,
-        createdAt: reused?.createdAt ?? now.toISOString(),
-      };
-    }
-    const { id, createdAt } = noteRef.current;
+    if (!doneResult || !segmentsNow || !doneResult.text.trim() || !session) return;
+    const { id, createdAt } = session;
     void saveSttNote(
       noteFromResult({
         id,
@@ -423,13 +488,33 @@ function Recorder({
         modelId: doneResult.modelId ?? model.id,
       }),
     ).catch(() => {});
-  }, [doneResult, segmentsNow, marks, resultKey, model.id]);
+  }, [doneResult, segmentsNow, marks, session, model.id]);
+
+  // 찾은 카드를 이 녹음의 그 시각에 이어요. 카드에서 "들어 보기", 요약에서 시각을 눌러 들을 수 있어요.
+  useEffect(() => {
+    if (found?.kind !== 'found' || !session || !doneResult) return;
+    if (found.cards.every((c) => c.source.recording)) return;
+    let alive = true;
+    linkCardsToRecording(found.cards, session.id, doneResult.segments)
+      .then((cards) => {
+        if (alive) setFound((f) => (f?.kind === 'found' ? { ...f, cards } : f));
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [found, session, doneResult]);
 
   // 지난 받아쓰기를 다시 열었을 때
   const [opened, setOpened] = useState<SttNote | null>(null);
+  // 카드에서 "들어 보기"로 왔으면 그 녹음 노트를 그 시각으로 열어요.
+  const focusNote = useOpenedNote(focus);
+  const [focusClosed, setFocusClosed] = useState(false);
+  const shownOpened = opened ?? (focusClosed ? null : focusNote);
 
   const begin = (run: () => void) => {
-    pendingNoteRef.current = null;
+    const now = new Date();
+    setSession({ id: `stt-note-${now.getTime()}`, createdAt: now.toISOString() });
     setFound(null);
     setLeft(null); // 새로 받아쓰면 남은 녹음은 지워져요.
     setMarks([]);
@@ -441,8 +526,9 @@ function Recorder({
     const rec = listRecordings().find((r) => r.id === recordingId);
     if (!rec) return;
     if (fromNote) {
-      pendingNoteRef.current = { id: fromNote.id, createdAt: fromNote.createdAt };
+      setSession({ id: fromNote.id, createdAt: fromNote.createdAt });
       setOpened(null);
+      setFocusClosed(true);
       setMarks(fromNote.marks);
       void refine(rec, turboModel, resultOfNote(fromNote));
       return;
@@ -450,28 +536,35 @@ function Recorder({
     void refine(rec, turboModel);
   };
 
-  if (opened)
+  if (shownOpened) {
+    const saveOpened = (updated: SttNote) => {
+      setOpened(updated);
+      void saveSttNote(updated).catch(() => {});
+    };
     return (
       <NoteView
-        key={opened.id}
-        result={resultOfNote(opened)}
-        segments={opened.segments}
-        marks={opened.marks}
+        key={shownOpened.id}
+        result={resultOfNote(shownOpened)}
+        segments={shownOpened.segments}
+        marks={shownOpened.marks}
         found={null}
         onCards={() => {}}
-        onSegments={(next) => {
-          const updated = { ...opened, segments: next };
-          setOpened(updated);
-          void saveSttNote(updated).catch(() => {});
-        }}
+        onSegments={(next) => saveOpened({ ...shownOpened, segments: next })}
+        onMarks={(next) => saveOpened({ ...shownOpened, marks: next })}
+        noteId={shownOpened.id}
+        focusMs={!opened && focus ? focus.ms : undefined}
         onRefine={
-          turboModel && opened.recordingId && opened.modelId !== turboModel.id
-            ? () => refineRecordingById(opened.recordingId, opened)
+          turboModel && shownOpened.recordingId && shownOpened.modelId !== turboModel.id
+            ? () => refineRecordingById(shownOpened.recordingId, shownOpened)
             : undefined
         }
-        onNew={() => setOpened(null)}
+        onNew={() => {
+          setOpened(null);
+          setFocusClosed(true);
+        }}
       />
     );
+  }
 
   if (state.phase === 'done')
     return (
@@ -492,6 +585,8 @@ function Recorder({
             : undefined
         }
         onCancelRefine={() => void cancelRefine()}
+        onMarks={setMarks}
+        noteId={session?.id}
         onNew={() => {
           setFound(null);
           setMarks([]);
@@ -560,7 +655,7 @@ function Recorder({
             <NoteList refreshKey={state.phase} onOpen={setOpened} />
             <Fold
               title="설정과 모델"
-              hint={`${model.label}${keepAudio ? ', 원본 남기기 켜짐' : ''}${
+              hint={`${model.label}, 내 단어 ${words.length}개${keepAudio ? ', 원본 남기기 켜짐' : ''}${
                 model.id === 'sensevoice' && twoPass && turboModel ? ', 정밀 보정 켜짐' : ''
               }`}
             >
@@ -581,6 +676,7 @@ function Recorder({
                   onAgain={(recording) => begin(() => void again(recording))}
                 />
               </View>
+              <MyWords auto={autoWords} prefs={wordPrefs} onChange={changeWords} />
               {models}
             </Fold>
           </>

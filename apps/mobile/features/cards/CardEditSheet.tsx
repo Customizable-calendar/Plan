@@ -1,6 +1,14 @@
 import type { Card, CardType } from '@noteapp/shared';
 import { ActionRow, BottomSheet, Button, cn, Icon, Scrim, Text } from '@noteapp/ui';
-import { CalendarIcon, CheckIcon, RotateCcwIcon, Trash2Icon, XIcon } from 'lucide-react-native';
+import { router } from 'expo-router';
+import {
+  CalendarIcon,
+  CheckIcon,
+  PlayIcon,
+  RotateCcwIcon,
+  Trash2Icon,
+  XIcon,
+} from 'lucide-react-native';
 import { useEffect, useState } from 'react';
 import {
   KeyboardAvoidingView,
@@ -19,6 +27,15 @@ import { getNoteText } from './data';
 import { cardDetail, typeLabel } from './format';
 import { confirmCard, dismissCard, restoreCard, updateCard } from './store';
 import { buildPresetIso, type QuickDatePreset } from './views';
+
+/** 녹음 시각(ms)을 12:34 꼴로 */
+const clock = (ms: number) => {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(s / 3600);
+  const mm = String(Math.floor((s % 3600) / 60)).padStart(2, '0');
+  const ss = String(s % 60).padStart(2, '0');
+  return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+};
 
 const TYPES: CardType[] = ['event', 'task', 'person', 'idea'];
 const DATE_PRESETS: { key: QuickDatePreset; label: string }[] = [
@@ -219,6 +236,27 @@ function CardEditSheetBody({ card, onClose }: { card: Card; onClose: () => void 
                     ) : null}
                   </View>
                 </View>
+              ) : null}
+
+              {card.source.recording ? (
+                <Pressable
+                  onPress={() => {
+                    const rec = card.source.recording!;
+                    onClose();
+                    router.push({
+                      pathname: '/stt',
+                      params: { note: rec.sttNoteId, at: String(rec.ms) },
+                    });
+                  }}
+                  accessibilityRole="button"
+                  className="flex-row items-center gap-2 rounded-xl bg-primary-soft px-3 py-3"
+                >
+                  <Icon as={PlayIcon} size={15} className="text-primary-soft-foreground" />
+                  <Text className="flex-1 text-[13px] font-semibold text-primary-soft-foreground">
+                    {`녹음 ${clock(card.source.recording.ms)}에서 나왔어요`}
+                  </Text>
+                  <Text className="text-[13px] font-bold text-primary">들어 보기</Text>
+                </Pressable>
               ) : null}
 
               {sourceText ? (
