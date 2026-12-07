@@ -7,7 +7,7 @@ import { useEventCount, useIdeaCount, usePersonCount, useTaskCount, useWaitingCo
 export { CardsScreen } from './CardsScreen';
 export { TodayCardsSection } from './TodayCardsSection';
 // AI 초안(같은 B)이 확인한 카드를 고를 때 써요.
-export { useCards } from './store';
+export { putCards, useCards } from './store';
 export { cardDetail, typeLabel } from './format';
 // 카드 탭 맨 위 막 쓰기(notes)가 저장한 글을 카드로 나눌 때 써요.
 export {

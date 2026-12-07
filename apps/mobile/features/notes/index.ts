@@ -8,6 +8,7 @@ export { QuickNoteSection };
 export { QuickNoteInput } from './QuickNoteInput';
 export { MemoLogScreen } from './MemoLogScreen';
 export { TrashScreen } from './TrashScreen';
+export { listNotes } from './data';
 
 export const feature = defineFeature({
   id: 'notes',

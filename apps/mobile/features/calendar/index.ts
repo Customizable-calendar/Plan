@@ -7,7 +7,13 @@ import { TodayEventsSection } from './TodayEventsSection';
 export { CalendarScreen } from './CalendarScreen';
 export { HiddenTagDisclosure } from './HiddenTagDisclosure';
 export { TodayEventsSection };
-export { confirmAndSaveTimeSlot, listCalendarEvents, listCalendarTasks, useCalendar } from './data';
+export {
+  confirmAndSaveTimeSlot,
+  listCalendarEvents,
+  listCalendarTasks,
+  loadCalendar,
+  useCalendar,
+} from './data';
 export { useCalendarTagSimilarity } from './embeddingEngine';
 export { computeLexicalSimilarity, createHybridTagSimilarity } from './embeddingMath';
 export {

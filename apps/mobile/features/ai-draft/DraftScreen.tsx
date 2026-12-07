@@ -26,6 +26,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { cardDetail, useCards } from '@/features/cards';
 import { useThemeColors } from '@/lib/theme';
 
+import { MemoScheduleScreen } from './MemoScheduleScreen';
 import { resolveProvider, saveDraftDocument } from './data';
 import {
   buildRequest,
@@ -50,7 +51,14 @@ interface Result {
 // AI 초안 화면. 양식, 톤, 길이를 고르고 대화형 다시 쓰기와 문서 리뷰까지 한 흐름에서 이어가요.
 // 초안 만들기(또는 편집기로 열기) 버튼은 아래에 고정해서 언제든 누를 수 있어요. 만들면 결과로 바로 내려가요.
 // 톤과 길이는 한 줄로 접어 두고, 확인한 카드가 없으면 카드 확인하러 가는 버튼을 보여요.
+// 메모 기록에서 오른쪽으로 넘기면(noteId) 글 없이 일정만 정리하는 화면을 보여요(./MemoScheduleScreen.tsx).
 export function DraftScreen() {
+  const { noteId } = useLocalSearchParams<{ noteId?: string }>();
+  return noteId ? <MemoScheduleScreen noteId={noteId} /> : <CardDraftScreen />;
+}
+
+/** 카드 탭, 홈, 편집기에서 여는 양식 글 초안 */
+function CardDraftScreen() {
   const insets = useSafeAreaInsets();
   const { colors } = useThemeColors();
   const { templateId: initialTemplateId, cardIds: initialCardIdsParam } = useLocalSearchParams<{

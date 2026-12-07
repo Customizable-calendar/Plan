@@ -23,7 +23,8 @@ type SheetKind = 'reminder' | 'collaborator' | 'hashtag';
 /**
  * 메모 화면: 맨 위에 "중요한 메모", 그 아래에 막 쓰기 기록을 쌓아 보여줘요.
  * 기록은 카카오톡 "나에게 보내기"처럼 날짜는 하루에 한 번, 메모는 시간 순서로 쌓여요.
- * 말풍선을 꾹 누르면 바로 위에 아이콘 막대가 떠요. 왼쪽으로 넘기면 휴지통, 오른쪽으로 넘기면 미완성 세션으로 보내요.
+ * 말풍선을 꾹 누르면 바로 위에 아이콘 막대가 떠요(휴지통도 여기 있어요).
+ * 오른쪽으로 넘기면 그 메모로 AI 초안을 만들고, 왼쪽으로 넘기면 미완성 세션으로 보내요.
  */
 export function MemoLogScreen() {
   const insets = useSafeAreaInsets();
@@ -73,7 +74,8 @@ export function MemoLogScreen() {
           </Link>
         </View>
         <Text className="text-[12px] text-muted-foreground">
-          꾹 누르면 설정 아이콘이 나와요. 왼쪽으로 넘기면 휴지통, 오른쪽으로 넘기면 세션으로 가요.
+          꾹 누르면 설정과 휴지통 아이콘이 나와요. 오른쪽으로 넘기면 AI 초안, 왼쪽으로 넘기면
+          세션으로 가요.
         </Text>
         {loading ? (
           <Text className="text-center text-[13px] text-muted-foreground">불러오는 중</Text>
@@ -110,14 +112,14 @@ export function MemoLogScreen() {
                   ) : null}
                   <SwipeRow
                     left={{
-                      label: '휴지통으로',
-                      icon: { ios: 'trash', android: 'delete', web: 'delete' },
-                      run: () => void trash(note),
-                    }}
-                    right={{
                       label: '세션으로',
                       icon: { ios: 'folder', android: 'folder', web: 'folder' },
                       run: () => void sendToSession(note),
+                    }}
+                    right={{
+                      label: 'AI 초안',
+                      icon: { ios: 'sparkles', android: 'auto_awesome', web: 'auto_awesome' },
+                      run: () => router.push({ pathname: '/draft', params: { noteId: note.id } }),
                     }}
                   >
                     <LogBubble
