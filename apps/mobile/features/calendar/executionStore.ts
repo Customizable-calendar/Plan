@@ -102,9 +102,9 @@ async function loadLocalRecords(owner: string): Promise<ExecutionRecord[]> {
       }
     }
   } catch {
-    // 손상된 캐시는 무시하고 기본 시드 기록을 불러와요.
+    // 손상된 캐시는 무시하고 빈 목록으로 시작해요.
   }
-  return fromFixture(fixtures.executions);
+  return [];
 }
 
 function resetAndReloadRecords() {

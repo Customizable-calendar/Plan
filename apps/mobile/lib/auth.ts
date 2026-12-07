@@ -1,7 +1,8 @@
 import type { Session } from '@supabase/supabase-js';
-import { useEffect, useState } from 'react';
+import { useEffect, useSyncExternalStore } from 'react';
 
 import { dataSource } from './data-source';
+import { setDeveloperEligibility } from './dev-mode';
 import { env } from './env';
 import { getSupabase } from './supabase';
 
@@ -20,27 +21,6 @@ export async function getSession() {
   const { data, error } = await getSupabase().auth.getSession();
   if (error) throw error;
   return data.session;
-}
-
-/** 로그인 상태. 처음 읽는 동안은 undefined, 로그아웃이면 null이에요. */
-export function useSession(): Session | null | undefined {
-  const [session, setSession] = useState<Session | null | undefined>(
-    loginRequired ? undefined : null,
-  );
-  useEffect(() => {
-    if (!loginRequired) return;
-    const auth = getSupabase().auth;
-    let alive = true;
-    void auth.getSession().then(({ data }) => {
-      if (alive) setSession(data.session);
-    });
-    const { data } = auth.onAuthStateChange((_event, next) => setSession(next));
-    return () => {
-      alive = false;
-      data.subscription.unsubscribe();
-    };
-  }, []);
-  return session;
 }
 
 const normalize = (email: string) => email.trim().toLowerCase();
@@ -74,6 +54,25 @@ export async function signOut() {
 
 export type TeamRole = 'A' | 'B' | 'C' | 'D';
 
+/**
+ * noteapp 개발자 계정 이메일인지 판별해요.
+ * 예: noteapp@gmail.com, noteapp+dev@..., noteapp.team@..., admin@noteapp.dev
+ */
+export function isNoteappDeveloperEmail(email?: string | null): boolean {
+  if (!email) return false;
+  const normalized = normalize(email);
+  const at = normalized.indexOf('@');
+  if (at <= 0) return false;
+  const local = normalized.slice(0, at);
+  const domain = normalized.slice(at + 1);
+  return local === 'noteapp' || /^noteapp([+._-].*|\d.*)$/.test(local) || /^noteapp\./.test(domain);
+}
+
+/** 개발자 계정 여부: DB 팀원(team_members)이거나 noteapp 계정이면서 로그인 상태일 때 true예요. */
+export function isDeveloperAccount(email?: string | null, teamRole?: TeamRole | null): boolean {
+  return Boolean(teamRole) || isNoteappDeveloperEmail(email);
+}
+
 /** 팀원이면 'A'~'D', 아니면 null. 일지·퀴즈의 "누가"를 정해요. (DB 함수 my_team_role) */
 export async function getMyTeamRole(): Promise<TeamRole | null> {
   const { data, error } = await getSupabase().rpc('my_team_role');
@@ -81,21 +80,109 @@ export async function getMyTeamRole(): Promise<TeamRole | null> {
   return (data as TeamRole | null) ?? null;
 }
 
+// ── 공유 인증·개발자 권한 스토어 ──
+// 화면마다 따로 세션을 읽지 않고, 로그인·로그아웃과 개발자 권한을 앱 전체에 즉시 동기화해요.
+
+interface AuthSnapshot {
+  session: Session | null | undefined;
+  teamRole: TeamRole | null;
+}
+
+let authSnapshot: AuthSnapshot = {
+  session: loginRequired ? undefined : null,
+  teamRole: null,
+};
+let authStarted = false;
+let roleRequestSeq = 0;
+const authListeners = new Set<() => void>();
+
+function emitAuth(next: AuthSnapshot) {
+  authSnapshot = next;
+  setDeveloperEligibility(isDeveloperAccount(next.session?.user.email, next.teamRole));
+  authListeners.forEach((fn) => fn());
+}
+
+function applySession(nextSession: Session | null) {
+  const prevUserId = authSnapshot.session?.user.id ?? null;
+  const nextUserId = nextSession?.user.id ?? null;
+  const nextRole = nextUserId && nextUserId === prevUserId ? authSnapshot.teamRole : null;
+  emitAuth({ session: nextSession, teamRole: nextRole });
+
+  if (!nextUserId) return;
+  const seq = ++roleRequestSeq;
+  getMyTeamRole().then(
+    (role) => {
+      if (seq !== roleRequestSeq) return;
+      if (authSnapshot.session?.user.id !== nextUserId) return;
+      if (authSnapshot.teamRole !== role) {
+        emitAuth({ session: authSnapshot.session, teamRole: role });
+      }
+    },
+    () => {
+      if (seq !== roleRequestSeq) return;
+      if (authSnapshot.session?.user.id !== nextUserId) return;
+      if (authSnapshot.teamRole !== null) {
+        emitAuth({ session: authSnapshot.session, teamRole: null });
+      }
+    },
+  );
+}
+
+function ensureAuthStarted() {
+  if (authStarted || !loginRequired) return;
+  authStarted = true;
+  const auth = getSupabase().auth;
+  void auth
+    .getSession()
+    .then(({ data }) => applySession(data.session))
+    .catch(() => applySession(null));
+  auth.onAuthStateChange((_event, next) => applySession(next));
+}
+
+function subscribeAuth(listener: () => void) {
+  ensureAuthStarted();
+  authListeners.add(listener);
+  return () => {
+    authListeners.delete(listener);
+  };
+}
+
+/** 로그인 상태. 처음 읽는 동안은 undefined, 로그아웃이면 null이에요. */
+export function useSession(): Session | null | undefined {
+  useEffect(() => {
+    ensureAuthStarted();
+  }, []);
+  return useSyncExternalStore(
+    subscribeAuth,
+    () => authSnapshot.session,
+    () => authSnapshot.session,
+  );
+}
+
 /** 내 팀 역할. 읽는 동안·팀원이 아니면 null. 로그인이 바뀌면 다시 읽어요. */
 export function useMyTeamRole(): TeamRole | null {
-  const session = useSession();
-  const [role, setRole] = useState<TeamRole | null>(null);
-  const userId = session?.user.id;
   useEffect(() => {
-    if (!userId) return;
-    let alive = true;
-    getMyTeamRole().then(
-      (r) => alive && setRole(r),
-      () => alive && setRole(null),
-    );
-    return () => {
-      alive = false;
-    };
-  }, [userId]);
-  return userId ? role : null;
+    ensureAuthStarted();
+  }, []);
+  return useSyncExternalStore(
+    subscribeAuth,
+    () => (authSnapshot.session?.user.id ? authSnapshot.teamRole : null),
+    () => null,
+  );
+}
+
+/** 현재 로그인 계정이 개발자 계정(noteapp 계정 또는 팀원)인지 여부. 일반 계정·로그아웃은 false예요. */
+export function useIsDeveloper(): boolean {
+  const session = useSession();
+  const teamRole = useMyTeamRole();
+  return isDeveloperAccount(session?.user.email, teamRole);
+}
+
+/** 개발자 계정 표시 이름. 일반 계정·로그아웃은 null이에요. */
+export function useDeveloperLabel(): string | null {
+  const session = useSession();
+  const teamRole = useMyTeamRole();
+  if (teamRole) return `팀원 ${teamRole}`;
+  if (isNoteappDeveloperEmail(session?.user.email)) return 'noteapp 개발자 계정';
+  return null;
 }

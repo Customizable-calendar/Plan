@@ -4,15 +4,14 @@ import {
   type FileMeta,
   type FileRow,
   type Template,
-  fixtures,
   templates,
   toFileInsert,
   toFileMeta,
 } from '@noteapp/shared';
 import { uploadFile } from '@noteapp/storage';
 
+import { listCalendarEvents } from '@/features/calendar';
 import { loginRequired } from '@/lib/auth';
-import { dataSource, fromFixture } from '@/lib/data-source';
 import {
   findDocument,
   listAllDocuments,
@@ -92,10 +91,9 @@ export async function listEditedDocuments(): Promise<Document[]> {
   return listAllDocuments();
 }
 
-/** `//` 명령에서 고를 일정. M2에는 캘린더(C)의 index.ts에서 내보낸 함수로 바꿔요. */
+/** `//` 명령에서 고를 일정. 실제 캘린더 일정을 불러오고, 개발자 더미 모드에서는 예시 일정을 불러와요. */
 export async function listEventsForSlash(): Promise<CalendarEvent[]> {
-  if (dataSource !== 'fixtures') return [];
-  return fromFixture([...fixtures.events].sort((a, b) => a.startAt.localeCompare(b.startAt)));
+  return listCalendarEvents();
 }
 
 // ---- 내 사진함 ----

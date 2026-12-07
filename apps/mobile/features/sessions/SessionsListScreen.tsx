@@ -14,6 +14,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Pressable, ScrollView, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { useDataContextVersion } from '@/lib/local-first';
+
 import { ConfirmDialog } from './ConfirmDialog';
 import {
   type DocumentItem,
@@ -49,6 +51,7 @@ export function SessionsListScreen() {
   const [removingDraft, setRemovingDraft] = useState<Session | null>(null);
   const [deleting, setDeleting] = useState<DocumentItem | null>(null);
   const [reload, setReload] = useState(0);
+  const dataVersion = useDataContextVersion();
 
   useFocusEffect(useCallback(() => setReload((n) => n + 1), []));
 
@@ -60,7 +63,7 @@ export function SessionsListScreen() {
     listDraftSessions()
       .then(setDrafts)
       .catch(() => setDrafts([]));
-  }, [reload]);
+  }, [reload, dataVersion]);
 
   useEffect(() => {
     let alive = true;
@@ -70,7 +73,7 @@ export function SessionsListScreen() {
     return () => {
       alive = false;
     };
-  }, [category, query, reload]);
+  }, [category, query, reload, dataVersion]);
 
   // 양식별로 문서를 묶어 폴더 트리로 보여 줘요.
   // 블로그처럼 형식이 여러 개인 분류는 '블로그' 폴더 하나 아래에 형식별 폴더(블로그 글, 사진 포스트)로 넣어요.

@@ -26,6 +26,7 @@ export const feature = defineFeature({
       label: '개발일지',
       icon: { ios: 'book', android: 'menu_book', web: 'menu_book' },
       href: '/devlog',
+      devOnly: true,
     },
   ],
   screens: [

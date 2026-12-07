@@ -1,45 +1,61 @@
 import { useSyncExternalStore } from 'react';
 
+import { isDevDummyMode, isDevEligible, onDevDummyModeChange } from '@/lib/dev-mode';
+
 interface TestModeState {
   enabled: boolean;
   revision: number;
 }
 
 let state: TestModeState = {
-  enabled: false,
+  enabled: isDevDummyMode(),
   revision: 0,
 };
 
 const listeners = new Set<() => void>();
 const changeListeners = new Set<(enabled: boolean) => void>();
 
+function effectiveEnabled(): boolean {
+  return isDevEligible() && (state.enabled || isDevDummyMode());
+}
+
 function emit(prevEnabled: boolean) {
+  const next = effectiveEnabled();
   listeners.forEach((fn) => fn());
-  if (prevEnabled !== state.enabled) {
-    changeListeners.forEach((fn) => fn(state.enabled));
-  } else if (state.enabled) {
+  if (prevEnabled !== next) {
+    changeListeners.forEach((fn) => fn(next));
+  } else if (next) {
     changeListeners.forEach((fn) => fn(true));
   }
 }
 
+onDevDummyModeChange((enabled) => {
+  const prev = effectiveEnabled();
+  state = { enabled, revision: state.revision + 1 };
+  emit(prev);
+});
+
 export function isCalendarTestMode(): boolean {
-  return state.enabled;
+  return effectiveEnabled();
 }
 
 export function setCalendarTestMode(enabled: boolean): void {
-  if (state.enabled === enabled) return;
-  const prev = state.enabled;
-  state = { enabled, revision: state.revision + 1 };
+  const target = isDevEligible() ? enabled : false;
+  const prev = effectiveEnabled();
+  if (state.enabled === target && prev === target) return;
+  state = { enabled: target, revision: state.revision + 1 };
   emit(prev);
 }
 
 export function toggleCalendarTestMode(): void {
-  setCalendarTestMode(!state.enabled);
+  if (!isDevEligible()) return;
+  setCalendarTestMode(!effectiveEnabled());
 }
 
 /** 테스트 모드 상태를 처음 예시 데이터 그대로 되돌려요. */
 export function resetCalendarTestMode(): void {
-  if (!state.enabled) {
+  if (!isDevEligible()) return;
+  if (!effectiveEnabled()) {
     setCalendarTestMode(true);
     return;
   }
@@ -62,7 +78,7 @@ export function useCalendarTestMode(): boolean {
         listeners.delete(notify);
       };
     },
-    () => state.enabled,
-    () => state.enabled,
+    () => effectiveEnabled(),
+    () => effectiveEnabled(),
   );
 }

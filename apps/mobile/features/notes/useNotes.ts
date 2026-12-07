@@ -2,6 +2,8 @@ import type { Note } from '@noteapp/shared';
 import { useFocusEffect } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
 
+import { useDataContextVersion } from '@/lib/local-first';
+
 import {
   deleteChecklist,
   deleteForever,
@@ -28,16 +30,20 @@ export function useNotes() {
   const [notes, setNotes] = useState<Note[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const dataVersion = useDataContextVersion();
 
-  // useFocusEffect: 화면이 보일 때마다 불러와요. 휴지통에서 되돌리고 돌아와도 바로 보여요.
-  useFocusEffect(
-    useCallback(() => {
-      listNotes()
-        .then(setNotes)
-        .catch((e: unknown) => setError(message(e)))
-        .finally(() => setLoading(false));
-    }, []),
-  );
+  const reload = useCallback(() => {
+    listNotes()
+      .then(setNotes)
+      .catch((e: unknown) => setError(message(e)))
+      .finally(() => setLoading(false));
+  }, []);
+
+  // useFocusEffect: 화면이 보일 때마다 불러와요. 계정·개발용 모드 전환에도 즉시 반영돼요.
+  useFocusEffect(reload);
+  useEffect(() => {
+    if (dataVersion > 0) reload();
+  }, [dataVersion, reload]);
 
   const without = (id: string) => setNotes((prev) => prev.filter((n) => n.id !== id));
 
@@ -67,13 +73,17 @@ export function useNotes() {
 /** 중요한 메모 목록과 별 켜기·끄기. 기기 저장소에 남아서 지우기 전까지 사라지지 않아요. */
 export function useImportantNotes() {
   const [important, setImportant] = useState<Note[]>([]);
+  const dataVersion = useDataContextVersion();
 
   const reload = useCallback(() => {
     listImportantNotes()
       .then(setImportant)
       .catch(() => setImportant([]));
   }, []);
-  useEffect(reload, [reload]);
+  useEffect(() => {
+    void dataVersion;
+    reload();
+  }, [dataVersion, reload]);
 
   const isImportant = (id: string) => important.some((n) => n.id === id);
 
@@ -90,15 +100,19 @@ export function useImportantNotes() {
 /** 막 쓰기 아래 체크리스트. 메모 화면에서 옮기고 돌아오면 다시 불러와요. */
 export function useChecklists() {
   const [checklists, setChecklists] = useState<NoteChecklist[]>([]);
+  const dataVersion = useDataContextVersion();
+
+  const reload = useCallback(() => {
+    listChecklists()
+      .then(setChecklists)
+      .catch(() => setChecklists([]));
+  }, []);
 
   // useFocusEffect: 이 화면이 다시 보일 때마다 실행돼요 (다른 화면에서 돌아올 때 포함).
-  useFocusEffect(
-    useCallback(() => {
-      listChecklists()
-        .then(setChecklists)
-        .catch(() => setChecklists([]));
-    }, []),
-  );
+  useFocusEffect(reload);
+  useEffect(() => {
+    if (dataVersion > 0) reload();
+  }, [dataVersion, reload]);
 
   const toggleItem = async (checklist: NoteChecklist, index: number) => {
     const items = checklist.items.map((it, i) =>
@@ -115,12 +129,14 @@ export function useChecklists() {
 /** 휴지통 목록, 되돌리기, 완전히 지우기 */
 export function useTrash() {
   const [trash, setTrash] = useState<TrashedNote[]>([]);
+  const dataVersion = useDataContextVersion();
 
   useEffect(() => {
+    void dataVersion;
     listTrash()
       .then(setTrash)
       .catch(() => setTrash([]));
-  }, []);
+  }, [dataVersion]);
 
   const restore = async (id: string) => setTrash(await restoreNote(id));
   const erase = async (id: string) => setTrash(await deleteForever(id));

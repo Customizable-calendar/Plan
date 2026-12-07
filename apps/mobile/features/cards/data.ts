@@ -1,6 +1,7 @@
 import { cardHints, extractCards } from '@noteapp/extractor';
 import { type Card, type CardRow, fixtures, toCard, toCardInsert } from '@noteapp/shared';
 
+import { isDevDummyMode } from '@/lib/dev-mode';
 import { localFirstTable } from '@/lib/local-first';
 
 // 카드 데이터는 여기서만 가져오고 저장해요. 화면은 store.ts를 거쳐요.
@@ -58,11 +59,13 @@ export function rememberText(text: string): string {
   return id;
 }
 
-/** 카드가 나온 메모 원문. M2에는 메모(A)의 index.ts에서 내보낸 함수로 바꿔요. */
+/** 카드가 나온 메모 원문. 개발자 더미 모드가 켜졌을 때만 예시 메모를 참조해요. */
 export async function getNoteText(noteId: string): Promise<string | undefined> {
   if (tried.has(noteId)) return tried.get(noteId);
-  // TODO(B): 메모(A)의 index.ts에서 원문을 가져오는 함수가 생기면 그걸로 바꿔요.
-  return fixtures.notes.find((n) => n.id === noteId)?.text;
+  if (isDevDummyMode()) {
+    return fixtures.notes.find((n) => n.id === noteId)?.text;
+  }
+  return undefined;
 }
 
 /** 파서가 짐작한 부분 안내 ("오전·오후가 없어서 오후로 봤어요"). 확인 전 일정·할 일 카드만 */

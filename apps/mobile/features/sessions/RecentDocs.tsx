@@ -1,9 +1,11 @@
 import type { Document } from '@noteapp/shared';
 import { CountTabs, NoteRow, Text } from '@noteapp/ui';
-import { router } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import { FileTextIcon } from 'lucide-react-native';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Pressable, View } from 'react-native';
+
+import { useDataContextVersion } from '@/lib/local-first';
 
 import { listRecentDocuments } from './data';
 import { shortDate } from './format';
@@ -12,12 +14,16 @@ import { shortDate } from './format';
 export function RecentDocs() {
   const [docs, setDocs] = useState<Document[] | null>(null);
   const [tab, setTab] = useState('recent');
+  const [reload, setReload] = useState(0);
+  const dataVersion = useDataContextVersion();
+
+  useFocusEffect(useCallback(() => setReload((n) => n + 1), []));
 
   useEffect(() => {
     listRecentDocuments()
       .then(setDocs)
       .catch(() => setDocs([]));
-  }, []);
+  }, [reload, dataVersion]);
 
   const shown = tab === 'recent' ? (docs ?? []) : [];
 

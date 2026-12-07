@@ -1,5 +1,5 @@
 import { colors, fontSize, screen, space } from '@noteapp/ui';
-import { Link } from 'expo-router';
+import { Link, router } from 'expo-router';
 import { type ReactNode, useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
@@ -21,10 +21,9 @@ import {
 import { gradeQuiz, makeQuiz, POINTS, type Question } from './quiz';
 import { type Rank, rankBoard } from './rank';
 import { type QuizResult, resultOf, saveQuizResult, useQuizResults } from './store';
-import { useMyTeamRole } from '@/lib/auth';
+import { useIsDeveloper, useMyTeamRole } from '@/lib/auth';
 
-// 개발 기간 이벤트: 본인 일지로 AI가 낸 퀴즈를 풀고 빌보드에 순위가 박제돼요.
-// 출시 빌드에는 안 보여요(index.ts). 출시 전에 이 폴더째 지워요(README).
+// 개발자 계정 전용: 본인 일지로 AI가 낸 퀴즈를 풀고 빌보드에 순위가 박제돼요.
 
 type Phase =
   | { kind: 'board' }
@@ -32,6 +31,7 @@ type Phase =
   | { kind: 'result'; result: QuizResult };
 
 export function DevquizScreen() {
+  const isDeveloper = useIsDeveloper();
   const results = useQuizResults();
   const { logs } = useDevlogs();
   const week = weekKey(new Date());
@@ -48,6 +48,26 @@ export function DevquizScreen() {
   useEffect(() => {
     canUseAi().then(setKeyReady, () => setKeyReady(false));
   }, []);
+
+  if (!isDeveloper) {
+    return (
+      <View className="flex-1 items-center justify-center gap-3 bg-background p-6">
+        <Text className="text-center text-base font-bold text-foreground">
+          개발자 계정으로 로그인해야 볼 수 있어요.
+        </Text>
+        <Text className="text-center text-sm text-muted-foreground">
+          설정에서 개발자 계정으로 로그인해 주세요.
+        </Text>
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => router.replace('/settings')}
+          className="rounded-lg bg-primary px-4 py-2.5"
+        >
+          <Text className="text-sm font-bold text-primary-foreground">설정으로 이동</Text>
+        </Pressable>
+      </View>
+    );
+  }
 
   const log = logs.find((l) => l.week === week && l.author === author);
   const done = resultOf(author, week);
