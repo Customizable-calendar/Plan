@@ -26,7 +26,7 @@ import {
   Trash2Icon,
   XIcon,
 } from 'lucide-react-native';
-import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Platform, Pressable, ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -305,6 +305,9 @@ function Fold({ title, hint, children }: { title: string; hint?: string; childre
 function FocusedNote({ focus }: { focus: { noteId: string; ms: number } }) {
   const note = useOpenedNote(focus);
   const [current, setCurrent] = useState<SttNote | null>(null);
+  useEffect(() => {
+    if (current) void saveSttNote(current).catch(() => {});
+  }, [current]);
   const shown = current ?? note;
   if (!shown)
     return (
@@ -312,29 +315,26 @@ function FocusedNote({ focus }: { focus: { noteId: string; ms: number } }) {
         <Text className="text-[14px] text-muted-foreground">녹음 노트를 찾는 중이에요.</Text>
       </View>
     );
-  const save = (next: SttNote) => {
-    setCurrent(next);
-    void saveSttNote(next).catch(() => {});
-  };
+  const update = (patch: (prev: SttNote) => SttNote) => setCurrent((prev) => patch(prev ?? shown));
   return (
     <NoteView
       title={shown.title}
-      onTitleChange={(title) => save({ ...shown, title })}
+      onTitleChange={(title) => update((prev) => ({ ...prev, title }))}
       result={resultOfNote(shown)}
       segments={shown.segments}
       marks={shown.marks}
       found={null}
       onCards={() => {}}
       onSegments={(segments) =>
-        save({
-          ...shown,
+        update((prev) => ({
+          ...prev,
           segments,
-          text: punctuateSpoken(segments.map((s) => s.text).join(' ')) || shown.text,
-        })
+          text: punctuateSpoken(segments.map((s) => s.text).join(' ')) || prev.text,
+        }))
       }
-      onMarks={(marks) => save({ ...shown, marks })}
+      onMarks={(marks) => update((prev) => ({ ...prev, marks }))}
       speakerNames={shown.speakerNames}
-      onSpeakerNames={(speakerNames) => save({ ...shown, speakerNames })}
+      onSpeakerNames={(speakerNames) => update((prev) => ({ ...prev, speakerNames }))}
       onLearnWord={(word) => void learnWord(word)}
       noteId={shown.id}
       focusMs={focus.ms}
@@ -649,6 +649,12 @@ function Recorder({
 
   // 지난 받아쓰기를 다시 열었을 때
   const [opened, setOpened] = useState<SttNote | null>(null);
+  const openedDirtyRef = useRef(false);
+  useEffect(() => {
+    if (!opened || !openedDirtyRef.current) return;
+    openedDirtyRef.current = false;
+    void saveSttNote(opened).catch(() => {});
+  }, [opened]);
   // 카드에서 "들어 보기"로 왔으면 그 녹음 노트를 그 시각으로 열어요.
   const focusNote = useOpenedNote(focus);
   const [focusClosed, setFocusClosed] = useState(false);
@@ -694,15 +700,15 @@ function Recorder({
   }, [eventTitle, nearbyEvents, words]);
 
   if (shownOpened) {
-    const saveOpened = (updated: SttNote) => {
-      setOpened(updated);
-      void saveSttNote(updated).catch(() => {});
+    const updateOpened = (patch: (prev: SttNote) => SttNote) => {
+      openedDirtyRef.current = true;
+      setOpened((prev) => patch(prev ?? shownOpened));
     };
     return (
       <NoteView
         key={shownOpened.id}
         title={shownOpened.title}
-        onTitleChange={(title) => saveOpened({ ...shownOpened, title })}
+        onTitleChange={(title) => updateOpened((prev) => ({ ...prev, title }))}
         result={resultOfNote(shownOpened)}
         segments={shownOpened.segments}
         marks={shownOpened.marks}
@@ -712,17 +718,17 @@ function Recorder({
         refineModelLabel={precisionModel?.label}
         onCards={() => {}}
         onSegments={(next) =>
-          saveOpened({
-            ...shownOpened,
+          updateOpened((prev) => ({
+            ...prev,
             segments: next,
-            text: punctuateSpoken(next.map((s) => s.text).join(' ')) || shownOpened.text,
-          })
+            text: punctuateSpoken(next.map((s) => s.text).join(' ')) || prev.text,
+          }))
         }
-        onMarks={(next) => saveOpened({ ...shownOpened, marks: next })}
+        onMarks={(next) => updateOpened((prev) => ({ ...prev, marks: next }))}
         speakerNames={shownOpened.speakerNames}
         onSpeakerNames={(next) => {
           absorbSpeakerNames(next);
-          saveOpened({ ...shownOpened, speakerNames: next });
+          updateOpened((prev) => ({ ...prev, speakerNames: next }));
         }}
         onLearnWord={learnIntoWords}
         noteId={shownOpened.id}

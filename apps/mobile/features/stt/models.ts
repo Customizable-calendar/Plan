@@ -165,7 +165,7 @@ export const SPEAKER_MODEL: ModelPack = {
     {
       name: '3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx',
       url: 'https://huggingface.co/csukuangfj/speaker-embedding-models/resolve/main/3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx',
-      bytes: 39_593_761,
+      bytes: 39_593_762,
     },
   ],
 };

@@ -173,8 +173,9 @@ export function NoteView({
   const [notice, setNotice] = useState<string | null>(null);
   // 고친 문장이나 AI 교정에서 발견한 고유명사 후보(원탭으로 내 단어에 등록해요)
   const [learnedCandidates, setLearnedCandidates] = useState<string[]>([]);
-  // 자동 화자 나누기 진행 상태
+  // 자동 화자 나누기 진행 상태(끝나기 전엔 자동 문맥 교정이 먼저 덮어쓰지 않게 기다려요)
   const [autoSplitting, setAutoSplitting] = useState<{ ratio: number } | null>(null);
+  const [autoSplitDoneKey, setAutoSplitDoneKey] = useState<string | null>(null);
   const autoSplitKeyRef = useRef<string | null>(null);
   // 문맥 정밀 교정(원문과 교정본을 오가며 비교할 수 있어요)
   const [aiAllowed, setAiAllowed] = useState(false);
@@ -311,21 +312,24 @@ export function NoteView({
     [result.recordingId],
   );
 
+  const shouldAutoSplit = Boolean(
+    autoSpeakers &&
+    !refining &&
+    recording &&
+    canFindSpeakers() &&
+    speakerModelReady() &&
+    !bySpeaker &&
+    segments.length > 0 &&
+    polishKey &&
+    autoSplitDoneKey !== polishKey,
+  );
+
   // "끝나면 자동 화자 나누기"가 켜져 있고 녹음 원본과 모델이 준비됐으면 정밀 보정 직후 한 번 화자를 나눠요.
   useEffect(() => {
-    if (
-      !autoSpeakers ||
-      refining ||
-      !recording ||
-      !canFindSpeakers() ||
-      !speakerModelReady() ||
-      bySpeaker ||
-      segments.length === 0 ||
-      !polishKey
-    )
-      return;
+    if (!shouldAutoSplit || !recording || !polishKey) return;
     if (autoSplitKeyRef.current === polishKey) return;
     autoSplitKeyRef.current = polishKey;
+    const key = polishKey;
     setAutoSplitting({ ratio: 0 });
     void findSpeakers(recording, undefined, {
       denoise,
@@ -342,19 +346,12 @@ export function NoteView({
       })
       .catch(() => {})
       .finally(() => {
-        if (mountedRef.current) setAutoSplitting(null);
+        if (mountedRef.current) {
+          setAutoSplitting(null);
+          setAutoSplitDoneKey(key);
+        }
       });
-  }, [
-    autoSpeakers,
-    bySpeaker,
-    denoise,
-    onSegments,
-    onSpeakerNames,
-    polishKey,
-    recording,
-    refining,
-    segments,
-  ]);
+  }, [denoise, onSegments, onSpeakerNames, polishKey, recording, segments, shouldAutoSplit]);
 
   // "끝나면 자동 문맥 교정"이 켜져 있으면 2단계 정밀 보정과 자동 화자 나누기가 끝난 뒤 한 번 자동 교정해요.
   useEffect(() => {
@@ -363,6 +360,7 @@ export function NoteView({
       !aiAllowed ||
       refining ||
       autoSplitting ||
+      shouldAutoSplit ||
       !polishKey ||
       segments.length === 0
     )
@@ -378,6 +376,7 @@ export function NoteView({
     refining,
     runContextPolish,
     segments.length,
+    shouldAutoSplit,
   ]);
 
   const toggleRawPolished = () => {
