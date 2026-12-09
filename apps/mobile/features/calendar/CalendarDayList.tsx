@@ -38,6 +38,7 @@ export const CalendarDayList = memo(function CalendarDayList({
   onScrollY,
   onToggleTaskCheck,
   onOpenDaySheet,
+  onSelectEvent,
   onSelectTask,
   onPressTag,
   onJumpToday,
@@ -56,6 +57,7 @@ export const CalendarDayList = memo(function CalendarDayList({
   onScrollY?: (y: number) => void;
   onToggleTaskCheck: (task: Card) => void;
   onOpenDaySheet: (day: string, initialHour?: number, initialTab?: 'agenda' | 'add') => void;
+  onSelectEvent?: (event: CalendarEvent) => void;
   onSelectTask: (task: Card) => void;
   onPressTag: (tag: string) => void;
   onJumpToday: () => void;
@@ -138,7 +140,11 @@ export const CalendarDayList = memo(function CalendarDayList({
             const metaText = `${timeRange}, ${resolveCalendarLabel(ev.calendarId)}`;
             return (
               <View key={ev.id}>
-                <Pressable accessibilityRole="button" onPress={() => onOpenDaySheet(day)}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`${cleanTitle} 수정`}
+                  onPress={() => (onSelectEvent ? onSelectEvent(ev) : onOpenDaySheet(day))}
+                >
                   <EventBlock
                     account={resolveEventAccount(ev.calendarId)}
                     title={cleanTitle}
