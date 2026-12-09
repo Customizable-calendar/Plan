@@ -9,9 +9,8 @@ import {
 import { useEffect, useSyncExternalStore } from 'react';
 
 import { fromFixture, sourceFor } from '@/lib/data-source';
+import { isDevDummyMode, onDevDummyModeChange } from '@/lib/dev-mode';
 import { currentUserId, localFirstTable, onAccountChange } from '@/lib/local-first';
-
-import { isCalendarTestMode, onCalendarTestModeChange } from './testMode';
 
 export const isExecutionRemote = sourceFor('execution') === 'supabase';
 
@@ -68,7 +67,7 @@ async function resolveOwner(): Promise<string> {
 }
 
 async function persistLocalRecords(owner: string, list: readonly ExecutionRecord[]): Promise<void> {
-  if (isCalendarTestMode()) return;
+  if (isDevDummyMode()) return;
   try {
     await AsyncStorage.setItem(storageKeyFor(owner), JSON.stringify(list));
   } catch {
@@ -117,7 +116,7 @@ function resetAndReloadRecords() {
 }
 
 onAccountChange(resetAndReloadRecords);
-onCalendarTestModeChange(resetAndReloadRecords);
+onDevDummyModeChange(resetAndReloadRecords);
 
 /** 로그인·로그아웃으로 계정이 바뀔 때 수행 확인 화면이 다시 불러올 수 있게 알려요. */
 export function onExecutionAccountChange(listener: () => void): () => void {
@@ -132,7 +131,7 @@ export async function listExecutionRecords(options?: {
   force?: boolean;
 }): Promise<ExecutionRecord[]> {
   const owner = await resolveOwner();
-  const testMode = isCalendarTestMode();
+  const testMode = isDevDummyMode();
   if (!options?.force && loaded && loadedOwner === owner && loadedInTestMode === testMode) {
     return recordsState;
   }
@@ -173,7 +172,7 @@ export async function saveExecutionRecords(records: ExecutionRecord[]): Promise<
   if (records.length === 0) return;
 
   const owner = await resolveOwner();
-  const testMode = isCalendarTestMode();
+  const testMode = isDevDummyMode();
 
   if (testMode) {
     const previous = await listExecutionRecords();
