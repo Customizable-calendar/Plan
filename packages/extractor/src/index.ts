@@ -15,6 +15,7 @@ export {
   dedupeBoundaryOverlap,
   extractCorrectedWords,
   extractPersonalVocabulary,
+  pickCurrentEventTitle,
   pickNearbyEventTitles,
   type NearbyEventCandidate,
   type PersonalVocabularyInput,

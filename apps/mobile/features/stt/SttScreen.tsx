@@ -1,5 +1,6 @@
 import {
   extractPersonalVocabulary,
+  pickCurrentEventTitle,
   pickNearbyEventTitles,
   punctuateSpoken,
 } from '@noteapp/extractor';
@@ -17,14 +18,12 @@ import {
   Text,
 } from '@noteapp/ui';
 import {
-  CalendarIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronUpIcon,
   DownloadIcon,
   MicIcon,
   Trash2Icon,
-  XIcon,
 } from 'lucide-react-native';
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Platform, Pressable, ScrollView, View } from 'react-native';
@@ -82,6 +81,7 @@ import {
   setTwoPass,
   twoPassEnabled,
 } from './recordings';
+import { EventLink } from './EventLink';
 import { MyWords } from './MyWords';
 import { SmallButton } from './SmallButton';
 import { canFindSpeakers, speakerModelReady } from './speakers';
@@ -446,9 +446,12 @@ function Recorder({
   const [found, setFound] = useState<Found | null>(null);
   // 앱이 꺼져서 다 못 받아쓴 녹음(초). 없으면 null
   const [left, setLeft] = useState(() => leftoverSeconds());
-  // 홈 일정에서 넘어온 제목(사용자가 닫아 해제할 수 있어요)
-  const [dismissedTitle, setDismissedTitle] = useState<string | undefined>(undefined);
-  const eventTitle = initialTitle && initialTitle !== dismissedTitle ? initialTitle : undefined;
+  // 이 녹음을 이을 일정. 홈 일정에서 넘어온 제목이 먼저고, 없으면 지금 진행 중이거나 곧 시작할 일정이에요.
+  // 사용자가 다른 일정을 고르면 그 제목, 일정 없이 기록을 고르면 null이에요.
+  const [currentEvent, setCurrentEvent] = useState<string | undefined>(undefined);
+  const [eventPick, setEventPick] = useState<string | null | undefined>(undefined);
+  const eventTitle =
+    eventPick === undefined ? (initialTitle ?? currentEvent) : (eventPick ?? undefined);
 
   // 받아쓰기가 끝나면 바로 회의록에서 일정·약속·할 일을 찾아 확인 기다리는 카드로 넣어요.
   const findCards = useCallback(async (result: SttResult) => {
@@ -504,7 +507,9 @@ function Recorder({
         const eventCards = cards
           .filter((c) => c.type === 'event' && c.startAt)
           .map((c) => ({ title: c.title, startAt: c.startAt, endAt: c.endAt }));
-        const eventTitles = pickNearbyEventTitles([...calendarEvents, ...eventCards], Date.now());
+        const allEvents = [...calendarEvents, ...eventCards];
+        const eventTitles = pickNearbyEventTitles(allEvents, Date.now());
+        setCurrentEvent(pickCurrentEventTitle(allEvents, Date.now()));
         const personNames = cards.filter((c) => c.type === 'person').map((c) => c.title);
         const tagNames = categories.flatMap((c) => [c.name, ...c.tags]);
         const docTitles = docs.slice(0, 20).map((d) => d.title);
@@ -662,7 +667,7 @@ function Recorder({
 
   const begin = (run: () => void) => {
     const now = new Date();
-    const defaultTitle = eventTitle?.trim() || nearbyEvents[0]?.trim() || noteTitle(now);
+    const defaultTitle = eventTitle?.trim() || noteTitle(now);
     setSession({
       id: `stt-note-${now.getTime()}`,
       createdAt: now.toISOString(),
@@ -834,25 +839,7 @@ function Recorder({
           <LiveText partial={state.partial} preview={state.preview} backlog={state.backlog} />
         ) : (
           <>
-            {eventTitle ? (
-              <View className="flex-row items-center gap-2 rounded-xl bg-primary-soft px-3 py-2.5">
-                <Icon as={CalendarIcon} size={15} className="text-primary-soft-foreground" />
-                <Text
-                  numberOfLines={1}
-                  className="flex-1 text-[13px] font-semibold text-primary-soft-foreground"
-                >
-                  {`이 일정으로 기록해요: ${eventTitle}`}
-                </Text>
-                <Pressable
-                  onPress={() => setDismissedTitle(initialTitle)}
-                  accessibilityRole="button"
-                  accessibilityLabel="일정 연결 해제"
-                  hitSlop={8}
-                >
-                  <Icon as={XIcon} size={14} className="text-primary-soft-foreground" />
-                </Pressable>
-              </View>
-            ) : null}
+            <EventLink linked={eventTitle} choices={nearbyEvents} onPick={setEventPick} />
             <Button size="lg" onPress={() => begin(() => void start())}>
               <Icon as={MicIcon} size={18} className="text-primary-foreground" />
               <Text>말하기 시작</Text>

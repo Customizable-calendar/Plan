@@ -161,6 +161,33 @@ export function pickNearbyEventTitles(
   return out;
 }
 
+/**
+ * 지금 녹음하는 일정 하나를 골라요. 진행 중인 일정(나중에 시작한 것 먼저), 없으면 leadMs 안에 시작할 일정.
+ * 종일 일정은 회의가 아니라서 빼요. 노트 제목과 "이 일정으로 기록해요" 칸에 써요.
+ */
+export function pickCurrentEventTitle(
+  events: readonly NearbyEventCandidate[],
+  nowMs: number,
+  leadMs = 15 * 60_000,
+): string | undefined {
+  let live: { title: string; start: number } | undefined;
+  let soon: { title: string; start: number } | undefined;
+  for (const ev of events) {
+    const title = ev.title.trim();
+    if (!title || !ev.startAt || ev.allDay) continue;
+    const start = Date.parse(ev.startAt);
+    if (!Number.isFinite(start)) continue;
+    const parsedEnd = ev.endAt ? Date.parse(ev.endAt) : NaN;
+    const end = Number.isFinite(parsedEnd) && parsedEnd > start ? parsedEnd : start + 60 * 60_000;
+    if (nowMs >= start && nowMs < end) {
+      if (!live || start > live.start) live = { title, start };
+    } else if (start > nowMs && start - nowMs <= leadMs) {
+      if (!soon || start < soon.start) soon = { title, start };
+    }
+  }
+  return (live ?? soon)?.title;
+}
+
 const GENERIC_DOC_WORDS = new Set([
   '업무일지',
   '회의록',
