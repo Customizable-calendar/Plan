@@ -36,13 +36,11 @@ const WAYS: {
 
 interface Props {
   visible: boolean;
-  /** 미완성 세션에서 열면 시트 제목 아래에 메모 첫 줄을 보여줘요. */
-  memo?: string;
   onPick: (way: NewSessionWay) => void;
   onClose: () => void;
 }
 
-export function NewSessionSheet({ visible, memo, onPick, onClose }: Props) {
+export function NewSessionSheet({ visible, onPick, onClose }: Props) {
   const insets = useSafeAreaInsets();
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
@@ -59,11 +57,6 @@ export function NewSessionSheet({ visible, memo, onPick, onClose }: Props) {
             <Text className="text-sm text-muted-foreground">닫기</Text>
           </Pressable>
         </View>
-        {memo ? (
-          <Text className="px-5 pb-2 text-[13px] text-muted-foreground" numberOfLines={2}>
-            {memo}
-          </Text>
-        ) : null}
         <View className="gap-2 px-5 pb-2">
           {WAYS.map((w) => (
             <Pressable

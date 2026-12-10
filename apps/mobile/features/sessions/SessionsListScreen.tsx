@@ -336,7 +336,6 @@ export function SessionsListScreen() {
 
       <NewSessionSheet
         visible={choosing !== null}
-        memo={choosing?.draft ? (choosing.draft.source?.text ?? choosing.draft.title) : undefined}
         onPick={startWith}
         onClose={() => setChoosing(null)}
       />

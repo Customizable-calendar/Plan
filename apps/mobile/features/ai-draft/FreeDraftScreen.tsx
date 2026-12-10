@@ -2,7 +2,7 @@ import { type Template, templates } from '@noteapp/shared';
 import { AiNotice, Button, DaySectionTitle, Icon, ScrollChips, Text } from '@noteapp/ui';
 import { router } from 'expo-router';
 import { RotateCcwIcon } from 'lucide-react-native';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -21,7 +21,7 @@ import { buildReviseRequest, REVISE_PRESETS } from './prompt';
 
 // 세션에서 고르는 AI 초안. 줄글로 막 쓰면 AI가 양식을 골라 그 양식의 초안을 써요(./free.ts).
 // 고른 양식은 칩에서 바꿀 수 있고, 대화형 다시 쓰기로 다듬은 뒤 편집기로 열어요.
-// 미완성 세션에서 오면 메모 원문이 처음부터 들어 있고, 편집기로 열 때 그 미완성 세션을 지워요.
+// 미완성 세션에서 오면 메모 원문으로 바로 초안을 써요. 편집기로 열 때 그 미완성 세션을 지워요.
 
 interface Props {
   /** 미완성 세션에서 왔을 때 그 세션 id. 메모 원문을 칸에 넣고, 편집기로 열면 세션을 지워요. */
@@ -43,31 +43,21 @@ export function FreeDraftScreen({ draftSessionId }: Props) {
 
   const draft = history[history.length - 1] ?? '';
 
-  // 미완성 세션의 메모 원문을 칸에 넣어요.
-  useEffect(() => {
-    if (!draftSessionId) return;
-    listDraftSessions()
-      .then((list) => {
-        const found = list.find((s) => s.id === draftSessionId);
-        if (found) setText((prev) => prev || (found.source?.text ?? found.title));
-      })
-      .catch(() => {});
-  }, [draftSessionId]);
   const working = busy || saving;
 
   /** 초안을 써요. 양식을 주면 그 양식으로, 안 주면 AI가 먼저 양식을 골라요. */
-  const write = async (chosen?: Template) => {
-    if (!text.trim() || working) return;
+  const write = async (chosen?: Template, source: string = text) => {
+    if (!source.trim() || working) return;
     setBusy(true);
     setError(null);
     try {
       const { provider, sourceLabel: label } = await resolveProvider();
       let next = chosen ?? null;
       if (!next) {
-        const raw = await provider.complete(buildPickTemplateRequest(text, templates));
-        next = parsePickedTemplate(raw, templates) ?? pickByWords(text, templates);
+        const raw = await provider.complete(buildPickTemplateRequest(source, templates));
+        next = parsePickedTemplate(raw, templates) ?? pickByWords(source, templates);
       }
-      const body = await provider.complete(buildFreeWriteRequest(next, text));
+      const body = await provider.complete(buildFreeWriteRequest(next, source));
       setTemplate(next);
       setHistory([body.trim()]);
       setSourceLabel(label);
@@ -77,6 +67,24 @@ export function FreeDraftScreen({ draftSessionId }: Props) {
       setBusy(false);
     }
   };
+
+  // 미완성 세션에서 오면 메모 원문을 칸에 넣고 바로 한 번 써요. 버튼을 한 번 더 누르지 않아도 돼요.
+  const started = useRef(false);
+  useEffect(() => {
+    if (!draftSessionId || started.current) return;
+    started.current = true;
+    listDraftSessions()
+      .then((list) => {
+        const found = list.find((s) => s.id === draftSessionId);
+        const memo = found ? (found.source?.text ?? found.title) : '';
+        if (!memo.trim()) return;
+        setText(memo);
+        void write(undefined, memo);
+      })
+      .catch(() => {});
+    // 처음 한 번만 돌아요.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draftSessionId]);
 
   const revise = async (instruction: string) => {
     if (!template || !draft || !instruction.trim() || working) return;
