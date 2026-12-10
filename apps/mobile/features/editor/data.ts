@@ -162,9 +162,9 @@ export async function listPhotos(): Promise<Photo[]> {
 /**
  * 사진 한 장을 올려요. 순서: 줄이기, files에 '올리는 중'으로 적기, 저장소에 올리기, '다 올림'으로 바꾸기.
  * 먼저 적어 두기 때문에 다른 기기 사진함에도 올리는 중인 칸이 바로 생겨요.
- * 중간에 실패하면 적어 둔 줄과 올린 파일을 지워요.
+ * 중간에 실패하면 적어 둔 줄과 올린 파일을 지워요. 다 올리면 files id를 돌려줘요(막 쓰기 메모가 사진 줄에 써요).
  */
-export async function uploadPhoto(image: PickedImage): Promise<void> {
+export async function uploadPhoto(image: PickedImage): Promise<string> {
   const supabase = getSupabase();
   const { data } = await supabase.auth.getSession();
   const userId = data.session?.user.id;
@@ -198,6 +198,7 @@ export async function uploadPhoto(image: PickedImage): Promise<void> {
     ]);
     const done = await supabase.from('files').update({ status: 'ready' }).eq('id', id);
     if (done.error) throw new Error(done.error.message);
+    return id;
   } catch (error) {
     await supabase.from('files').delete().eq('id', id);
     await Promise.allSettled([
@@ -274,6 +275,18 @@ export async function fileUrl(fileId: string): Promise<string> {
   if (error) throw new Error(`파일을 찾지 못했어요. (${error.message})`);
   if (!data) throw new Error('파일을 찾지 못했어요. 지워졌거나 다른 계정의 파일이에요.');
   return signedUrl(toFileMeta(data as FileRow).key);
+}
+
+/** 사진의 작은 그림 주소(서명된 URL). 막 쓰기 메모 기록에서 사진을 작게 보여줄 때 써요. */
+export async function photoThumbUrl(fileId: string): Promise<string> {
+  const { data, error } = await getSupabase()
+    .from('files')
+    .select('*')
+    .eq('id', fileId)
+    .maybeSingle();
+  if (error || !data) throw new Error('사진을 찾지 못했어요.');
+  const file = toFileMeta(data as FileRow);
+  return signedUrl(file.thumbnailKey ?? file.key);
 }
 
 /** 붙인 파일의 내용. 붙인 PDF에서 글을 다시 뽑을 때 써요. */
