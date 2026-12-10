@@ -108,11 +108,22 @@ function hintBlock(found: Card[]): string {
 }
 
 /** 메모를 일정으로 정리해 달라는 요청 */
-export function buildOrganizeRequest(memo: string, found: Card[]): AiRequest {
+export function buildOrganizeRequest(
+  memo: string,
+  found: Card[],
+  /** 회의록 같은 세션 문서에서 왔으면 true. 앞으로 할 일만 뽑게 해요. */
+  fromDocument = false,
+): AiRequest {
   return {
     system: [
       '당신은 사용자가 막 쓴 메모를 캘린더 일정으로 정리하는 일정 정리 도우미예요.',
       ...RULES,
+      ...(fromDocument
+        ? [
+            '이 글은 회의록 같은 정리된 문서예요. 이미 끝난 일, 논의 내용, 실적은 빼고 앞으로 할 일정과 할 일만 뽑아요.',
+            '담당자가 적혀 있으면 누구랑(who)에 넣어요.',
+          ]
+        : []),
       `오늘은 ${todayInSeoul()}이고 시간대는 Asia/Seoul이에요. "내일", "다음 주 화요일" 같은 말은 이 날짜 기준으로 YYYY-MM-DD로 바꿔요.`,
     ].join('\n'),
     prompt: `메모 원문:\n${memo.trim()}${hintBlock(found)}`,

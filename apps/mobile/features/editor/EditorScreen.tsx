@@ -2,6 +2,7 @@ import type { CalendarEvent, Document, Template } from '@noteapp/shared';
 import { Icon, palette, SaveStatus, Text } from '@noteapp/ui';
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import {
+  CalendarPlusIcon,
   EyeIcon,
   ImageIcon,
   MicIcon,
@@ -217,6 +218,13 @@ export function EditorScreen() {
     setFieldTarget(null);
   }
 
+  // 문서에서 앞으로 할 일정을 찾아 캘린더에 넣는 화면(AI 초안)으로 가요. 지금 쓴 내용을 먼저 저장해요.
+  async function pullSchedules() {
+    if (!doc) return;
+    await saveNow();
+    router.push({ pathname: '/draft', params: { documentId: doc.id } });
+  }
+
   async function saveNow() {
     if (!doc) return;
     await saveDocument(doc);
@@ -375,6 +383,14 @@ export function EditorScreen() {
                   <Icon as={PaperclipIcon} size={20} className="text-foreground" />
                 </Pressable>
               ) : null}
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="일정 뽑기"
+                hitSlop={10}
+                onPress={() => void pullSchedules()}
+              >
+                <Icon as={CalendarPlusIcon} size={20} className="text-foreground" />
+              </Pressable>
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={trayOpen ? '사진함 닫기' : '내 사진함 열기'}

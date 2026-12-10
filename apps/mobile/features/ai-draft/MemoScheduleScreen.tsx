@@ -9,6 +9,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { loadCalendar } from '@/features/calendar';
 import { putCards } from '@/features/cards';
+import { listEditedDocuments } from '@/features/editor';
 import { listNotes } from '@/features/notes';
 import { useThemeColors } from '@/lib/theme';
 
@@ -27,7 +28,8 @@ import {
 import { findSchedulesInMemo, scheduleLabel, toCalendarCard } from './schedule';
 
 // 메모 기록에서 오른쪽으로 넘기면 오는 AI 초안 화면. 글은 쓰지 않고 일정만 정리해요.
-// 메모 원문 -> 정리한 일정(주제별로 묶고 일정마다 키워드) -> 대화형 다시 쓰기 -> 캘린더에 넣기
+// 세션 편집기의 「일정 뽑기」에서도 와요. 이때는 문서(회의록 등) 본문에서 앞으로 할 일정을 찾아요.
+// 원문 -> 정리한 일정(주제별로 묶고 일정마다 키워드) -> 대화형 다시 쓰기 -> 캘린더에 넣기
 // 정리는 ./organize.ts, 키워드 보관은 ./keywords.ts에 있어요.
 
 interface Memo {
@@ -36,7 +38,27 @@ interface Memo {
   found: Card[];
 }
 
-export function MemoScheduleScreen({ noteId }: { noteId: string }) {
+/**
+ * 세션 문서 본문을 일정 찾기용 글로 바꿔요. 섹션 제목(#)과 양식이 깔아 둔 빈 줄("- 없음")은 빼요.
+ * 섹션 제목("할 일", "남은 질문")을 할 일 하나로 잘못 읽어서예요.
+ * 문서 제목도 넣지 않아요. 저장한 날짜로 붙는 제목(예: 회의록 12/10)을 일정으로 잘못 읽어서예요.
+ */
+function documentText(body: string): string {
+  return body
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith('#') && !/^[-*]\s*없음$/.test(line))
+    .join('\n');
+}
+
+interface Props {
+  /** 막 쓰기 메모에서 왔을 때 */
+  noteId?: string;
+  /** 세션 문서에서 왔을 때 */
+  documentId?: string;
+}
+
+export function MemoScheduleScreen({ noteId, documentId }: Props) {
   const insets = useSafeAreaInsets();
   const { colors } = useThemeColors();
   // undefined: 불러오는 중, null: 못 찾음
@@ -57,25 +79,33 @@ export function MemoScheduleScreen({ noteId }: { noteId: string }) {
   const schedules = history[history.length - 1] ?? [];
   const picked = schedules.filter((_, i) => !off.has(i));
   const working = busy || revising || saving;
+  // 화면 글에 쓰는 이름: 메모에서 왔는지 문서에서 왔는지
+  const what = documentId ? '문서' : '메모';
 
   useEffect(() => {
     let alive = true;
     void (async () => {
-      const note = (await listNotes()).find((n) => n.id === noteId);
+      let note: { id: string; text: string; createdAt: string } | undefined;
+      if (documentId) {
+        const doc = (await listEditedDocuments()).find((d) => d.id === documentId);
+        if (doc) note = { id: doc.id, text: documentText(doc.body), createdAt: doc.updatedAt };
+      } else {
+        note = (await listNotes()).find((n) => n.id === noteId);
+      }
       const found = note ? await findSchedulesInMemo(note) : [];
       if (alive) setMemo(note ? { id: note.id, text: note.text, found } : null);
     })();
     return () => {
       alive = false;
     };
-  }, [noteId]);
+  }, [noteId, documentId]);
 
   /** 정리하거나(처음, 다시 정리) 고쳐요(대화형 다시 쓰기). 고칠 때만 instruction이 있어요. */
   const run = async (instruction?: string) => {
     if (!memo || working) return;
     const request = instruction
       ? buildReviseScheduleRequest(memo.text, schedules, instruction)
-      : buildOrganizeRequest(memo.text, memo.found);
+      : buildOrganizeRequest(memo.text, memo.found, Boolean(documentId));
     const setWorking = instruction ? setRevising : setBusy;
     setWorking(true);
     setError(null);
@@ -159,11 +189,17 @@ export function MemoScheduleScreen({ noteId }: { noteId: string }) {
         keyboardShouldPersistTaps="handled"
       >
         <View className="gap-2">
-          <DaySectionTitle label="메모" />
-          <Text className="rounded-xl bg-muted/60 p-3.5 text-sm leading-6 text-foreground">
+          <DaySectionTitle label={what} />
+          <Text
+            className="rounded-xl bg-muted/60 p-3.5 text-sm leading-6 text-foreground"
+            numberOfLines={documentId ? 6 : undefined}
+          >
             {memo === undefined
-              ? '메모를 불러오는 중'
-              : (memo?.text ?? '메모를 찾을 수 없어요. 휴지통이나 세션으로 옮겼을 수 있어요.')}
+              ? `${what}를 불러오는 중`
+              : (memo?.text ??
+                (documentId
+                  ? '문서를 찾을 수 없어요. 지웠을 수 있어요.'
+                  : '메모를 찾을 수 없어요. 휴지통이나 세션으로 옮겼을 수 있어요.'))}
           </Text>
         </View>
 
@@ -190,13 +226,13 @@ export function MemoScheduleScreen({ noteId }: { noteId: string }) {
           {busy ? (
             <View className="flex-row items-center gap-2 py-3">
               <ActivityIndicator color={colors.mutedForeground} />
-              <Text className="text-sm text-muted-foreground">메모에서 일정을 정리하는 중</Text>
+              <Text className="text-sm text-muted-foreground">{what}에서 일정을 정리하는 중</Text>
             </View>
           ) : null}
 
           {!busy && history.length > 0 && schedules.length === 0 ? (
             <Text className="text-sm text-muted-foreground">
-              메모에서 일정이나 할 일을 찾지 못했어요.
+              {what}에서 일정이나 할 일을 찾지 못했어요.
             </Text>
           ) : null}
 
