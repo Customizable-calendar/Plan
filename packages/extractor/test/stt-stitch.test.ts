@@ -5,6 +5,7 @@ import {
   dedupeBoundaryOverlap,
   extractCorrectedWords,
   extractPersonalVocabulary,
+  pickCurrentEventTitle,
   pickNearbyEventTitles,
 } from '../src';
 
@@ -121,5 +122,51 @@ describe('extractCorrectedWords', () => {
     expect(extractCorrectedWords('오르카 짱 데모 준비해요.', '오르카짱 데모 준비해요.')).toEqual([
       '오르카짱',
     ]);
+  });
+});
+
+describe('pickCurrentEventTitle', () => {
+  const now = Date.parse('2026-12-10T05:00:00Z');
+  const at = (min: number) => new Date(now + min * 60_000).toISOString();
+
+  it('진행 중인 일정을 고르고, 겹치면 나중에 시작한 것을 골라요', () => {
+    expect(
+      pickCurrentEventTitle(
+        [
+          { title: '오전 워크숍', startAt: at(-120), endAt: at(60) },
+          { title: '주간 회의', startAt: at(-10), endAt: at(50) },
+        ],
+        now,
+      ),
+    ).toBe('주간 회의');
+  });
+
+  it('진행 중이 없으면 15분 안에 시작할 일정을 골라요', () => {
+    expect(
+      pickCurrentEventTitle(
+        [
+          { title: '점심', startAt: at(40), endAt: at(100) },
+          { title: '고객 미팅', startAt: at(10), endAt: at(70) },
+        ],
+        now,
+      ),
+    ).toBe('고객 미팅');
+  });
+
+  it('종일 일정, 끝난 일정, 먼 일정은 고르지 않아요', () => {
+    expect(
+      pickCurrentEventTitle(
+        [
+          { title: '휴가', startAt: at(-300), endAt: at(600), allDay: true },
+          { title: '끝난 회의', startAt: at(-90), endAt: at(-5) },
+          { title: '저녁', startAt: at(120) },
+        ],
+        now,
+      ),
+    ).toBeUndefined();
+  });
+
+  it('끝 시각이 없으면 1시간짜리로 봐요', () => {
+    expect(pickCurrentEventTitle([{ title: '면담', startAt: at(-30) }], now)).toBe('면담');
   });
 });
