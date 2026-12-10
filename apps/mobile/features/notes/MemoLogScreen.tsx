@@ -8,6 +8,8 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { formatTime } from './format';
 import { formatClock, formatDay, groupByDay } from './log';
+import { MemoPhotos } from './MemoPhotos';
+import { splitMemoPhotos } from './photos';
 import { SwipeRow } from './SwipeRow';
 import {
   Avatar,
@@ -176,7 +178,7 @@ function ImportantSection({ notes, onRemove }: { notes: Note[]; onRemove: (id: s
             className="flex-row items-start gap-2 rounded-lg border border-border bg-card p-3"
           >
             <View className="flex-1 gap-1">
-              <Text className="text-[15px] leading-6 text-card-foreground">{note.text}</Text>
+              <MemoBody note={note} className="text-[15px] leading-6 text-card-foreground" />
               <Text className="text-[11px] text-muted-foreground">
                 {formatTime(note.createdAt)}
               </Text>
@@ -327,13 +329,13 @@ function LogBubble({
         onPress={onPress}
         delayLongPress={400}
         accessibilityRole="button"
-        accessibilityLabel={note.text}
+        accessibilityLabel={splitMemoPhotos(note.text).text || '사진 메모'}
         accessibilityHint="꾹 누르면 리마인드, 공동 작업자, 해시태그 같은 설정 아이콘이 나와요"
         className={`max-w-[80%] shrink gap-1.5 rounded-2xl rounded-br-sm bg-bubble-user px-3.5 py-2.5 active:opacity-80 ${
           active ? 'border-2 border-ring' : ''
         }`}
       >
-        <Text className="text-[15px] leading-6 text-bubble-user-foreground">{note.text}</Text>
+        <MemoBody note={note} className="text-[15px] leading-6 text-bubble-user-foreground" />
         {note.tags?.length ? (
           <Text className="text-[13px] font-semibold text-bubble-user-foreground">
             {note.tags.join(' ')}
@@ -349,5 +351,16 @@ function LogBubble({
         ) : null}
       </Pressable>
     </View>
+  );
+}
+
+/** 메모 글과 붙인 사진. 사진 줄은 글에서 떼고 작은 사진으로 보여줘요(./photos.ts). */
+function MemoBody({ note, className }: { note: Note; className: string }) {
+  const { text, photoIds } = splitMemoPhotos(note.text);
+  return (
+    <>
+      {text ? <Text className={className}>{text}</Text> : null}
+      <MemoPhotos ids={photoIds} />
+    </>
   );
 }

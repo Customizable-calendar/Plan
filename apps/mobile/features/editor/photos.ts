@@ -33,6 +33,16 @@ export async function pickImages(): Promise<PickedImage[]> {
   return result.assets.map((a) => ({ uri: a.uri, width: a.width, height: a.height }));
 }
 
+/** 카메라로 한 장 찍어요. 권한을 거절했거나 취소하면 null이에요. */
+export async function takePhoto(): Promise<PickedImage | null> {
+  const permission = await ImagePicker.requestCameraPermissionsAsync();
+  if (!permission.granted) throw new Error('카메라 권한이 없어요. 설정에서 카메라를 허용해 주세요.');
+  const result = await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 1 });
+  if (result.canceled) return null;
+  const a = result.assets[0];
+  return { uri: a.uri, width: a.width, height: a.height };
+}
+
 /** 본문용 큰 그림과 목록용 작은 그림을 만들어요. */
 export async function shrinkForUpload(image: PickedImage) {
   const [full, thumb] = await Promise.all([

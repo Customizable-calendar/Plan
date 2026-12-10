@@ -10,7 +10,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { loadCalendar } from '@/features/calendar';
 import { putCards } from '@/features/cards';
 import { listEditedDocuments } from '@/features/editor';
-import { listNotes } from '@/features/notes';
+import { listNotes, splitMemoPhotos } from '@/features/notes';
 import { useThemeColors } from '@/lib/theme';
 
 import { resolveProvider } from './data';
@@ -92,6 +92,8 @@ export function MemoScheduleScreen({ noteId, documentId }: Props) {
       } else {
         note = (await listNotes()).find((n) => n.id === noteId);
       }
+      // 사진 줄(메모에 붙인 사진, 문서의 사진)은 빼고 글만 정리해요.
+      if (note) note = { ...note, text: splitMemoPhotos(note.text).text };
       const found = note ? await findSchedulesInMemo(note) : [];
       if (alive) setMemo(note ? { id: note.id, text: note.text, found } : null);
     })();
