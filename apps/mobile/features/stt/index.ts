@@ -17,6 +17,7 @@ export {
   type SttSegment,
 } from './engine';
 export { SttError } from './errors';
+export { listSttNotes } from './notes';
 export { isDownloaded, MODELS, type SttModel } from './models';
 
 export const feature = defineFeature({

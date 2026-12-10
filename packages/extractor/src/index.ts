@@ -37,6 +37,12 @@ export {
   toTimedText,
   type TimedText,
 } from './transcript';
+export {
+  findInTranscript,
+  type TranscriptHit,
+  type TranscriptMark,
+  transcriptDocBody,
+} from './transcript-doc';
 
 export interface ExtractOptions {
   /** "내일", "다음 주" 같은 표현을 계산할 기준 시각 */
