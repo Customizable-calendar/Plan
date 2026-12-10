@@ -7,6 +7,8 @@ import { RecentDocs } from './RecentDocs';
 export { SessionsListScreen } from './SessionsListScreen';
 // 막 쓰기(notes)가 기록을 오른쪽으로 넘기면 불러요.
 export { createDraftSession } from './data';
+// AI 초안(ai-draft)이 미완성 세션의 메모를 읽고, 문서로 만든 뒤 지울 때 불러요.
+export { listDraftSessions, removeDraftSession } from './data';
 
 // 세션은 왼쪽 메뉴 세션 섹션에서, 최근 문서는 홈에서 들어가요.
 export const feature = defineFeature({

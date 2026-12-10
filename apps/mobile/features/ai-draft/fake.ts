@@ -1,5 +1,6 @@
 import type { AiProvider, AiRequest } from '@noteapp/ai-client';
 
+import { fakeFreeWrite } from './free-fake';
 import { fakeOrganize } from './organize-fake';
 
 // 오프라인/미리보기용 가짜 AI. 실제 요청 모양을 그대로 받아 초안 생성, 다시 쓰기, 문서 리뷰를 처리해요.
@@ -90,6 +91,10 @@ export const fakeProvider: AiProvider = {
   name: 'claude',
   async complete({ system = '', prompt }: AiRequest) {
     await new Promise((r) => setTimeout(r, 450));
+
+    // 막 쓴 글로 양식 고르기와 초안 쓰기 (./free.ts)
+    const free = fakeFreeWrite(system, prompt);
+    if (free !== null) return free;
 
     // 메모를 일정으로 정리하는 요청 (./organize.ts)
     if (system.includes('일정 정리 도우미')) {
