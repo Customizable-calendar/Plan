@@ -31,6 +31,7 @@ import {
 import { shortDate } from './format';
 import { GROUPS, groupOf } from './groups';
 import { BatchMarkdownExportSheet, DocumentActionsSheet } from './MarkdownActionsSheet';
+import { NewSessionSheet, type NewSessionWay } from './NewSessionSheet';
 import { TemplatePickerModal } from './TemplatePickerModal';
 
 const CATEGORIES: { key: string; value: TemplateCategory | undefined; label: string }[] = [
@@ -49,6 +50,8 @@ export function SessionsListScreen() {
   const [items, setItems] = useState<DocumentItem[] | null>(null);
   const [templates, setTemplates] = useState<Template[]>([]);
   const [picking, setPicking] = useState(false);
+  // 시작 방법 고르기 시트. draft가 있으면 미완성 세션을 이어 쓰는 중이에요.
+  const [choosing, setChoosing] = useState<{ draft?: Session } | null>(null);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [drafts, setDrafts] = useState<Session[]>([]);
   const [completing, setCompleting] = useState<Session | null>(null);
@@ -135,6 +138,23 @@ export function SessionsListScreen() {
     setCompleting(null);
     await removeDraftSession(completing.id);
     router.push({ pathname: '/editor/[id]', params: { id: 'new', templateId: t.id, seed } });
+  };
+
+  // 시작 방법을 고르면: AI 초안은 줄글 화면으로, .md는 파일 고르기로, 템플릿은 양식 고르기 시트로 가요.
+  const startWith = (way: NewSessionWay) => {
+    const draft = choosing?.draft;
+    setChoosing(null);
+    if (way === 'ai') {
+      router.push({
+        pathname: '/draft',
+        params: draft ? { mode: 'free', draftSessionId: draft.id } : { mode: 'free' },
+      });
+    } else if (way === 'markdown') {
+      void handleImportMarkdown();
+    } else {
+      // 시트 두 개가 한꺼번에 뜨지 않게, 앞 시트가 내려간 뒤에 열어요(iOS).
+      setTimeout(() => (draft ? setCompleting(draft) : setPicking(true)), 300);
+    }
   };
 
   const confirmRemoveDraft = async () => {
@@ -269,7 +289,7 @@ export function SessionsListScreen() {
                 {index > 0 ? <View className="h-px bg-border" /> : null}
                 <DraftRow
                   session={d}
-                  onPick={() => setCompleting(d)}
+                  onPick={() => setChoosing({ draft: d })}
                   onRemove={() => setRemovingDraft(d)}
                 />
               </View>
@@ -306,7 +326,7 @@ export function SessionsListScreen() {
 
       <Pressable
         accessibilityRole="button"
-        onPress={() => setPicking(true)}
+        onPress={() => setChoosing({})}
         className="absolute right-5 h-14 flex-row items-center gap-2 rounded-full bg-primary px-5 shadow-lg active:opacity-80"
         style={{ bottom: insets.bottom + 16 }}
       >
@@ -314,6 +334,11 @@ export function SessionsListScreen() {
         <Text className="text-base font-bold text-primary-foreground">새 세션</Text>
       </Pressable>
 
+      <NewSessionSheet
+        visible={choosing !== null}
+        onPick={startWith}
+        onClose={() => setChoosing(null)}
+      />
       <TemplatePickerModal
         visible={picking}
         templates={templates}
