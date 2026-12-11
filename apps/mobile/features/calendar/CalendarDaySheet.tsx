@@ -23,7 +23,15 @@ import {
   XIcon,
 } from 'lucide-react-native';
 import { useMemo, useState } from 'react';
-import { Modal, Pressable, ScrollView, View } from 'react-native';
+import {
+  Keyboard,
+  KeyboardAvoidingView,
+  Modal,
+  Platform,
+  Pressable,
+  ScrollView,
+  View,
+} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { HiddenTagDisclosure } from './HiddenTagDisclosure';
@@ -51,6 +59,7 @@ import {
   MAX_EVENT_TITLE_LENGTH,
   overlaps,
   parseEventFormDefaults,
+  resolveEndDurationMinutes,
   shiftDay,
   splitTitleAndTags,
   suggestSlotsAcrossDays,
@@ -191,6 +200,7 @@ export function CalendarDaySheet({
   const [allDay, setAllDay] = useState(() =>
     initialEditEvent?.id.startsWith('card-event:') ? false : (initialForm?.allDay ?? false),
   );
+  const [allDaySpanDays, setAllDaySpanDays] = useState(() => initialForm?.allDaySpanDays ?? 1);
   const [selectedHour, setSelectedHour] = useState(
     () => initialForm?.startHour ?? initialHour ?? 9,
   );
@@ -445,6 +455,7 @@ export function CalendarDaySheet({
     setFormDay(defaults.day);
     setTitle(defaults.title);
     setAllDay(ev.id.startsWith('card-event:') ? false : defaults.allDay);
+    setAllDaySpanDays(defaults.allDaySpanDays);
     setSelectedHour(defaults.startHour);
     setSelectedMinute(defaults.startMinute);
     setDurationMinutes(defaults.durationMinutes);
@@ -460,6 +471,7 @@ export function CalendarDaySheet({
     setFormDay(day);
     setTitle('');
     setAllDay(false);
+    setAllDaySpanDays(1);
     setSelectedHour(targetHour);
     setSelectedMinute(0);
     setDurationMinutes(targetDuration);
@@ -486,6 +498,7 @@ export function CalendarDaySheet({
   }
 
   async function handleSaveEvent() {
+    Keyboard.dismiss();
     const trimmed = title.trim();
     if (!trimmed) {
       setError('일정 제목을 입력해 주세요.');
@@ -506,7 +519,7 @@ export function CalendarDaySheet({
             `${formDay}T${pad2(selectedHour)}:${pad2(selectedMinute)}:00+09:00`,
           ).toISOString();
       const endAt = effectiveAllDay
-        ? new Date(`${shiftDay(formDay, 1)}T00:00:00+09:00`).toISOString()
+        ? new Date(`${shiftDay(formDay, allDaySpanDays)}T00:00:00+09:00`).toISOString()
         : new Date(Date.parse(startAt) + durationMinutes * 60000).toISOString();
       const savedTargetDay = formDay;
       const wasEditing = editingEvent !== null;
@@ -552,7 +565,10 @@ export function CalendarDaySheet({
 
   return (
     <Modal visible transparent animationType="slide" onRequestClose={onClose}>
-      <View className="flex-1 justify-end">
+      <KeyboardAvoidingView
+        behavior={Platform.OS === 'web' ? undefined : 'padding'}
+        className="flex-1 justify-end"
+      >
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="날짜 상세 시트 닫기"
@@ -562,7 +578,7 @@ export function CalendarDaySheet({
           <Scrim />
         </Pressable>
 
-        <BottomSheet className="mx-auto max-h-[90%] w-full max-w-[640px]">
+        <BottomSheet className="mx-auto max-h-[90%] w-full max-w-[640px] overflow-hidden">
           <View className="flex-row items-center justify-between gap-2">
             <View className="flex-row items-center gap-1">
               <Pressable
@@ -621,14 +637,19 @@ export function CalendarDaySheet({
             }}
           />
 
-          <ScrollView className="shrink" contentContainerClassName="gap-4 pb-2">
-            {!!error && (
-              <View className="rounded-lg bg-destructive/10 px-3.5 py-2.5">
-                <Text accessibilityRole="alert" className="text-xs font-semibold text-destructive">
-                  {error}
-                </Text>
-              </View>
-            )}
+          {tab === 'agenda' && !!error && (
+            <View className="rounded-lg bg-destructive/10 px-3.5 py-2.5">
+              <Text accessibilityRole="alert" className="text-xs font-semibold text-destructive">
+                {error}
+              </Text>
+            </View>
+          )}
+
+          <ScrollView
+            className="min-h-0 shrink"
+            keyboardShouldPersistTaps="handled"
+            contentContainerClassName="gap-4 pb-2"
+          >
             {!!notice && (
               <View className="rounded-lg bg-task-soft px-3.5 py-2.5">
                 <Text className="text-xs font-semibold text-task">{notice}</Text>
@@ -939,6 +960,8 @@ export function CalendarDaySheet({
                   <Input
                     value={title}
                     maxLength={MAX_EVENT_TITLE_LENGTH}
+                    returnKeyType="done"
+                    onSubmitEditing={() => Keyboard.dismiss()}
                     onChangeText={(text) => {
                       setTitle(text);
                       if (error) setError('');
@@ -1086,8 +1109,10 @@ export function CalendarDaySheet({
                       {openPicker === 'end' ? (
                         <View className="pb-3">
                           <TimeWheel
-                            minutes={Math.min(endMinutes, 23 * 60 + 55)}
-                            onChange={(m) => setDurationMinutes(Math.max(5, m - startMinutes))}
+                            minutes={endMinutes % (24 * 60)}
+                            onChange={(m) =>
+                              setDurationMinutes(resolveEndDurationMinutes(startMinutes, m))
+                            }
                           />
                         </View>
                       ) : null}
@@ -1120,6 +1145,14 @@ export function CalendarDaySheet({
               </View>
             )}
           </ScrollView>
+
+          {tab === 'add' && !!error && (
+            <View className="rounded-lg bg-destructive/10 px-3.5 py-2.5">
+              <Text accessibilityRole="alert" className="text-xs font-semibold text-destructive">
+                {error}
+              </Text>
+            </View>
+          )}
 
           {tab === 'add' ? (
             <View className="flex-row items-center gap-2 border-t border-border pt-3">
@@ -1167,7 +1200,7 @@ export function CalendarDaySheet({
           {/* 갤럭시 아래 버튼 줄에 저장 버튼이 가려지지 않게 그만큼 띄워요 */}
           <View style={{ height: insets.bottom }} />
         </BottomSheet>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }

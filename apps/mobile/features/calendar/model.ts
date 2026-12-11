@@ -984,19 +984,31 @@ export interface EventFormDefaults {
   day: string;
   title: string;
   allDay: boolean;
+  allDaySpanDays: number;
   startHour: number;
   startMinute: number;
   durationMinutes: number;
 }
 
+const DAY_MINUTES = 24 * 60;
+const OVERNIGHT_WRAP_MAX_MINUTES = 12 * 60;
+
 /** 기존 일정을 서울 시간대(+09:00) 기준 일정 수정 폼의 초기값으로 변환해요. */
 export function parseEventFormDefaults(event: CalendarEvent): EventFormDefaults {
   const eventDay = dayKey(event.startAt);
   if (event.allDay) {
+    const endDay = dayKey(event.endAt);
+    const startMidnight = Date.parse(`${eventDay}T00:00:00+09:00`);
+    const endMidnight = Date.parse(`${endDay}T00:00:00+09:00`);
+    const rawSpan =
+      Number.isFinite(startMidnight) && Number.isFinite(endMidnight)
+        ? Math.round((endMidnight - startMidnight) / 86400000)
+        : 1;
     return {
       day: eventDay,
       title: event.title,
       allDay: true,
+      allDaySpanDays: Math.max(1, rawSpan),
       startHour: 9,
       startMinute: 0,
       durationMinutes: 60,
@@ -1009,15 +1021,26 @@ export function parseEventFormDefaults(event: CalendarEvent): EventFormDefaults 
   const startMinute = Number.isFinite(parsedMinute) ? parsedMinute : 0;
   const diffMinutes = Math.round((Date.parse(event.endAt) - Date.parse(event.startAt)) / 60000);
   const durationMinutes =
-    Number.isFinite(diffMinutes) && diffMinutes >= 5 ? Math.min(diffMinutes, 24 * 60) : 60;
+    Number.isFinite(diffMinutes) && diffMinutes >= 5 ? Math.min(diffMinutes, DAY_MINUTES) : 60;
   return {
     day: eventDay,
     title: event.title,
     allDay: false,
+    allDaySpanDays: 1,
     startHour,
     startMinute,
     durationMinutes,
   };
+}
+
+/** 시작 시각과 종료 휠 시각(0~1435분)으로 일정 길이(분)를 계산해요. 자정을 넘는 야간 일정은 다음 날로 자연스럽게 이어줘요. */
+export function resolveEndDurationMinutes(startMinutes: number, endClockMinutes: number): number {
+  const normStart = ((Math.round(startMinutes) % DAY_MINUTES) + DAY_MINUTES) % DAY_MINUTES;
+  const normEnd = ((Math.round(endClockMinutes) % DAY_MINUTES) + DAY_MINUTES) % DAY_MINUTES;
+  if (normEnd > normStart) return normEnd - normStart;
+  if (normEnd === normStart) return 5;
+  const wrapped = normEnd + DAY_MINUTES - normStart;
+  return wrapped <= OVERNIGHT_WRAP_MAX_MINUTES ? wrapped : 5;
 }
 
 /** 수정 중인 일정(excludeId)을 빼고 다른 일정이나 시간 잡은 할 일과 겹치는지 확인해요. */

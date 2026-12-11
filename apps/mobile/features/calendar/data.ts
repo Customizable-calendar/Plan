@@ -472,15 +472,24 @@ export async function listCalendarTasks(): Promise<Card[]> {
   if (state.error) throw new Error(state.error);
   return fromFixture(state.tasks);
 }
+/** 진행 중인 이전 loadCalendar 응답이 방금 저장·수정한 상태를 덮어쓰지 못하게 세대를 올려요. */
+function invalidateInFlightLoad(): boolean {
+  const wasLoading = state.loading;
+  loadRequestId += 1;
+  return wasLoading;
+}
+
 export async function confirmTask(id: string): Promise<void> {
   const task = state.tasks.find((item) => item.id === id);
+  const wasLoading = invalidateInFlightLoad();
   if (!isDevDummyMode() && task) {
     await putCards([{ ...task, status: 'confirmed' }]);
   }
   publish({
     ...state,
-    tasks: state.tasks.map((task) => (task.id === id ? { ...task, status: 'confirmed' } : task)),
+    tasks: state.tasks.map((item) => (item.id === id ? { ...item, status: 'confirmed' } : item)),
   });
+  if (wasLoading && !isDevDummyMode()) void loadCalendar({ force: true });
 }
 function validateTaskSlot(task: Card, slot: TimeSlot, options?: { allowPastDue?: boolean }): void {
   if (
@@ -518,12 +527,14 @@ export async function saveTimeSlot(
   const task = state.tasks.find((item) => item.id === id);
   if (!task || task.status !== 'confirmed') throw new Error('먼저 할 일 내용을 확인해 주세요.');
   validateTaskSlot(task, slot, options);
+  const wasLoading = invalidateInFlightLoad();
   const nextTask: Card = { ...task, startAt: slot.startAt, endAt: slot.endAt };
   if (!isDevDummyMode()) await putCards([nextTask]);
   publish({
     ...state,
     tasks: state.tasks.map((item) => (item.id === id ? nextTask : item)),
   });
+  if (wasLoading && !isDevDummyMode()) void loadCalendar({ force: true });
 }
 
 /** 미확인 할 일도 한 번의 선택으로 확인하고 시간대에 바로 배정해요. */
@@ -535,6 +546,7 @@ export async function confirmAndSaveTimeSlot(
   const task = state.tasks.find((item) => item.id === id);
   if (!task) throw new Error('할 일을 찾지 못했어요.');
   validateTaskSlot(task, slot, options);
+  const wasLoading = invalidateInFlightLoad();
   const nextTask: Card = {
     ...task,
     status: 'confirmed',
@@ -546,18 +558,21 @@ export async function confirmAndSaveTimeSlot(
     ...state,
     tasks: state.tasks.map((item) => (item.id === id ? nextTask : item)),
   });
+  if (wasLoading && !isDevDummyMode()) void loadCalendar({ force: true });
 }
 
 /** 할 일에 배정된 시간을 비워 다시 미배정 목록으로 돌려보내요. */
 export async function clearTaskTimeSlot(id: string): Promise<void> {
   const task = state.tasks.find((item) => item.id === id);
   if (!task) return;
+  const wasLoading = invalidateInFlightLoad();
   const nextTask: Card = { ...task, startAt: undefined, endAt: undefined };
   if (!isDevDummyMode()) await putCards([nextTask]);
   publish({
     ...state,
     tasks: state.tasks.map((item) => (item.id === id ? nextTask : item)),
   });
+  if (wasLoading && !isDevDummyMode()) void loadCalendar({ force: true });
 }
 
 const CARD_EVENT_PREFIX = 'card-event:';
@@ -575,6 +590,7 @@ export async function saveCalendarEvent(event: CalendarEvent): Promise<void> {
     title: validatedTitle,
     allDay: isCardEvent ? false : event.allDay,
   };
+  const wasLoading = invalidateInFlightLoad();
   if (!isDevDummyMode()) {
     if (isCardEvent) {
       // 메모 카드에서 가져온 일정은 calendar_events에 중복 저장하지 않고 원본 카드를 수정해요.
@@ -608,12 +624,14 @@ export async function saveCalendarEvent(event: CalendarEvent): Promise<void> {
     ...state,
     events,
   });
+  if (wasLoading && !isDevDummyMode()) void loadCalendar({ force: true });
 }
 
 export async function deleteCalendarEvent(id: string): Promise<void> {
   if (id.startsWith(CARD_EVENT_PREFIX)) {
     throw new Error('메모에서 가져온 일정은 카드 화면에서 버리기 또는 수정해 주세요.');
   }
+  const wasLoading = invalidateInFlightLoad();
   if (!isDevDummyMode()) await eventTable.remove([id]);
   const events = state.events.filter((item) => item.id !== id);
   updateCalendarTagCorpus([...events, ...state.tasks]);
@@ -621,4 +639,5 @@ export async function deleteCalendarEvent(id: string): Promise<void> {
     ...state,
     events,
   });
+  if (wasLoading && !isDevDummyMode()) void loadCalendar({ force: true });
 }

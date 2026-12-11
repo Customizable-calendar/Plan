@@ -50,6 +50,7 @@ import {
   MAX_EVENT_TITLE_LENGTH,
   overlaps,
   parseEventFormDefaults,
+  resolveEndDurationMinutes,
   shiftDay,
   splitTitleAndTags,
   suggestSlots as calculateSlots,
@@ -1336,6 +1337,7 @@ test('parseEventFormDefaults는 기존 일정을 서울 시간대 기준 수정 
     day: '2026-12-09',
     title: '스프린트 리뷰 #업무',
     allDay: false,
+    allDaySpanDays: 1,
     startHour: 14,
     startMinute: 30,
     durationMinutes: 90,
@@ -1356,10 +1358,35 @@ test('parseEventFormDefaults는 기존 일정을 서울 시간대 기준 수정 
     day: '2026-12-10',
     title: '휴가',
     allDay: true,
+    allDaySpanDays: 1,
     startHour: 9,
     startMinute: 0,
     durationMinutes: 60,
   });
+
+  // 여러 날 종일 일정은 수정 시 원래 일수(3일)를 유지해요.
+  const multiDayAllDay = {
+    id: 'ev-3',
+    calendarId: '내 캘린더',
+    title: '해외 워크숍',
+    startAt: '2026-12-09T15:00:00.000Z',
+    endAt: '2026-12-12T15:00:00.000Z',
+    allDay: true,
+    timezone: 'Asia/Seoul',
+    source: 'google',
+  };
+  assert.equal(parseEventFormDefaults(multiDayAllDay).allDaySpanDays, 3);
+});
+
+test('resolveEndDurationMinutes는 자정 넘김 야간 종료 시각은 다음 날로 잇고 주간 역전은 5분으로 방어해요', () => {
+  // 같은 날 정상 종료: 09:00 -> 10:30 = 90분
+  assert.equal(resolveEndDurationMinutes(9 * 60, 10 * 60 + 30), 90);
+  // 자정 넘김: 23:30 -> 00:30 = 60분, 22:00 -> 02:00 = 240분
+  assert.equal(resolveEndDurationMinutes(23 * 60 + 30, 30), 60);
+  assert.equal(resolveEndDurationMinutes(22 * 60, 2 * 60), 240);
+  // 시작 시각과 같거나 주간에 시작 시각보다 앞선 값을 고르면 최소 5분으로 보정해요.
+  assert.equal(resolveEndDurationMinutes(10 * 60, 10 * 60), 5);
+  assert.equal(resolveEndDurationMinutes(10 * 60, 9 * 60), 5);
 });
 
 test('hasEventOverlap은 수정 중인 자기 자신(excludeId)과 종일 일정을 제외하고 겹침을 판정해요', () => {

@@ -977,7 +977,7 @@ export function CalendarScreen() {
           accessibilityRole="button"
           accessibilityLabel="새 일정 추가"
           onPress={() => openDaySheet(day, undefined, 'add')}
-          className="absolute right-5"
+          className="absolute right-5 z-20"
           style={{ bottom: insets.bottom + 20 }}
         >
           <Fab icon={PlusIcon} size={52} />
