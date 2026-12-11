@@ -52,6 +52,8 @@ export interface DocumentItem {
 export interface DocumentFilter {
   /** 없으면 전체 */
   category?: TemplateCategory;
+  /** 선택한 해시태그로 좁혀요. 예: '#업무일지' */
+  tag?: string;
   /** 제목, 본문, 태그에서 찾아요. 대소문자는 가리지 않아요. */
   query?: string;
 }
@@ -64,6 +66,7 @@ export async function deleteDocument(id: string): Promise<void> {
 /** 작성한 문서 목록. 최근에 고친 문서가 위로 와요. 이번에 편집기에서 고친 문서도 합쳐요. */
 export async function listDocuments(filter: DocumentFilter = {}): Promise<DocumentItem[]> {
   const q = filter.query?.trim().toLowerCase() ?? '';
+  const tagFilter = filter.tag?.trim().toLowerCase();
   const items = (await listAllDocuments())
     .map((document) => ({
       document,
@@ -71,8 +74,18 @@ export async function listDocuments(filter: DocumentFilter = {}): Promise<Docume
     }))
     .filter(({ template }) => !filter.category || template?.category === filter.category)
     .filter(({ document, template }) => {
+      if (!tagFilter) return true;
+      const allTags = [...(document.tags ?? []), ...(template?.tags ?? [])];
+      return allTags.some((tag) => tag.toLowerCase() === tagFilter);
+    })
+    .filter(({ document, template }) => {
       if (!q) return true;
-      const haystack = [document.title, document.body, ...(template?.tags ?? [])].join('\n');
+      const haystack = [
+        document.title,
+        document.body,
+        ...(document.tags ?? []),
+        ...(template?.tags ?? []),
+      ].join('\n');
       return haystack.toLowerCase().includes(q);
     });
 

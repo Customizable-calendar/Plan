@@ -83,6 +83,12 @@ describe('serializeMarkdownDocument & parseMarkdownFile', () => {
     expect(parsed.templateId).toBe('work-log');
     expect(parsed.createdAt).toBe(doc.createdAt);
     expect(parsed.updatedAt).toBe(doc.updatedAt);
+
+    const taggedMd = serializeMarkdownDocument({ ...doc, tags: ['#업무일지', '#스프린트'] });
+    const parsedTagged = parseMarkdownFile(taggedMd, '업무일지.md', {
+      knownTemplateIds: ['work-log'],
+    });
+    expect(parsedTagged.tags).toEqual(['업무일지', '스프린트']);
   });
 
   it('frontmatter 없이 내보내면 순수 마크다운만 만든다', () => {

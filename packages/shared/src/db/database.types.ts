@@ -77,28 +77,28 @@ export type Database = {
                   ]
                 },"docs_documents": {
                   Row: {
-                    "body": string,"card_ids": (string)[],"created_at": string,"id": string,"template_id": string,"title": string,"updated_at": string,"user_id": string
+                    "body": string,"card_ids": (string)[],"created_at": string,"id": string,"tags": (string)[],"template_id": string,"title": string,"updated_at": string,"user_id": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "body"?: string,"card_ids"?: (string)[],"created_at"?: string,"id": string,"template_id": string,"title": string,"updated_at"?: string,"user_id"?: string
+                    "body"?: string,"card_ids"?: (string)[],"created_at"?: string,"id": string,"tags"?: (string)[],"template_id": string,"title": string,"updated_at"?: string,"user_id"?: string
                   }
                   Update: {
-                    "body"?: string,"card_ids"?: (string)[],"created_at"?: string,"id"?: string,"template_id"?: string,"title"?: string,"updated_at"?: string,"user_id"?: string
+                    "body"?: string,"card_ids"?: (string)[],"created_at"?: string,"id"?: string,"tags"?: (string)[],"template_id"?: string,"title"?: string,"updated_at"?: string,"user_id"?: string
                   }
                   Relationships: [
 
                   ]
                 },"docs_sessions": {
                   Row: {
-                    "created_at": string,"id": string,"last_document_id": string | null,"source_note_id": string | null,"source_text": string | null,"template_id": string | null,"title": string,"updated_at": string,"user_id": string
+                    "created_at": string,"id": string,"last_document_id": string | null,"source_note_id": string | null,"source_text": string | null,"tags": (string)[],"template_id": string | null,"title": string,"updated_at": string,"user_id": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "created_at"?: string,"id": string,"last_document_id"?: string | null,"source_note_id"?: string | null,"source_text"?: string | null,"template_id"?: string | null,"title": string,"updated_at"?: string,"user_id"?: string
+                    "created_at"?: string,"id": string,"last_document_id"?: string | null,"source_note_id"?: string | null,"source_text"?: string | null,"tags"?: (string)[],"template_id"?: string | null,"title": string,"updated_at"?: string,"user_id"?: string
                   }
                   Update: {
-                    "created_at"?: string,"id"?: string,"last_document_id"?: string | null,"source_note_id"?: string | null,"source_text"?: string | null,"template_id"?: string | null,"title"?: string,"updated_at"?: string,"user_id"?: string
+                    "created_at"?: string,"id"?: string,"last_document_id"?: string | null,"source_note_id"?: string | null,"source_text"?: string | null,"tags"?: (string)[],"template_id"?: string | null,"title"?: string,"updated_at"?: string,"user_id"?: string
                   }
                   Relationships: [
 
