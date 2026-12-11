@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import {
@@ -1555,4 +1556,36 @@ test('filterExecutionTasksForDay는 비정상 날짜를 방어하고 오늘 수�
     filtered.map((t) => t.id),
     ['t-today', 't-other-done'],
   );
+});
+
+test('테스트 모드 더미 일정·할 일 데이터는 # 리터럴 없이 로컬 자동 해시태그 추출로 풍부한 연결망을 만들어요', () => {
+  const demoEvents = JSON.parse(
+    readFileSync(new URL('./events.fixture.json', import.meta.url), 'utf8'),
+  );
+  const demoTasks = JSON.parse(
+    readFileSync(new URL('./tasks.fixture.json', import.meta.url), 'utf8'),
+  );
+  const all = [...demoEvents, ...demoTasks];
+  assert(all.length >= 100, `더미 항목이 충분해야 해요: ${all.length}`);
+  assert(
+    all.every((item) => !item.title.includes('#')),
+    '로컬 자동 추출 검증을 위해 더미 제목에는 # 기호를 직접 넣지 않아요.',
+  );
+
+  const corpusFreq = buildCorpusFrequency(all.map((item) => item.title));
+  const tagged = all.map((item) => ({
+    id: item.id,
+    title: item.title,
+    tags: extractAutoHashtags(item.title, { level: 2, corpusFreq }),
+  }));
+  assert(
+    tagged.every((item) => item.tags.length > 0),
+    '모든 더미 항목에서 최소 1개 이상의 로컬 해시태그가 추출되어야 해요.',
+  );
+
+  const semanticLinks = computeSemanticLinks(tagged);
+  const graph = buildHashtagGraph(tagged, { semanticLinks });
+  assert(graph.length >= 40, `충분한 수의 고유 태그가 추출되어야 해요: ${graph.length}`);
+  assert(new Set(graph.map((n) => n.cluster)).size >= 4);
+  assert(semanticLinks.length >= 10);
 });

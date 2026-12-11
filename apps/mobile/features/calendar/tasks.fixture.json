@@ -1,23 +1,8 @@
 [
   { "id": "card-2", "title": "견적서 보내기", "dayOffset": 1 },
-  {
-    "id": "calendar-demo-2",
-    "title": "주간 회의 자료 정리",
-    "dayOffset": -1,
-    "hour": 10
-  },
-  {
-    "id": "calendar-demo-3",
-    "title": "기획안 최종 검토",
-    "dayOffset": 0,
-    "hour": 15
-  },
-  {
-    "id": "calendar-demo-4",
-    "title": "캘린더 UI 구현 내용 정리",
-    "dayOffset": 1,
-    "hour": 17
-  },
+  { "id": "calendar-demo-2", "title": "주간 회의 자료 정리", "dayOffset": -1, "hour": 10 },
+  { "id": "calendar-demo-3", "title": "기획안 최종 검토", "dayOffset": 0, "hour": 15 },
+  { "id": "calendar-demo-4", "title": "캘린더 UI 구현 내용 정리", "dayOffset": 1, "hour": 17 },
   {
     "id": "calendar-demo-5",
     "title": "신경망 그래프 레이아웃 최적화",
@@ -30,18 +15,8 @@
     "dayOffset": -3,
     "hour": 11
   },
-  {
-    "id": "calendar-demo-7",
-    "title": "AI 일정 추출 프롬프트 개선",
-    "dayOffset": -2,
-    "hour": 15
-  },
-  {
-    "id": "calendar-demo-8",
-    "title": "그래프 뷰 PR 코드 리뷰 반영",
-    "dayOffset": -1,
-    "hour": 16
-  },
+  { "id": "calendar-demo-7", "title": "AI 일정 추출 프롬프트 개선", "dayOffset": -2, "hour": 15 },
+  { "id": "calendar-demo-8", "title": "그래프 뷰 PR 코드 리뷰 반영", "dayOffset": -1, "hour": 16 },
   {
     "id": "calendar-demo-9",
     "title": "온보딩 디자인 시안 피드백 정리",
@@ -84,21 +59,77 @@
     "dayOffset": 4,
     "hour": 20
   },
-  {
-    "id": "calendar-demo-16",
-    "title": "멘토링 질문 리스트 및 데모 시나리오 준비",
-    "dayOffset": 5
-  },
+  { "id": "calendar-demo-16", "title": "멘토링 질문 리스트 및 데모 시나리오 준비", "dayOffset": 5 },
   {
     "id": "calendar-demo-17",
     "title": "데이터베이스 실험 레포트 작성",
     "dayOffset": 2,
     "hour": 20
   },
+  { "id": "calendar-demo-18", "title": "중간고사 시험 범위 복습", "dayOffset": 4, "hour": 16 },
   {
-    "id": "calendar-demo-18",
-    "title": "중간고사 시험 범위 복습",
-    "dayOffset": 4,
+    "id": "calendar-demo-19",
+    "title": "백엔드 인증 미들웨어 단위 테스트 추가",
+    "dayOffset": -6,
+    "hour": 16
+  },
+  { "id": "calendar-demo-20", "title": "치과 스케일링 보험 청구 영수증 제출", "dayOffset": 5 },
+  {
+    "id": "calendar-demo-21",
+    "title": "운영체제 메모리 페이징 기출 풀이",
+    "dayOffset": -5,
+    "hour": 16
+  },
+  { "id": "calendar-demo-22", "title": "영어 회화 핵심 문장 20개 암기", "dayOffset": 0 },
+  {
+    "id": "calendar-demo-23",
+    "title": "클린 아키텍처 5장 독서 노트 정리",
+    "dayOffset": -2,
+    "hour": 22
+  },
+  { "id": "calendar-demo-24", "title": "제주도 여행 렌터카 예약 확인", "dayOffset": 6 },
+  { "id": "calendar-demo-25", "title": "다크모드 캘린더 대비율 접근성 검증", "dayOffset": 1 },
+  { "id": "calendar-demo-26", "title": "연말정산 카드 지출 내역 엑셀 정리", "dayOffset": 7 },
+  {
+    "id": "calendar-demo-27",
+    "title": "마라톤 러닝화 교체 및 기록 분석",
+    "dayOffset": 7,
+    "hour": 11
+  },
+  {
+    "id": "calendar-demo-28",
+    "title": "캡스톤 프로젝트 최종 보고서 목차 초안",
+    "dayOffset": 8,
+    "hour": 17
+  },
+  { "id": "calendar-demo-29", "title": "필름 카메라 현상소 사진 스캔 수령", "dayOffset": 9 },
+  { "id": "calendar-demo-30", "title": "부모님 생신 선물 주문 및 식당 예약", "dayOffset": 10 },
+  {
+    "id": "calendar-demo-31",
+    "title": "온디바이스 해시태그 추출 벤치마크 결과 정리",
+    "dayOffset": 3
+  },
+  {
+    "id": "calendar-demo-32",
+    "title": "프론트엔드 번들 크기 분석 및 코드 스플리팅",
+    "dayOffset": 8,
+    "hour": 11
+  },
+  {
+    "id": "calendar-demo-33",
+    "title": "컴퓨터네트워크 라우팅 프로토콜 정리",
+    "dayOffset": 9,
+    "hour": 16
+  },
+  {
+    "id": "calendar-demo-34",
+    "title": "건강검진 공복 주의사항 확인 및 영양제 주문",
+    "dayOffset": 4
+  },
+  {
+    "id": "calendar-demo-35",
+    "title": "개발 블로그 아키텍처 다이어그램 이미지 제작",
+    "dayOffset": 11,
     "hour": 16
   }
 ]
