@@ -5,6 +5,7 @@ import { HomeSchedule } from './HomeSchedule';
 import { TodayEventsSection } from './TodayEventsSection';
 
 export { CalendarScreen } from './CalendarScreen';
+export { HashtagGraphSheet } from './HashtagGraphSheet';
 export { HiddenTagDisclosure } from './HiddenTagDisclosure';
 export { TodayEventsSection };
 export {

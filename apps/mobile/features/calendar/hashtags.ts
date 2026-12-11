@@ -5,14 +5,30 @@ import type { SemanticLinkReason, SemanticTagLink } from './embeddingMath';
  * - Velocity Verlet, phyllotaxis, link/repulsion/collide forces ported from `d3/d3-force` (ISC License).
  * - Cluster and ego-network graph model inspired by `jackyzha0/quartz` (MIT License).
  */
-export type CalendarTagItem = {
+export type TagGraphItemKind = 'event' | 'task' | 'document';
+
+export type TagGraphItem = {
   id: string;
   title: string;
-  kind?: 'event' | 'task';
+  kind?: TagGraphItemKind;
   startAt?: string;
   endAt?: string;
-  /** 내부 태그 저장소나 자동 추출 알고리즘이 계산한 해시태그 목록이에요. */
+  /** 세션 문서 등 일정 시각이 없는 항목의 최근 수정 시각(ISO) */
+  updatedAt?: string;
+  /** 세션 양식 이름 등 항목 출처 보조 설명 */
+  subtitle?: string;
+  /** 내부 태그 저장소, DB tags 컬럼, 자동 추출 알고리즘이 계산한 해시태그 목록이에요. */
   tags?: readonly string[];
+};
+
+export type CalendarTagItem = TagGraphItem;
+
+export type GraphZoomTier = 'macro' | 'balanced' | 'detail';
+
+export type GraphCameraState = {
+  tx: number;
+  ty: number;
+  scale: number;
 };
 
 export type SemanticLinkMeta = {
@@ -20,8 +36,16 @@ export type SemanticLinkMeta = {
   reason: SemanticLinkReason;
 };
 
+export type TagCategoryInput = {
+  id: string;
+  name: string;
+  tags: readonly string[];
+};
+
 export type BuildHashtagGraphOptions = {
   semanticLinks?: readonly SemanticTagLink[];
+  /** 사용자가 저장한 해시태그 카테고리. 같은 카테고리 태그는 우선 같은 군집으로 묶여요. */
+  categories?: readonly TagCategoryInput[];
 };
 
 function normalizeProvidedTags(rawTags: readonly string[]): string[] {
@@ -49,6 +73,8 @@ export type TagNode = {
   links: Map<string, number>;
   semanticLinks?: Map<string, SemanticLinkMeta>;
   cluster: number;
+  /** 저장된 사용자 카테고리에 속한 태그면 그 카테고리 이름을 기억해요. */
+  categoryName?: string;
   weight: number;
 };
 export type TagEdge = {
@@ -60,7 +86,18 @@ export type TagEdge = {
   similarity?: number;
   reason?: SemanticLinkReason;
 };
-export type PositionedTagNode = TagNode & { x: number; y: number; radius: number; hop: number };
+export type PositionedTagNode = TagNode & {
+  x: number;
+  y: number;
+  radius: number;
+  hop: number;
+  /** 속한 군집의 대표 허브 태그 여부 */
+  isHub: boolean;
+  /** 라벨 겹침 방지에 쓰는 추정 알약 너비(px) */
+  labelWidth: number;
+  /** 줌 배율(LOD)에 따라 자동으로 나타나기 시작하는 단계 */
+  displayTier: GraphZoomTier;
+};
 export type PositionedTagEdge = TagEdge & {
   x1: number;
   y1: number;
@@ -68,12 +105,44 @@ export type PositionedTagEdge = TagEdge & {
   y2: number;
   active: boolean;
   backbone: boolean;
+  /** 같은 군집 내부 연결인지, 서로 다른 군집을 잇는 다리(bridge) 연결인지 */
+  sameCluster: boolean;
+  /** 선택 태그 기준 자동 연결 깊이 (0: 전체 조망, 1: 직접 1촌, 2: 간접 2촌, 3: 배경) */
+  focusDepth: 0 | 1 | 2 | 3;
+};
+export type PositionedClusterRegion = {
+  id: number;
+  label: string;
+  hubTag: string;
+  categoryName?: string;
+  x: number;
+  y: number;
+  rx: number;
+  ry: number;
+  count: number;
+};
+export type SelectVisibleTagNodesOptions = {
+  focusTag?: string;
+  maxNodes?: number;
+  maxHops?: number;
+  matchedTags?: ReadonlySet<string>;
+  activeCluster?: number;
+};
+export type SelectedTagGraph = {
+  nodes: TagNode[];
+  totalCount: number;
+  hiddenCount: number;
 };
 export type LayoutHashtagGraphOptions = {
   width: number;
   height: number;
   focusTag?: string;
   maxHops?: number;
+  /** 한 번에 표시할 최대 노드 수. 초과 시 중심·이웃·군집 허브·중요도 순으로 추려요. */
+  maxNodes?: number;
+  matchedTags?: ReadonlySet<string>;
+  /** 특정 군집만 집중해서 볼 때 군집 번호를 넘겨요. */
+  activeCluster?: number;
   backboneOnly?: boolean;
 };
 
@@ -97,22 +166,60 @@ function combinedNeighbors(node: TagNode): Map<string, number> {
   return combined;
 }
 
-function assignClusters(nodes: TagNode[]): void {
+function assignClusters(nodes: TagNode[], categories?: readonly TagCategoryInput[]): void {
   const neighborMaps = new Map(nodes.map((n) => [n.tag, combinedNeighbors(n)]));
-  const connected = nodes.filter((node) => (neighborMaps.get(node.tag)?.size ?? 0) > 0);
-  if (!connected.length) {
+  const nodeMap = new Map(nodes.map((node) => [node.tag, node]));
+  const locked = new Set<string>();
+  const seeds: TagNode[] = [];
+  const seedSet = new Set<string>();
+  const sizes: number[] = [];
+
+  // 1) 사용자가 지정한 태그 카테고리가 있으면 같은 카테고리 태그를 하나의 이름 있는 군집으로 고정해요.
+  if (categories && categories.length > 0) {
+    let nextCluster = 0;
+    for (const category of categories) {
+      const members = normalizeProvidedTags(category.tags)
+        .map((tag) => nodeMap.get(tag))
+        .filter((node): node is TagNode => Boolean(node && !locked.has(node.tag)));
+      if (members.length === 0) continue;
+      const clusterId = nextCluster++;
+      sizes[clusterId] = members.length;
+      const hub = [...members].sort((a, b) => b.weight - a.weight)[0];
+      for (const member of members) {
+        member.cluster = clusterId;
+        member.categoryName = category.name;
+        locked.add(member.tag);
+      }
+      if (hub) {
+        seeds.push(hub);
+        seedSet.add(hub.tag);
+      }
+    }
+  }
+
+  const uncategorizedConnected = nodes.filter(
+    (node) => !locked.has(node.tag) && (neighborMaps.get(node.tag)?.size ?? 0) > 0,
+  );
+  if (seeds.length === 0 && uncategorizedConnected.length === 0) {
     nodes.forEach((node, i) => {
-      node.cluster = i % CLUSTER_COUNT;
+      if (!locked.has(node.tag)) node.cluster = i % CLUSTER_COUNT;
     });
     return;
   }
-  const target = Math.min(CLUSTER_COUNT, Math.max(1, Math.ceil(connected.length / 3)));
-  const seeds: TagNode[] = [];
-  const seedSet = new Set<string>();
-  for (let c = 0; c < target; c++) {
+
+  const remainingSlots = Math.max(
+    0,
+    Math.min(CLUSTER_COUNT, Math.max(1, Math.ceil(uncategorizedConnected.length / 3))) -
+      seeds.length,
+  );
+  const autoTarget = Math.max(
+    seeds.length === 0 ? 1 : 0,
+    Math.min(remainingSlots, Math.ceil(uncategorizedConnected.length / 3)),
+  );
+  for (let c = 0; c < autoTarget; c++) {
     let best: TagNode | undefined;
     let bestScore = -Infinity;
-    for (const cand of connected) {
+    for (const cand of uncategorizedConnected) {
       if (seedSet.has(cand.tag)) continue;
       const candLinks = neighborMaps.get(cand.tag)!;
       let linkToSeeds = 0;
@@ -124,32 +231,43 @@ function assignClusters(nodes: TagNode[]): void {
       }
     }
     if (!best) break;
-    best.cluster = c;
+    const clusterId = sizes.length;
+    best.cluster = clusterId;
+    sizes[clusterId] = 1;
     seeds.push(best);
     seedSet.add(best.tag);
   }
-  const nodeMap = new Map(nodes.map((node) => [node.tag, node]));
-  const sizes = new Array<number>(seeds.length).fill(1);
-  for (let pass = 0; pass < 5; pass++) {
+
+  // 2) 미분류 연결 노드는 이웃 가중치 기반 레이블 전파로 가장 밀접한 군집에 붙여요.
+  const clusterTotal = Math.max(1, sizes.length);
+  for (let pass = 0; pass < 6; pass++) {
     for (const node of nodes) {
+      if (locked.has(node.tag) || seedSet.has(node.tag)) continue;
       const nbMap = neighborMaps.get(node.tag);
-      if (seedSet.has(node.tag) || !nbMap || nbMap.size === 0) continue;
-      const scores = new Array<number>(seeds.length).fill(0);
+      if (!nbMap || nbMap.size === 0) continue;
+      const scores = new Array<number>(clusterTotal).fill(0);
       for (const [neighborTag, weight] of nbMap) {
         const nb = nodeMap.get(neighborTag);
-        if (nb && nb.cluster >= 0 && nb.cluster < seeds.length)
+        if (nb && nb.cluster >= 0 && nb.cluster < clusterTotal) {
           scores[nb.cluster] += weight / Math.sqrt(sizes[nb.cluster] || 1);
+        }
       }
       const bestCluster = scores.reduce((best, s, idx) => (s > scores[best] ? idx : best), 0);
       if (scores[bestCluster] > 0 && bestCluster !== node.cluster) {
-        if (node.cluster >= 0) sizes[node.cluster] = Math.max(0, sizes[node.cluster] - 1);
+        if (node.cluster >= 0 && node.cluster < clusterTotal) {
+          sizes[node.cluster] = Math.max(0, sizes[node.cluster] - 1);
+        }
         node.cluster = bestCluster;
-        sizes[bestCluster] += 1;
+        sizes[bestCluster] = (sizes[bestCluster] ?? 0) + 1;
       }
     }
   }
-  let fallback = 0;
-  for (const node of nodes) if (node.cluster < 0) node.cluster = fallback++ % CLUSTER_COUNT;
+
+  // 3) 연결이 없는 고립 노드는 별도 외곽 군집 슬롯에 모아 밀집 군집을 어지럽히지 않게 해요.
+  const isolatedSlot = sizes.length < CLUSTER_COUNT ? sizes.length : CLUSTER_COUNT - 1;
+  for (const node of nodes) {
+    if (node.cluster < 0) node.cluster = isolatedSlot;
+  }
 }
 
 export function buildHashtagGraph(
@@ -204,7 +322,7 @@ export function buildHashtagGraph(
       (b.semanticLinks?.size ?? 0) - (a.semanticLinks?.size ?? 0) ||
       a.tag.localeCompare(b.tag, 'ko'),
   );
-  assignClusters(sorted);
+  assignClusters(sorted, options?.categories);
   return sorted;
 }
 
@@ -276,56 +394,461 @@ export function computeHopDistances(
   return dist;
 }
 
+function estimateLabelWidth(tag: string): number {
+  let width = 18;
+  for (const ch of tag) {
+    width += ch.charCodeAt(0) > 127 ? 10 : 6.4;
+  }
+  return Math.max(54, Math.min(118, Math.round(width)));
+}
+
+/**
+ * 태그 수가 많을 때 한눈에 보기 쉬운 핵심 노드만 우선순위로 추려요.
+ * 선택 태그(0촌) -> 검색 일치 -> 1촌 연결 이웃 -> 군집별 대표 허브 -> 중요도 순으로 채워요.
+ */
+export function selectVisibleTagNodes(
+  nodes: readonly TagNode[],
+  options: SelectVisibleTagNodesOptions = {},
+): SelectedTagGraph {
+  const { focusTag, maxNodes, maxHops, matchedTags, activeCluster } = options;
+  if (nodes.length === 0) return { nodes: [], totalCount: 0, hiddenCount: 0 };
+
+  const hops = computeHopDistances(nodes, focusTag);
+  let pool = [...nodes];
+
+  if (activeCluster !== undefined) {
+    const inCluster = new Set(pool.filter((n) => n.cluster === activeCluster).map((n) => n.tag));
+    const bridgeTags = new Set<string>();
+    for (const node of pool) {
+      if (!inCluster.has(node.tag)) continue;
+      for (const nb of node.links.keys()) bridgeTags.add(nb);
+      for (const nb of node.semanticLinks?.keys() ?? []) bridgeTags.add(nb);
+    }
+    pool = pool.filter(
+      (n) => inCluster.has(n.tag) || bridgeTags.has(n.tag) || (focusTag && n.tag === focusTag),
+    );
+  }
+
+  if (focusTag && maxHops !== undefined && Number.isFinite(maxHops)) {
+    pool = pool.filter((n) => (hops.get(n.tag) ?? Infinity) <= maxHops);
+  }
+
+  if (maxNodes === undefined || !Number.isFinite(maxNodes) || pool.length <= maxNodes) {
+    return {
+      nodes: pool,
+      totalCount: nodes.length,
+      hiddenCount: Math.max(0, nodes.length - pool.length),
+    };
+  }
+
+  const limit = Math.max(1, Math.floor(maxNodes));
+  const poolMap = new Map(pool.map((n) => [n.tag, n]));
+  const picked = new Set<string>();
+  const tryPick = (tag: string) => {
+    if (picked.size < limit && poolMap.has(tag)) picked.add(tag);
+  };
+
+  // 1) 현재 선택한 중심 태그
+  if (focusTag) tryPick(focusTag);
+
+  // 2) 검색어에 일치한 태그
+  if (matchedTags && matchedTags.size > 0) {
+    const matchedSorted = pool
+      .filter((n) => matchedTags.has(n.tag))
+      .sort((a, b) => b.weight - a.weight || a.tag.localeCompare(b.tag, 'ko'));
+    for (const node of matchedSorted) tryPick(node.tag);
+  }
+
+  // 3) 선택 태그와 직접 이어진 1촌 이웃 (연결 강도 순)
+  if (focusTag) {
+    const focusNode = poolMap.get(focusTag);
+    if (focusNode) {
+      const nbEntries = [...combinedNeighbors(focusNode).entries()].sort(([a, aw], [b, bw]) => {
+        const na = poolMap.get(a);
+        const nb = poolMap.get(b);
+        return bw - aw || (nb?.weight ?? 0) - (na?.weight ?? 0) || a.localeCompare(b, 'ko');
+      });
+      for (const [nbTag] of nbEntries) tryPick(nbTag);
+    }
+  }
+
+  // 4) 군집별 대표 허브 1개씩 보존해 전체 지도의 균형을 유지해요.
+  const clusterHubs = new Map<number, TagNode>();
+  for (const node of pool) {
+    const prev = clusterHubs.get(node.cluster);
+    if (!prev || node.weight > prev.weight) clusterHubs.set(node.cluster, node);
+  }
+  const hubList = [...clusterHubs.values()].sort(
+    (a, b) => b.weight - a.weight || a.tag.localeCompare(b.tag, 'ko'),
+  );
+  for (const hub of hubList) tryPick(hub.tag);
+
+  // 5) 남은 자리는 2촌 근접 보너스 + 가중치 순으로 채워요.
+  const remaining = pool
+    .filter((n) => !picked.has(n.tag))
+    .sort((a, b) => {
+      const aHop = hops.get(a.tag) ?? Infinity;
+      const bHop = hops.get(b.tag) ?? Infinity;
+      const aScore = a.weight + (aHop === 2 ? 1.5 : 0);
+      const bScore = b.weight + (bHop === 2 ? 1.5 : 0);
+      return bScore - aScore || b.items.length - a.items.length || a.tag.localeCompare(b.tag, 'ko');
+    });
+  for (const node of remaining) tryPick(node.tag);
+
+  const selected = pool.filter((n) => picked.has(n.tag));
+  return {
+    nodes: selected,
+    totalCount: nodes.length,
+    hiddenCount: Math.max(0, nodes.length - selected.length),
+  };
+}
+
+export const GRAPH_MIN_SCALE = 0.55;
+export const GRAPH_MAX_SCALE = 2.2;
+
+/** 현재 핀치/휠 확대 배율에 맞는 자동 상세 단계(LOD)를 결정해요. */
+export function resolveGraphZoomTier(scale: number): GraphZoomTier {
+  if (scale < 0.84) return 'macro';
+  if (scale < 1.28) return 'balanced';
+  return 'detail';
+}
+
+/**
+ * 노드 좌표가 흔들리지 않게 각 태그의 자동 표시 단계(macro / balanced / detail)를 미리 배정해요.
+ * - macro: 군집 대표 허브 + 상위 핵심 태그 (축소 시 별자리 조망)
+ * - balanced: 기본 배율에서 한눈에 보기 적당한 핵심 태그들
+ * - detail: 핀치로 확대하거나 관련 태그를 선택할 때 자연스럽게 열리는 세부 태그들
+ */
+export function computeNodeDisplayTiers(
+  nodes: readonly TagNode[],
+  options: { macroLimit?: number; balancedLimit?: number } = {},
+): Map<string, GraphZoomTier> {
+  const macroLimit = options.macroLimit ?? 10;
+  const balancedLimit = options.balancedLimit ?? 20;
+  const tiers = new Map<string, GraphZoomTier>();
+  if (nodes.length === 0) return tiers;
+
+  const clusterHub = new Map<number, TagNode>();
+  for (const node of nodes) {
+    const prev = clusterHub.get(node.cluster);
+    if (!prev || node.weight > prev.weight) clusterHub.set(node.cluster, node);
+  }
+  const ranked = [...nodes].sort(
+    (a, b) =>
+      b.weight - a.weight ||
+      b.items.length - a.items.length ||
+      b.links.size - a.links.size ||
+      a.tag.localeCompare(b.tag, 'ko'),
+  );
+
+  const macroSet = new Set<string>();
+  for (const hub of clusterHub.values()) macroSet.add(hub.tag);
+  for (const node of ranked) {
+    if (macroSet.size >= macroLimit) break;
+    macroSet.add(node.tag);
+  }
+
+  let shown = 0;
+  for (const node of ranked) {
+    if (macroSet.has(node.tag)) {
+      tiers.set(node.tag, 'macro');
+      shown += 1;
+    } else if (shown < balancedLimit) {
+      tiers.set(node.tag, 'balanced');
+      shown += 1;
+    } else {
+      tiers.set(node.tag, 'detail');
+    }
+  }
+  return tiers;
+}
+
+/** 선택 태그 기준 연결선의 시각적 깊이(0: 전체 조망, 1: 1촌, 2: 2촌, 3: 배경)를 판정해요. */
+export function resolveEdgeFocusDepth(
+  sourceHop: number,
+  targetHop: number,
+  hasFocus: boolean,
+): 0 | 1 | 2 | 3 {
+  if (!hasFocus) return 0;
+  if (sourceHop === 0 || targetHop === 0) return 1;
+  if (Math.min(sourceHop, targetHop) === 1 && Math.max(sourceHop, targetHop) <= 2) return 2;
+  return 3;
+}
+
+/** 확대 배율(scale)을 포함한 2D 그래프 카메라 좌표를 월드 경계 안으로 제한해요. */
+export function clampScaledGraphCamera(
+  tx: number,
+  ty: number,
+  scale: number,
+  worldWidth: number,
+  worldHeight: number,
+  viewportWidth: number,
+  viewportHeight: number,
+  minScale = GRAPH_MIN_SCALE,
+  maxScale = GRAPH_MAX_SCALE,
+): GraphCameraState {
+  const safeScale = Math.max(minScale, Math.min(maxScale, scale));
+  const scaledW = worldWidth * safeScale;
+  const scaledH = worldHeight * safeScale;
+  const clampedX =
+    scaledW <= viewportWidth
+      ? (viewportWidth - scaledW) / 2
+      : Math.max(viewportWidth - scaledW, Math.min(0, tx));
+  const clampedY =
+    scaledH <= viewportHeight
+      ? (viewportHeight - scaledH) / 2
+      : Math.max(viewportHeight - scaledH, Math.min(0, ty));
+  return { tx: clampedX, ty: clampedY, scale: safeScale };
+}
+
+/** 핀치 중심점이나 커서 좌표(focalX, focalY)를 고정한 채 부드럽게 확대·축소해요. */
+export function zoomGraphCameraAtPoint(
+  camera: GraphCameraState,
+  focalX: number,
+  focalY: number,
+  nextScale: number,
+  worldWidth: number,
+  worldHeight: number,
+  viewportWidth: number,
+  viewportHeight: number,
+  minScale = GRAPH_MIN_SCALE,
+  maxScale = GRAPH_MAX_SCALE,
+): GraphCameraState {
+  const targetScale = Math.max(minScale, Math.min(maxScale, nextScale));
+  const curScale = Math.max(0.01, camera.scale);
+  const worldX = (focalX - camera.tx) / curScale;
+  const worldY = (focalY - camera.ty) / curScale;
+  return clampScaledGraphCamera(
+    focalX - worldX * targetScale,
+    focalY - worldY * targetScale,
+    targetScale,
+    worldWidth,
+    worldHeight,
+    viewportWidth,
+    viewportHeight,
+    minScale,
+    maxScale,
+  );
+}
+
+/** 특정 노드가 현재 확대 배율에서 화면 정중앙에 오도록 카메라 목표를 계산해요. */
+export function centerCameraOnNodeScaled(
+  node: { x: number; y: number },
+  scale: number,
+  worldWidth: number,
+  worldHeight: number,
+  viewportWidth: number,
+  viewportHeight: number,
+): GraphCameraState {
+  const safeScale = Math.max(GRAPH_MIN_SCALE, Math.min(GRAPH_MAX_SCALE, scale));
+  return clampScaledGraphCamera(
+    viewportWidth / 2 - node.x * safeScale,
+    viewportHeight / 2 - node.y * safeScale,
+    safeScale,
+    worldWidth,
+    worldHeight,
+    viewportWidth,
+    viewportHeight,
+  );
+}
+
+/** 좌상단 기준 카메라(tx, ty, scale)를 React Native 중앙 기준 transform 좌표로 변환해요. */
+export function toCenterOriginTranslate(
+  camera: GraphCameraState,
+  worldWidth: number,
+  worldHeight: number,
+): { x: number; y: number; scale: number } {
+  return {
+    x: camera.tx - (worldWidth * (1 - camera.scale)) / 2,
+    y: camera.ty - (worldHeight * (1 - camera.scale)) / 2,
+    scale: camera.scale,
+  };
+}
+
+/** 2D 그래프 캔버스 카메라 좌표를 가상 월드 경계 안으로 안전하게 제한해요. */
+export function clampGraphCamera(
+  rawX: number,
+  rawY: number,
+  worldWidth: number,
+  worldHeight: number,
+  viewportWidth: number,
+  viewportHeight: number,
+): { x: number; y: number } {
+  const clamped = clampScaledGraphCamera(
+    rawX,
+    rawY,
+    1,
+    worldWidth,
+    worldHeight,
+    viewportWidth,
+    viewportHeight,
+  );
+  return { x: clamped.tx, y: clamped.ty };
+}
+
+/** 특정 노드가 그래프 뷰포트 정중앙에 오도록 카메라 목표 좌표를 구해요. */
+export function centerCameraOnNode(
+  node: { x: number; y: number },
+  worldWidth: number,
+  worldHeight: number,
+  viewportWidth: number,
+  viewportHeight: number,
+): { x: number; y: number } {
+  const centered = centerCameraOnNodeScaled(
+    node,
+    1,
+    worldWidth,
+    worldHeight,
+    viewportWidth,
+    viewportHeight,
+  );
+  return { x: centered.tx, y: centered.ty };
+}
+
 export function layoutHashtagGraph(
   nodes: readonly TagNode[],
   options: LayoutHashtagGraphOptions,
-): { nodes: PositionedTagNode[]; edges: PositionedTagEdge[] } {
-  const { width, height, focusTag, maxHops, backboneOnly = false } = options;
-  if (!nodes.length || width <= 0 || height <= 0) return { nodes: [], edges: [] };
+): {
+  nodes: PositionedTagNode[];
+  edges: PositionedTagEdge[];
+  clusters: PositionedClusterRegion[];
+  totalCount: number;
+  hiddenCount: number;
+} {
+  const {
+    width,
+    height,
+    focusTag,
+    maxHops,
+    maxNodes,
+    matchedTags,
+    activeCluster,
+    backboneOnly = false,
+  } = options;
+  if (!nodes.length || width <= 0 || height <= 0) {
+    return { nodes: [], edges: [], clusters: [], totalCount: nodes.length, hiddenCount: 0 };
+  }
   const hops = computeHopDistances(nodes, focusTag);
-  const visible =
-    focusTag && maxHops !== undefined && Number.isFinite(maxHops)
-      ? nodes.filter((n) => (hops.get(n.tag) ?? Infinity) <= maxHops)
-      : [...nodes];
-  if (!visible.length) return { nodes: [], edges: [] };
+  const {
+    nodes: visible,
+    totalCount,
+    hiddenCount,
+  } = selectVisibleTagNodes(nodes, {
+    focusTag,
+    maxNodes,
+    maxHops,
+    matchedTags,
+    activeCluster,
+  });
+  if (!visible.length) {
+    return { nodes: [], edges: [], clusters: [], totalCount, hiddenCount };
+  }
 
   const ordered = [...visible].sort((a, b) =>
     a.tag === focusTag
       ? -1
       : b.tag === focusTag
         ? 1
-        : b.items.length - a.items.length || a.tag.localeCompare(b.tag, 'ko'),
+        : b.weight - a.weight ||
+          b.items.length - a.items.length ||
+          a.tag.localeCompare(b.tag, 'ko'),
   );
+
+  // 군집별 멤버 수와 대표 허브 태그를 먼저 계산해 군집 크기 비례 배치를 준비해요.
+  const clusterMembers = new Map<number, TagNode[]>();
+  for (const node of ordered) {
+    const list = clusterMembers.get(node.cluster) ?? [];
+    list.push(node);
+    clusterMembers.set(node.cluster, list);
+  }
+  const clusterHubTag = new Map<number, string>();
+  for (const [cid, members] of clusterMembers) {
+    const hub = [...members].sort(
+      (a, b) => b.weight - a.weight || b.items.length - a.items.length,
+    )[0];
+    if (hub) clusterHubTag.set(cid, hub.tag);
+  }
+
   const [cx, cy, initAngle] = [width / 2, height / 2, Math.PI * (3 - Math.sqrt(5))];
-  const useCluster = ordered.length >= 8 && (maxHops === undefined || !Number.isFinite(maxHops));
-  const clusterTargets = Array.from({ length: CLUSTER_COUNT }, (_, cluster) => {
-    const angle = (cluster / CLUSTER_COUNT) * 2 * Math.PI - Math.PI / 2;
-    return {
-      cx: cx + Math.cos(angle) * width * 0.22,
-      cy: cy + Math.sin(angle) * height * 0.22,
-      ox: useCluster ? Math.cos(angle) * width * 0.18 : 0,
-      oy: useCluster ? Math.sin(angle) * height * 0.18 : 0,
-    };
+  const distinctClusters = [...clusterMembers.entries()].sort((a, b) => {
+    const aFocus = focusTag && a[1].some((n) => n.tag === focusTag) ? 1 : 0;
+    const bFocus = focusTag && b[1].some((n) => n.tag === focusTag) ? 1 : 0;
+    return bFocus - aFocus || b[1].length - a[1].length || a[0] - b[0];
   });
+  const useCluster =
+    distinctClusters.length >= 2 && (maxHops === undefined || !Number.isFinite(maxHops));
+
+  const clusterTargets = new Map<number, { cx: number; cy: number; rx: number; ry: number }>();
+  if (useCluster) {
+    const ringClusters =
+      distinctClusters.length >= 4 ? distinctClusters.slice(1) : distinctClusters;
+    if (distinctClusters.length >= 4) {
+      // 가장 큰(또는 선택된) 핵심 군집을 중앙에 두고, 나머지 군집을 외곽 별자리로 둘러 배치해요.
+      clusterTargets.set(distinctClusters[0][0], {
+        cx,
+        cy,
+        rx: width * 0.12,
+        ry: height * 0.12,
+      });
+    }
+    const baseAngle = ringClusters.length === 2 && width >= height ? Math.PI : -Math.PI / 2;
+    ringClusters.forEach(([cid], idx) => {
+      const angle = baseAngle + (idx / Math.max(1, ringClusters.length)) * 2 * Math.PI;
+      const spreadX = distinctClusters.length >= 4 ? 0.32 : 0.27;
+      const spreadY = distinctClusters.length >= 4 ? 0.3 : 0.25;
+      clusterTargets.set(cid, {
+        cx: cx + Math.cos(angle) * width * spreadX,
+        cy: cy + Math.sin(angle) * height * spreadY,
+        rx: width * 0.1,
+        ry: height * 0.1,
+      });
+    });
+  }
+
+  const displayTiers = computeNodeDisplayTiers(ordered);
+
   type SimNode = PositionedTagNode & { vx: number; vy: number; deg: number; repel: number };
+  const clusterSeenIdx = new Map<number, number>();
   const simNodes: SimNode[] = ordered.map((node, i) => {
     const linkTotal = node.links.size + (node.semanticLinks?.size ?? 0);
+    const isHub = clusterHubTag.get(node.cluster) === node.tag;
     const radius = Math.min(
-      19,
-      9 + Math.sqrt(node.items.length) * 2.5 + Math.min(2.5, linkTotal * 0.35),
+      20,
+      9.5 +
+        Math.sqrt(node.items.length) * 2.4 +
+        Math.min(2.6, linkTotal * 0.35) +
+        (isHub ? 1.5 : 0),
     );
-    const r = node.tag === focusTag ? 0 : 10 * Math.sqrt(0.5 + i);
-    const target = clusterTargets[Math.max(0, node.cluster) % CLUSTER_COUNT];
+    const labelWidth = estimateLabelWidth(node.tag);
+    const target = clusterTargets.get(node.cluster);
+    const memberIdx = clusterSeenIdx.get(node.cluster) ?? 0;
+    clusterSeenIdx.set(node.cluster, memberIdx + 1);
+
+    let x: number;
+    let y: number;
+    if (useCluster && target) {
+      const orbitR = isHub ? 0 : 28 + 20 * Math.sqrt(memberIdx);
+      const theta = memberIdx * initAngle;
+      x = target.cx + orbitR * Math.cos(theta) * (width > height * 1.15 ? 1.18 : 1);
+      y = target.cy + orbitR * Math.sin(theta);
+    } else {
+      const r = node.tag === focusTag ? 0 : 14 * Math.sqrt(0.5 + i);
+      x = cx + r * Math.cos(i * initAngle) * (width > height * 1.2 ? 1.3 : 1);
+      y = cy + r * Math.sin(i * initAngle);
+    }
     return {
       ...node,
       radius,
       hop: hops.get(node.tag) ?? Infinity,
-      x: cx + target.ox + r * Math.cos(i * initAngle) * (width > height * 1.2 ? 1.35 : 1) * 0.65,
-      y: cy + target.oy + r * Math.sin(i * initAngle) * 0.65,
+      isHub,
+      labelWidth,
+      displayTier: displayTiers.get(node.tag) ?? 'detail',
+      x,
+      y,
       vx: 0,
       vy: 0,
       deg: Math.max(1, linkTotal),
-      repel: -240 * (1 + 0.08 * linkTotal),
+      repel: -270 * (1 + 0.08 * linkTotal),
     };
   });
 
@@ -335,38 +858,43 @@ export function layoutHashtagGraph(
     const source = simMap.get(edge.source),
       target = simMap.get(edge.target);
     if (!source || !target) return [];
+    const sameCluster = source.cluster === target.cluster;
     const baseDist =
       edge.kind === 'semantic'
         ? Math.max(66, 118 - (edge.similarity ?? 0.65) * 44)
-        : Math.max(72, 126 - edge.weight * 8);
+        : Math.max(70, 122 - edge.weight * 8);
+    // 서로 다른 군집을 잇는 다리 간선은 길이를 넉넉히 두어 두 군집이 뭉치지 않게 해요.
+    const clusterFactor = useCluster && !sameCluster ? 1.55 : 0.92;
+    const bridgeStrengthScale = useCluster && !sameCluster ? 0.42 : 1;
     return [
       {
         source,
         target,
         bias: source.deg / (source.deg + target.deg),
-        strength: Math.min(
-          1,
-          (1 / Math.min(source.deg, target.deg)) * (1 + Math.min(1.5, (edge.weight - 1) * 0.25)),
-        ),
-        distance: baseDist * Math.min(1.25, Math.max(0.8, width / 460)),
+        strength:
+          Math.min(
+            1,
+            (1 / Math.min(source.deg, target.deg)) * (1 + Math.min(1.5, (edge.weight - 1) * 0.25)),
+          ) * bridgeStrengthScale,
+        distance: baseDist * clusterFactor * Math.min(1.3, Math.max(0.82, width / 480)),
       },
     ];
   });
 
   const [padX, padTop, padBottom] = [
-    Math.min(width / 2 - 4, 58),
-    Math.min(height / 2 - 4, 36),
-    Math.min(height / 2 - 4, 54),
+    Math.min(width / 2 - 4, 66),
+    Math.min(height / 2 - 4, 48),
+    Math.min(height / 2 - 4, 58),
   ];
   const [usableW, usableH] = [
     Math.max(1, width - padX * 2),
     Math.max(1, height - padTop - padBottom),
   ];
   const spaceScale = Math.min(
-    1,
-    Math.max(0.68, Math.sqrt((usableW * usableH) / (simNodes.length * 5200))),
+    1.15,
+    Math.max(0.68, Math.sqrt((usableW * usableH) / (simNodes.length * 6400))),
   );
-  const [extraX, extraY] = [32 * spaceScale, 28 * spaceScale];
+  const [extraX, extraY] = [14 * spaceScale, 30 * spaceScale];
   let seed = 1337;
   const jiggle = () => {
     seed = (seed * 1664525 + 1013904223) >>> 0;
@@ -379,8 +907,10 @@ export function layoutHashtagGraph(
           b = simNodes[j];
         const dx = a.x + a.vx - (b.x + b.vx) || jiggle(),
           dy = a.y + a.vy - (b.y + b.vy) || jiggle();
-        const minDx = a.radius + b.radius + extraX,
-          minDy = a.radius + b.radius + extraY;
+        // 라벨 너비를 반영해 한글 해시태그 알약끼리 겹치지 않게 밀어내요.
+        const minDx =
+          Math.max(a.radius + b.radius + 26, (a.labelWidth + b.labelWidth) / 2) + extraX;
+        const minDy = a.radius + b.radius + extraY;
         const norm = (dx * dx) / (minDx * minDx) + (dy * dy) / (minDy * minDy);
         if (norm < 1) {
           const push = ((1 - Math.sqrt(norm)) / (Math.sqrt(norm) || 1e-6)) * strength;
@@ -405,9 +935,11 @@ export function layoutHashtagGraph(
           b = simNodes[j];
         const dx = b.x - a.x || jiggle(),
           dy = b.y - a.y || jiggle(),
-          inv = alpha / Math.max(25, dx * dx + dy * dy);
-        const wA = b.repel * inv,
-          wB = a.repel * inv;
+          inv = alpha / Math.max(30, dx * dx + dy * dy);
+        // 서로 다른 군집 노드 간 반발력을 조금 더 높여 군집 경계를 선명하게 만들어요.
+        const crossBoost = useCluster && a.cluster !== b.cluster ? 1.35 : 1;
+        const wA = b.repel * crossBoost * inv,
+          wB = a.repel * crossBoost * inv;
         a.vx += dx * wA;
         a.vy += dy * wA;
         b.vx -= dx * wB;
@@ -424,10 +956,11 @@ export function layoutHashtagGraph(
       source.vy += dy * f * (1 - bias);
     }
     for (const node of simNodes) {
-      if (useCluster && node.tag !== focusTag && node.cluster >= 0) {
-        const target = clusterTargets[node.cluster % CLUSTER_COUNT];
-        node.vx += (target.cx - node.x) * 0.08 * alpha;
-        node.vy += (target.cy - node.y) * 0.08 * alpha;
+      const target = useCluster ? clusterTargets.get(node.cluster) : undefined;
+      if (target) {
+        const anchorPull = node.isHub ? 0.16 : 0.1;
+        node.vx += (target.cx - node.x) * anchorPull * alpha;
+        node.vy += (target.cy - node.y) * anchorPull * alpha;
       } else {
         const pull = node.tag === focusTag ? 2.2 : node.hop === Infinity ? 1.5 : 1;
         node.vx += (cx - node.x) * (width > height * 1.2 ? 0.025 : 0.075) * pull * alpha;
@@ -438,7 +971,7 @@ export function layoutHashtagGraph(
       if (node.y < padTop) node.vy += (padTop - node.y) * 0.25;
       else if (node.y > height - padBottom) node.vy += (height - padBottom - node.y) * 0.25;
     }
-    resolveCollisions(0.65);
+    resolveCollisions(0.68);
     for (const n of simNodes) {
       n.vx *= 0.6;
       n.vy *= 0.6;
@@ -465,8 +998,8 @@ export function layoutHashtagGraph(
     n.vx = 0;
     n.vy = 0;
   }
-  for (let pass = 0; pass < 36; pass++) {
-    resolveCollisions(0.45);
+  for (let pass = 0; pass < 40; pass++) {
+    resolveCollisions(0.48);
     for (const n of simNodes) {
       n.vx *= 0.5;
       n.vy *= 0.5;
@@ -479,6 +1012,36 @@ export function layoutHashtagGraph(
     ({ vx: _vx, vy: _vy, deg: _deg, repel: _repel, ...rest }) => rest,
   );
   const finalMap = new Map(positionedNodes.map((n) => [n.tag, n]));
+
+  // 각 군집의 실제 노드 좌표로 배경 영역(별자리 헤일로)과 대표 라벨을 계산해요.
+  const clusterGroups = new Map<number, PositionedTagNode[]>();
+  for (const node of positionedNodes) {
+    const list = clusterGroups.get(node.cluster) ?? [];
+    list.push(node);
+    clusterGroups.set(node.cluster, list);
+  }
+  const clusters: PositionedClusterRegion[] = [...clusterGroups.entries()]
+    .map(([cid, members]) => {
+      const hub = members.find((n) => n.isHub) ?? members[0];
+      const categoryName = members.find((n) => n.categoryName)?.categoryName;
+      const cMinX = Math.min(...members.map((n) => n.x - n.labelWidth / 2));
+      const cMaxX = Math.max(...members.map((n) => n.x + n.labelWidth / 2));
+      const cMinY = Math.min(...members.map((n) => n.y - n.radius - 10));
+      const cMaxY = Math.max(...members.map((n) => n.y + n.radius + 26));
+      return {
+        id: cid,
+        label: categoryName ?? hub.tag,
+        hubTag: hub.tag,
+        ...(categoryName ? { categoryName } : {}),
+        x: (cMinX + cMaxX) / 2,
+        y: (cMinY + cMaxY) / 2,
+        rx: Math.max(60, (cMaxX - cMinX) / 2 + 22),
+        ry: Math.max(50, (cMaxY - cMinY) / 2 + 22),
+        count: members.length,
+      };
+    })
+    .sort((a, b) => b.count - a.count || a.id - b.id);
+
   const topEdge = new Map<string, string>(),
     bestScore = new Map<string, number>();
   for (const edge of edges) {
@@ -494,11 +1057,14 @@ export function layoutHashtagGraph(
       topEdge.set(edge.target, edge.key);
     }
   }
+  const hasFocus = Boolean(focusTag && finalMap.has(focusTag));
   const positionedEdges = edges.flatMap((edge) => {
     const s = finalMap.get(edge.source),
       t = finalMap.get(edge.target);
     if (!s || !t) return [];
     const active = Boolean(focusTag && (edge.source === focusTag || edge.target === focusTag));
+    const sameCluster = s.cluster === t.cluster;
+    const focusDepth = resolveEdgeFocusDepth(s.hop, t.hop, hasFocus);
     const backbone =
       active ||
       edge.weight >= 2 ||
@@ -506,8 +1072,8 @@ export function layoutHashtagGraph(
       topEdge.get(edge.source) === edge.key ||
       topEdge.get(edge.target) === edge.key;
     return !backboneOnly || backbone
-      ? [{ ...edge, x1: s.x, y1: s.y, x2: t.x, y2: t.y, active, backbone }]
+      ? [{ ...edge, x1: s.x, y1: s.y, x2: t.x, y2: t.y, active, backbone, sameCluster, focusDepth }]
       : [];
   });
-  return { nodes: positionedNodes, edges: positionedEdges };
+  return { nodes: positionedNodes, edges: positionedEdges, clusters, totalCount, hiddenCount };
 }

@@ -34,9 +34,17 @@ import {
 import {
   buildHashtagEdges,
   buildHashtagGraph,
+  centerCameraOnNode,
+  clampGraphCamera,
   computeHopDistances,
+  computeNodeDisplayTiers,
   extractHashtags,
   layoutHashtagGraph,
+  resolveEdgeFocusDepth,
+  resolveGraphZoomTier,
+  selectVisibleTagNodes,
+  toCenterOriginTranslate,
+  zoomGraphCameraAtPoint,
 } from './hashtags.ts';
 import {
   busyHoursOnDay,
@@ -1588,4 +1596,120 @@ test('테스트 모드 더미 일정·할 일 데이터는 # 리터럴 없이 �
   assert(graph.length >= 40, `충분한 수의 고유 태그가 추출되어야 해요: ${graph.length}`);
   assert(new Set(graph.map((n) => n.cluster)).size >= 4);
   assert(semanticLinks.length >= 10);
+});
+
+test('selectVisibleTagNodes는 최대 표시 개수를 지키며 선택 태그, 1촌 이웃, 검색 결과, 군집 허브를 우선 보존해요', () => {
+  const items = [
+    { id: '1', title: '스프린트 #개발 #백엔드 #api' },
+    { id: '2', title: '프론트 #개발 #프론트 #성능' },
+    { id: '3', title: '운동 #운동 #러닝 #헬스' },
+    { id: '4', title: '건강 #운동 #스트레칭 #수영' },
+    { id: '5', title: '공부 #영어 #독서 #회화' },
+    { id: '6', title: '취미 #영화 #음악 #사진' },
+  ];
+  const graph = buildHashtagGraph(items, {
+    categories: [
+      { id: 'cat-dev', name: '개발', tags: ['#개발', '#백엔드', '#프론트'] },
+      { id: 'cat-fit', name: '운동', tags: ['#운동', '#러닝', '#헬스'] },
+    ],
+  });
+  const devNode = graph.find((n) => n.tag === '#개발');
+  const backendNode = graph.find((n) => n.tag === '#백엔드');
+  const fitNode = graph.find((n) => n.tag === '#운동');
+  assert.equal(devNode?.categoryName, '개발');
+  assert.equal(devNode?.cluster, backendNode?.cluster);
+  assert.notEqual(devNode?.cluster, fitNode?.cluster);
+
+  const selected = selectVisibleTagNodes(graph, {
+    focusTag: '#개발',
+    maxNodes: 8,
+    matchedTags: new Set(['#사진']),
+  });
+  assert.equal(selected.nodes.length, 8);
+  assert.equal(selected.totalCount, graph.length);
+  assert.equal(selected.hiddenCount, graph.length - 8);
+  const tags = new Set(selected.nodes.map((n) => n.tag));
+  assert(tags.has('#개발')); // 선택 태그
+  assert(tags.has('#사진')); // 검색 일치 태그
+  assert(tags.has('#백엔드')); // 1촌 이웃
+  assert(tags.has('#운동')); // 다른 군집 대표 허브
+});
+
+test('layoutHashtagGraph는 군집 영역·허브·다리 연결 메타데이터를 계산하고 카메라 좌표를 경계 내로 제한해요', () => {
+  const graph = buildHashtagGraph(
+    [
+      { id: '1', title: '작업 #개발 #리팩토링 #테스트' },
+      { id: '2', title: '회의 #개발 #기획' },
+      { id: '3', title: '운동 #러닝 #헬스 #스트레칭' },
+      { id: '4', title: '건강 #러닝 #식단' },
+    ],
+    {
+      categories: [
+        { id: 'c1', name: '엔지니어링', tags: ['#개발', '#리팩토링', '#테스트'] },
+        { id: 'c2', name: '피트니스', tags: ['#러닝', '#헬스', '#스트레칭'] },
+      ],
+    },
+  );
+  const layout = layoutHashtagGraph(graph, {
+    width: 720,
+    height: 600,
+    focusTag: '#개발',
+    maxNodes: 8,
+    backboneOnly: false,
+  });
+  assert(layout.clusters.length >= 2);
+  assert(layout.clusters.some((c) => c.label === '엔지니어링' && c.count >= 2));
+  assert(layout.nodes.some((n) => n.isHub));
+  assert(layout.edges.some((e) => e.sameCluster));
+
+  const clamped = clampGraphCamera(120, -900, 900, 700, 400, 460);
+  assert.deepEqual(clamped, { x: 0, y: -240 });
+
+  const centered = centerCameraOnNode({ x: 450, y: 350 }, 900, 700, 400, 460);
+  assert.deepEqual(centered, { x: -250, y: -120 });
+});
+
+test('핀치 줌 카메라와 자동 시맨틱 줌(LOD)·연결 깊이 판정이 캘린더+세션 공통 그래프에서 정확히 동작해요', () => {
+  // 1) 줌 배율 -> 자동 표시 단계
+  assert.equal(resolveGraphZoomTier(0.65), 'macro');
+  assert.equal(resolveGraphZoomTier(1), 'balanced');
+  assert.equal(resolveGraphZoomTier(1.45), 'detail');
+
+  // 2) 핀치 중심점 기준 확대 시 기준 월드 좌표가 화면 상 같은 위치에 유지돼요.
+  const cam0 = { tx: -100, ty: -80, scale: 1 };
+  const focalX = 200;
+  const focalY = 240;
+  const worldBeforeX = (focalX - cam0.tx) / cam0.scale;
+  const worldBeforeY = (focalY - cam0.ty) / cam0.scale;
+  const zoomed = zoomGraphCameraAtPoint(cam0, focalX, focalY, 1.5, 1000, 800, 400, 480);
+  const screenAfterX = worldBeforeX * zoomed.scale + zoomed.tx;
+  const screenAfterY = worldBeforeY * zoomed.scale + zoomed.ty;
+  assert(Math.abs(screenAfterX - focalX) < 1e-6);
+  assert(Math.abs(screenAfterY - focalY) < 1e-6);
+
+  // 3) RN 중앙 기준 transform 변환이 좌상단 카메라와 수학적으로 일치해요.
+  const tr = toCenterOriginTranslate(zoomed, 1000, 800);
+  const mappedX = tr.x + 500 + (worldBeforeX - 500) * tr.scale;
+  const mappedY = tr.y + 400 + (worldBeforeY - 400) * tr.scale;
+  assert(Math.abs(mappedX - focalX) < 1e-6);
+  assert(Math.abs(mappedY - focalY) < 1e-6);
+
+  // 4) 캘린더 일정과 세션 문서가 같은 해시태그 노드에 통합되고 자동 깊이가 구분돼요.
+  const graph = buildHashtagGraph([
+    { id: 'ev-1', kind: 'event', title: '스프린트 회의', tags: ['#개발', '#회의'] },
+    { id: 'doc-1', kind: 'document', title: '회의록 12/11', tags: ['#회의', '#기획'] },
+    { id: 'doc-2', kind: 'document', title: '기획서 초안', tags: ['#기획', '#디자인'] },
+    { id: 'ev-2', kind: 'event', title: '저녁 조깅', tags: ['#운동'] },
+  ]);
+  const meeting = graph.find((n) => n.tag === '#회의');
+  assert(meeting?.items.some((i) => i.kind === 'event'));
+  assert(meeting?.items.some((i) => i.kind === 'document'));
+
+  const tiers = computeNodeDisplayTiers(graph, { macroLimit: 2, balancedLimit: 4 });
+  assert.equal(tiers.get('#회의'), 'macro');
+
+  assert.equal(resolveEdgeFocusDepth(0, 1, true), 1);
+  assert.equal(resolveEdgeFocusDepth(1, 2, true), 2);
+  assert.equal(resolveEdgeFocusDepth(2, 3, true), 3);
+  assert.equal(resolveEdgeFocusDepth(Infinity, Infinity, false), 0);
 });
