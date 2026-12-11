@@ -1,0 +1,590 @@
+[
+  {
+    "id": "demo-arch-plan",
+    "dayOffset": -14,
+    "title": "백엔드 데이터베이스 스키마 설계 회의",
+    "startAt": "10:00",
+    "endAt": "11:30"
+  },
+  {
+    "id": "demo-swim-1",
+    "dayOffset": -14,
+    "title": "저녁 수영 자유형 강습",
+    "startAt": "19:30",
+    "endAt": "20:30"
+  },
+  {
+    "id": "demo-design-sys",
+    "dayOffset": -13,
+    "title": "디자인 시스템 버튼 컴포넌트 점검",
+    "startAt": "10:30",
+    "endAt": "12:00"
+  },
+  {
+    "id": "demo-eng-speak-1",
+    "dayOffset": -13,
+    "title": "영어 회화 스터디 표현 복습",
+    "startAt": "20:00",
+    "endAt": "21:00"
+  },
+  {
+    "id": "demo-os-lec",
+    "dayOffset": -12,
+    "title": "운영체제 프로세스 스케줄링 강의 복습",
+    "startAt": "14:00",
+    "endAt": "15:30"
+  },
+  {
+    "id": "demo-climb-1",
+    "dayOffset": -12,
+    "title": "퇴근 후 실내 클라이밍 볼더링",
+    "startAt": "19:00",
+    "endAt": "20:30"
+  },
+  {
+    "id": "demo-finance-1",
+    "dayOffset": -11,
+    "title": "월세 관리비 및 카드값 지출 정산",
+    "startAt": "09:30",
+    "endAt": "10:15"
+  },
+  {
+    "id": "demo-query-tune",
+    "dayOffset": -11,
+    "title": "백엔드 SQL 쿼리 성능 튜닝",
+    "startAt": "14:00",
+    "endAt": "15:30"
+  },
+  {
+    "id": "demo-family-call",
+    "dayOffset": -11,
+    "title": "부모님 안부 통화 및 주말 식사 약속",
+    "startAt": "20:30",
+    "endAt": "21:15"
+  },
+  {
+    "id": "demo-nlp-read",
+    "dayOffset": -10,
+    "title": "한국어 형태소 분석과 임베딩 논문 읽기",
+    "startAt": "10:00",
+    "endAt": "11:30"
+  },
+  {
+    "id": "demo-cal-gesture",
+    "dayOffset": -10,
+    "title": "캘린더 제스처 드래그 프레임 프로파일링",
+    "startAt": "15:00",
+    "endAt": "16:30"
+  },
+  {
+    "id": "demo-gym-0",
+    "dayOffset": -10,
+    "title": "헬스장 하체 근력 트레이닝",
+    "startAt": "19:00",
+    "endAt": "20:00"
+  },
+  {
+    "id": "demo-db-lab",
+    "dayOffset": -9,
+    "title": "데이터베이스 인덱스 실습 과제",
+    "startAt": "13:00",
+    "endAt": "14:30"
+  },
+  {
+    "id": "demo-coffee-friend",
+    "dayOffset": -9,
+    "title": "대학 동기 강남 카페 커피 미팅",
+    "startAt": "17:00",
+    "endAt": "18:30"
+  },
+  {
+    "id": "demo-hike-1",
+    "dayOffset": -8,
+    "title": "북한산 주말 아침 등산 트레킹",
+    "startAt": "08:00",
+    "endAt": "12:00"
+  },
+  {
+    "id": "demo-photo-walk",
+    "dayOffset": -8,
+    "title": "성수동 필름 사진 출사 모임",
+    "startAt": "15:00",
+    "endAt": "17:30"
+  },
+  {
+    "id": "demo-family-dinner",
+    "dayOffset": -7,
+    "title": "부모님과 주말 가족 저녁 식사",
+    "startAt": "18:00",
+    "endAt": "20:00"
+  },
+  {
+    "id": "demo-blog-draft-1",
+    "dayOffset": -7,
+    "title": "기술 블로그 리액트 네이티브 최적화 초안",
+    "startAt": "14:00",
+    "endAt": "15:30"
+  },
+  {
+    "id": "demo-eye-clinic",
+    "dayOffset": -6,
+    "title": "안과 시력 검사 및 인공눈물 처방",
+    "startAt": "11:00",
+    "endAt": "11:45"
+  },
+  {
+    "id": "demo-auth-security",
+    "dayOffset": -6,
+    "title": "인증 토큰 보안 및 RLS 정책 검토",
+    "startAt": "14:30",
+    "endAt": "16:00"
+  },
+  {
+    "id": "demo-run-0",
+    "dayOffset": -6,
+    "title": "여의도 공원 5km 인터벌 러닝",
+    "startAt": "19:00",
+    "endAt": "20:00"
+  },
+  {
+    "id": "demo-kickoff",
+    "dayOffset": -5,
+    "title": "월간 로드맵 킥오프 미팅",
+    "startAt": "09:30",
+    "endAt": "11:00"
+  },
+  {
+    "id": "demo-ui-darkmode",
+    "dayOffset": -5,
+    "title": "다크모드 색상 토큰 및 접근성 점검",
+    "startAt": "14:00",
+    "endAt": "15:30"
+  },
+  {
+    "id": "demo-gym-1",
+    "dayOffset": -5,
+    "title": "퇴근 후 헬스장 근력 루틴",
+    "startAt": "19:00",
+    "endAt": "20:00"
+  },
+  {
+    "id": "demo-cal-arch",
+    "dayOffset": -4,
+    "title": "캘린더 아키텍처 및 디자인 리뷰",
+    "startAt": "10:00",
+    "endAt": "11:30"
+  },
+  {
+    "id": "demo-net-quiz",
+    "dayOffset": -4,
+    "title": "컴퓨터네트워크 TCP 혼잡제어 퀴즈 대비",
+    "startAt": "14:00",
+    "endAt": "15:30"
+  },
+  {
+    "id": "demo-run-1",
+    "dayOffset": -4,
+    "title": "저녁 5km 한강 조깅",
+    "startAt": "18:30",
+    "endAt": "19:30"
+  },
+  {
+    "id": "demo-lunch-mentor",
+    "dayOffset": -3,
+    "title": "선배 개발자와 점심 네트워킹",
+    "startAt": "12:00",
+    "endAt": "13:00"
+  },
+  {
+    "id": "demo-ci-pipeline",
+    "dayOffset": -3,
+    "title": "깃허브 액션 CI 배포 파이프라인 점검",
+    "startAt": "15:00",
+    "endAt": "16:00"
+  },
+  {
+    "id": "demo-algo-study",
+    "dayOffset": -3,
+    "title": "그래프 이론 알고리즘 스터디",
+    "startAt": "20:00",
+    "endAt": "21:30"
+  },
+  {
+    "id": "demo-backend-review",
+    "dayOffset": -2,
+    "title": "백엔드 API 및 코드 리뷰 세션",
+    "startAt": "10:00",
+    "endAt": "11:00"
+  },
+  {
+    "id": "demo-ai-workshop",
+    "dayOffset": -2,
+    "title": "AI 기능 기획 및 사용자 흐름 워크숍",
+    "startAt": "13:30",
+    "endAt": "14:30"
+  },
+  {
+    "id": "demo-physio-1",
+    "dayOffset": -2,
+    "title": "정형외과 도수치료 및 거북목 재활",
+    "startAt": "17:30",
+    "endAt": "18:30"
+  },
+  {
+    "id": "demo-paper-seminar",
+    "dayOffset": -2,
+    "title": "Obsidian 지식 그래프 논문 세미나",
+    "startAt": "20:30",
+    "endAt": "21:30"
+  },
+  {
+    "id": "demo-morning",
+    "dayOffset": -1,
+    "title": "아침 러닝과 스트레칭",
+    "startAt": "07:00",
+    "endAt": "08:00"
+  },
+  {
+    "id": "demo-perf-pair",
+    "dayOffset": -1,
+    "title": "프론트엔드 성능 최적화 페어 코딩",
+    "startAt": "13:00",
+    "endAt": "14:00"
+  },
+  {
+    "id": "demo-eng-speak-2",
+    "dayOffset": -1,
+    "title": "원어민 영어 회화 튜터링 수업",
+    "startAt": "18:30",
+    "endAt": "19:20"
+  },
+  {
+    "id": "demo-book-club",
+    "dayOffset": -1,
+    "title": "기술 서적 클린 아키텍처 독서 모임",
+    "startAt": "21:00",
+    "endAt": "22:00"
+  },
+  {
+    "id": "demo-morning-run",
+    "dayOffset": 0,
+    "title": "모닝 러닝 및 컨디션 체크",
+    "startAt": "07:00",
+    "endAt": "08:00"
+  },
+  {
+    "id": "demo-standup-today",
+    "dayOffset": 0,
+    "title": "모바일 앱 스프린트 데일리 스탠드업",
+    "startAt": "09:30",
+    "endAt": "10:00"
+  },
+  {
+    "id": "demo-lunch-design",
+    "dayOffset": 0,
+    "title": "디자인 팀과 점심 식사",
+    "startAt": "12:30",
+    "endAt": "13:30"
+  },
+  {
+    "id": "demo-overlap-1",
+    "dayOffset": 0,
+    "title": "예시 자료 검토 및 스펙 동기화",
+    "startAt": "15:00",
+    "endAt": "16:00"
+  },
+  {
+    "id": "demo-ai-eval",
+    "dayOffset": 0,
+    "title": "AI 추천 모델 성능 평가 스터디",
+    "startAt": "19:30",
+    "endAt": "21:00"
+  },
+  {
+    "id": "demo-yoga",
+    "dayOffset": 1,
+    "title": "아침 요가 및 코어 운동",
+    "startAt": "07:00",
+    "endAt": "08:00"
+  },
+  {
+    "id": "demo-hashtag-ux",
+    "dayOffset": 1,
+    "title": "해시태그 연결망 핀치 줌 UX 점검",
+    "startAt": "10:30",
+    "endAt": "11:45"
+  },
+  {
+    "id": "demo-overlap-2",
+    "dayOffset": 1,
+    "title": "예시 팀 체크인 및 스프린트 점검",
+    "startAt": "14:00",
+    "endAt": "15:00"
+  },
+  {
+    "id": "demo-deploy-mentor",
+    "dayOffset": 1,
+    "title": "백엔드 배포 파이프라인 멘토링",
+    "startAt": "19:00",
+    "endAt": "20:30"
+  },
+  {
+    "id": "demo-ux-test",
+    "dayOffset": 2,
+    "title": "캘린더 주간 뷰 사용성 테스트",
+    "startAt": "10:00",
+    "endAt": "11:30"
+  },
+  {
+    "id": "demo-diet-prep",
+    "dayOffset": 2,
+    "title": "건강 식단 장보기 및 단백질 식재료 준비",
+    "startAt": "13:00",
+    "endAt": "14:00"
+  },
+  {
+    "id": "demo-os-assignment",
+    "dayOffset": 2,
+    "title": "운영체제 과제 제출",
+    "startAt": "18:00",
+    "endAt": "19:00"
+  },
+  {
+    "id": "demo-swim-2",
+    "dayOffset": 2,
+    "title": "저녁 실내 수영장 접영 연습",
+    "startAt": "20:00",
+    "endAt": "21:00"
+  },
+  {
+    "id": "demo-client-meeting",
+    "dayOffset": 3,
+    "title": "클라이언트 요구사항 미팅",
+    "startAt": "10:30",
+    "endAt": "11:30"
+  },
+  {
+    "id": "demo-team-retro",
+    "dayOffset": 3,
+    "title": "팀 점심 회식 및 중간 회고",
+    "startAt": "12:00",
+    "endAt": "13:00"
+  },
+  {
+    "id": "demo-capstone-sync",
+    "dayOffset": 3,
+    "title": "캡스톤 프로젝트 시스템 구조 회의",
+    "startAt": "16:00",
+    "endAt": "17:30"
+  },
+  {
+    "id": "demo-climb-2",
+    "dayOffset": 3,
+    "title": "저녁 클라이밍 지구력 루트 훈련",
+    "startAt": "19:30",
+    "endAt": "21:00"
+  },
+  {
+    "id": "demo-demo-rehearsal",
+    "dayOffset": 4,
+    "title": "중간 발표 리허설 및 피드백",
+    "startAt": "10:00",
+    "endAt": "11:30"
+  },
+  {
+    "id": "demo-vector-exp",
+    "dayOffset": 4,
+    "title": "온디바이스 임베딩 벡터 유사도 실험",
+    "startAt": "14:00",
+    "endAt": "15:30"
+  },
+  {
+    "id": "demo-english-homework",
+    "dayOffset": 4,
+    "title": "영어 작문 숙제 마무리",
+    "startAt": "20:00",
+    "endAt": "21:00"
+  },
+  {
+    "id": "demo-dental-checkup",
+    "dayOffset": 5,
+    "title": "치과 정기 검진 예약",
+    "startAt": "11:00",
+    "endAt": "12:00"
+  },
+  {
+    "id": "demo-release-review",
+    "dayOffset": 5,
+    "title": "프로덕션 배포 전 통합 코드 리뷰",
+    "startAt": "15:00",
+    "endAt": "16:30"
+  },
+  {
+    "id": "demo-concert-night",
+    "dayOffset": 5,
+    "title": "예술의전당 클래식 교향악 음악회 관람",
+    "startAt": "19:30",
+    "endAt": "21:30"
+  },
+  {
+    "id": "demo-clinic-visit",
+    "dayOffset": 6,
+    "title": "내과 병원 진료 방문",
+    "startAt": "10:00",
+    "endAt": "11:00"
+  },
+  {
+    "id": "demo-clean-room",
+    "dayOffset": 6,
+    "title": "자취방 대청소 및 빨래 정리",
+    "startAt": "13:00",
+    "endAt": "14:30"
+  },
+  {
+    "id": "demo-weekly-retro",
+    "dayOffset": 6,
+    "title": "주간 기술 회고 및 다음 주 독서 계획",
+    "startAt": "16:00",
+    "endAt": "17:30"
+  },
+  {
+    "id": "demo-marathon-pace",
+    "dayOffset": 7,
+    "title": "주말 반포 한강 10km 마라톤 페이스 러닝",
+    "startAt": "08:00",
+    "endAt": "09:30"
+  },
+  {
+    "id": "demo-jeju-plan",
+    "dayOffset": 7,
+    "title": "제주도 주말 여행 숙소 및 항공권 예약",
+    "startAt": "14:00",
+    "endAt": "15:00"
+  },
+  {
+    "id": "demo-algo-contest",
+    "dayOffset": 7,
+    "title": "온라인 알고리즘 코딩 테스트 모의 연습",
+    "startAt": "19:00",
+    "endAt": "21:00"
+  },
+  {
+    "id": "demo-product-roadmap",
+    "dayOffset": 8,
+    "title": "분기별 프로덕트 로드맵 우선순위 회의",
+    "startAt": "10:00",
+    "endAt": "11:30"
+  },
+  {
+    "id": "demo-session-sync",
+    "dayOffset": 8,
+    "title": "세션 노트 해시태그 연동 API 협의",
+    "startAt": "14:00",
+    "endAt": "15:00"
+  },
+  {
+    "id": "demo-gym-2",
+    "dayOffset": 8,
+    "title": "저녁 헬스장 상체 근력 운동",
+    "startAt": "19:00",
+    "endAt": "20:00"
+  },
+  {
+    "id": "demo-health-consult",
+    "dayOffset": 9,
+    "title": "건강검진 혈액검사 결과 상담",
+    "startAt": "09:30",
+    "endAt": "10:30"
+  },
+  {
+    "id": "demo-frontend-test",
+    "dayOffset": 9,
+    "title": "프론트엔드 자동화 테스트 케이스 보강",
+    "startAt": "14:00",
+    "endAt": "15:30"
+  },
+  {
+    "id": "demo-book-essay",
+    "dayOffset": 9,
+    "title": "인문학 독서 모임 발제문 작성",
+    "startAt": "20:00",
+    "endAt": "21:30"
+  },
+  {
+    "id": "demo-db-midterm",
+    "dayOffset": 10,
+    "title": "데이터베이스 트랜잭션 동시성 제어 스터디",
+    "startAt": "11:00",
+    "endAt": "12:30"
+  },
+  {
+    "id": "demo-design-critique",
+    "dayOffset": 10,
+    "title": "모바일 시트 인터랙션 디자인 크리틱",
+    "startAt": "15:00",
+    "endAt": "16:30"
+  },
+  {
+    "id": "demo-yoga-2",
+    "dayOffset": 10,
+    "title": "저녁 필라테스 코어 스트레칭",
+    "startAt": "19:30",
+    "endAt": "20:30"
+  },
+  {
+    "id": "demo-tax-docs",
+    "dayOffset": 11,
+    "title": "연말정산 소득공제 영수증 서류 정리",
+    "startAt": "10:00",
+    "endAt": "11:00"
+  },
+  {
+    "id": "demo-llm-benchmark",
+    "dayOffset": 11,
+    "title": "AI 문서 초안 생성 품질 벤치마크",
+    "startAt": "14:00",
+    "endAt": "15:30"
+  },
+  {
+    "id": "demo-mentor-dinner",
+    "dayOffset": 11,
+    "title": "현직 백엔드 엔지니어 멘토 저녁 식사",
+    "startAt": "18:30",
+    "endAt": "20:30"
+  },
+  {
+    "id": "demo-server-monitor",
+    "dayOffset": 12,
+    "title": "서버 로그 모니터링 및 장애 대응 훈련",
+    "startAt": "10:30",
+    "endAt": "12:00"
+  },
+  {
+    "id": "demo-photo-edit",
+    "dayOffset": 12,
+    "title": "제주도 출사 사진 보정 및 앨범 정리",
+    "startAt": "16:00",
+    "endAt": "17:30"
+  },
+  {
+    "id": "demo-eng-debate",
+    "dayOffset": 13,
+    "title": "영어 시사 기사 토론 스터디",
+    "startAt": "11:00",
+    "endAt": "12:30"
+  },
+  {
+    "id": "demo-blog-publish",
+    "dayOffset": 13,
+    "title": "개발 블로그 지식 그래프 구현기 발행",
+    "startAt": "15:00",
+    "endAt": "16:30"
+  },
+  {
+    "id": "demo-jeju-trip",
+    "dayOffset": 14,
+    "title": "제주도 올레길 트레킹 및 카페 투어",
+    "startAt": "09:00",
+    "endAt": "17:00"
+  }
+]
