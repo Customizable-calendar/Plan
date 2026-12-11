@@ -8,7 +8,7 @@ import {
 } from '@noteapp/shared';
 import { useEffect, useSyncExternalStore } from 'react';
 
-import { listCards, saveCard } from '@/features/cards';
+import { listCards, putCards } from '@/features/cards';
 import { fromFixture, sourceFor } from '@/lib/data-source';
 import { isDevDummyMode, onDevDummyModeChange } from '@/lib/dev-mode';
 import { localFirstTable, onAccountChange } from '@/lib/local-first';
@@ -20,6 +20,7 @@ import {
   shiftDay,
   TIMEZONE,
   type TimeSlot,
+  toCalendarEventFromCard,
   validateCalendarEventInput,
 } from './model';
 import {
@@ -379,20 +380,8 @@ export async function loadCalendar(options?: {
         (card) => (card.type === 'event' || card.type === 'task') && card.status !== 'dismissed',
       );
       const cardEvents: CalendarEvent[] = cards
-        .filter(
-          (card): card is Card & { startAt: string } =>
-            card.type === 'event' && card.status === 'confirmed' && Boolean(card.startAt),
-        )
-        .map((card) => ({
-          id: `card-event:${card.id}`,
-          calendarId: '노트 일정',
-          title: card.title,
-          startAt: card.startAt,
-          endAt: card.endAt ?? new Date(Date.parse(card.startAt) + 3600000).toISOString(),
-          allDay: false,
-          timezone: TIMEZONE,
-          source: 'google',
-        }));
+        .map((card) => toCalendarEventFromCard(card))
+        .filter((event): event is CalendarEvent => event !== null);
       const tasks = cards.filter((card) => card.type === 'task');
       const allStoredEvents = [...storedEvents, ...cardEvents].sort((a, b) =>
         a.startAt.localeCompare(b.startAt),
@@ -486,7 +475,7 @@ export async function listCalendarTasks(): Promise<Card[]> {
 export async function confirmTask(id: string): Promise<void> {
   const task = state.tasks.find((item) => item.id === id);
   if (!isDevDummyMode() && task) {
-    await saveCard({ ...task, status: 'confirmed' });
+    await putCards([{ ...task, status: 'confirmed' }]);
   }
   publish({
     ...state,
@@ -530,7 +519,7 @@ export async function saveTimeSlot(
   if (!task || task.status !== 'confirmed') throw new Error('먼저 할 일 내용을 확인해 주세요.');
   validateTaskSlot(task, slot, options);
   const nextTask: Card = { ...task, startAt: slot.startAt, endAt: slot.endAt };
-  if (!isDevDummyMode()) await saveCard(nextTask);
+  if (!isDevDummyMode()) await putCards([nextTask]);
   publish({
     ...state,
     tasks: state.tasks.map((item) => (item.id === id ? nextTask : item)),
@@ -552,7 +541,7 @@ export async function confirmAndSaveTimeSlot(
     startAt: slot.startAt,
     endAt: slot.endAt,
   };
-  if (!isDevDummyMode()) await saveCard(nextTask);
+  if (!isDevDummyMode()) await putCards([nextTask]);
   publish({
     ...state,
     tasks: state.tasks.map((item) => (item.id === id ? nextTask : item)),
@@ -564,7 +553,7 @@ export async function clearTaskTimeSlot(id: string): Promise<void> {
   const task = state.tasks.find((item) => item.id === id);
   if (!task) return;
   const nextTask: Card = { ...task, startAt: undefined, endAt: undefined };
-  if (!isDevDummyMode()) await saveCard(nextTask);
+  if (!isDevDummyMode()) await putCards([nextTask]);
   publish({
     ...state,
     tasks: state.tasks.map((item) => (item.id === id ? nextTask : item)),
@@ -593,12 +582,14 @@ export async function saveCalendarEvent(event: CalendarEvent): Promise<void> {
       const cards = await listCards();
       const origin = cards.find((item) => item.id === cardId);
       if (!origin) throw new Error('연결된 메모 일정을 찾지 못했어요.');
-      await saveCard({
-        ...origin,
-        title: cleanEvent.title,
-        startAt: cleanEvent.startAt,
-        endAt: cleanEvent.endAt,
-      });
+      await putCards([
+        {
+          ...origin,
+          title: cleanEvent.title,
+          startAt: cleanEvent.startAt,
+          endAt: cleanEvent.endAt,
+        },
+      ]);
     } else {
       await eventTable.put([cleanEvent]);
     }
@@ -620,6 +611,9 @@ export async function saveCalendarEvent(event: CalendarEvent): Promise<void> {
 }
 
 export async function deleteCalendarEvent(id: string): Promise<void> {
+  if (id.startsWith(CARD_EVENT_PREFIX)) {
+    throw new Error('메모에서 가져온 일정은 카드 화면에서 버리기 또는 수정해 주세요.');
+  }
   if (!isDevDummyMode()) await eventTable.remove([id]);
   const events = state.events.filter((item) => item.id !== id);
   updateCalendarTagCorpus([...events, ...state.tasks]);

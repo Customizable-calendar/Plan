@@ -1167,6 +1167,47 @@ export function interpolateSplitSlideY(
   return fromY + (toY - fromY) * eased;
 }
 
+/**
+ * 확인된 일정 카드(B)를 캘린더 일정으로 안전하게 변환해요.
+ * 비정상 날짜 문자열이나 역전된 종료 시각(endAt < startAt)으로 캘린더·에디터·받아쓰기가 깨지는 것을 막아요.
+ */
+export function toCalendarEventFromCard(card: Card): CalendarEvent | null {
+  if (card.type !== 'event' || card.status !== 'confirmed' || !card.startAt) return null;
+  const startMs = Date.parse(card.startAt);
+  if (!Number.isFinite(startMs)) return null;
+  const parsedEndMs = card.endAt ? Date.parse(card.endAt) : NaN;
+  const endMs =
+    Number.isFinite(parsedEndMs) && parsedEndMs >= startMs ? parsedEndMs : startMs + 3600000;
+  return {
+    id: `card-event:${card.id}`,
+    calendarId: '노트 일정',
+    title: card.title,
+    startAt: new Date(startMs).toISOString(),
+    endAt: new Date(endMs).toISOString(),
+    allDay: false,
+    timezone: TIMEZONE,
+    source: 'google',
+  };
+}
+
+/**
+ * 특정 날짜의 수행 확인 대상 할 일을 골라요.
+ * 예정 시각이 비정상이더라도 예외를 던지지 않고, 오늘 수행 기록을 남긴 할 일은 예정일과 달라도 포함해요.
+ */
+export function filterExecutionTasksForDay(
+  tasks: readonly Card[],
+  recordDayByCard: ReadonlyMap<string, string>,
+  day: string,
+): Card[] {
+  return tasks.filter((task) => {
+    const recordedDay = recordDayByCard.get(task.id);
+    if (recordedDay === day) return true;
+    const planned = task.startAt ?? task.dueAt;
+    if (!planned || !Number.isFinite(Date.parse(planned))) return false;
+    return dayKey(planned) === day && (task.status === 'confirmed' || recordedDay !== undefined);
+  });
+}
+
 /** 화면 표시를 위해 제목에서 #해시태그를 분리하고 깔끔한 본문만 돌려줘요. 원문은 고치지 않아요. */
 export function splitTitleAndTags(title: string): { cleanTitle: string; tags: string[] } {
   const tags = new Set<string>();

@@ -1,19 +1,34 @@
 import { AgendaRow, DaySectionTitle, Text } from '@noteapp/ui';
 import { router, useFocusEffect } from 'expo-router';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, View } from 'react-native';
+
+import { useCards } from '@/features/cards';
 
 import { loadCalendar, refreshCalendar, useCalendar } from './data';
 import { dayKey, eventsOnDay, splitTitleAndTags, timeLabel } from './model';
 
 export function TodayEventsSection() {
   const { events, tasks, loading, error } = useCalendar();
+  const { cards } = useCards();
+  const didMountCardsRef = useRef(false);
+  const [now, setNow] = useState(() => new Date());
+
   useFocusEffect(
     useCallback(() => {
+      setNow(new Date());
       void refreshCalendar();
     }, []),
   );
-  const [now] = useState(() => new Date());
+
+  useEffect(() => {
+    if (!didMountCardsRef.current) {
+      didMountCardsRef.current = true;
+      return;
+    }
+    void refreshCalendar();
+  }, [cards]);
+
   const today = dayKey(now);
   const nowMs = now.getTime();
 
