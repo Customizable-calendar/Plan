@@ -39,6 +39,8 @@ import {
 } from './hashtags.ts';
 import {
   busyHoursOnDay,
+  computeMonthCellAnchor,
+  computeQuickMenuLayout,
   dayKey,
   eventsOnDay,
   groupEventsByDay,
@@ -1402,4 +1404,59 @@ test('hasEventOverlap은 수정 중인 자기 자신(excludeId)과 종일 일정
     hasEventOverlap('2026-12-09T02:30:00.000Z', '2026-12-09T03:30:00.000Z', busy, 'ev-self'),
     true,
   );
+});
+
+test('computeMonthCellAnchor는 길게 누른 날짜 칸의 화면 좌표를 주·요일 위치에 맞게 계산해요', () => {
+  // 5주 compact 그리드 (헤더 24 + 5 * 45 = 249), 너비 350 (열당 50)
+  const rect = { x: 10, y: 120, width: 350, height: 249 };
+  const sunTop = computeMonthCellAnchor(rect, 5, 0, 0, true);
+  const satBottom = computeMonthCellAnchor(rect, 5, 4, 6, true);
+  assert.equal(sunTop.x, 35); // 10 + 0.5 * 50
+  assert.equal(sunTop.y, 160); // 120 + 24 + 0 * 45 + 16
+  assert.equal(satBottom.x, 335); // 10 + 6.5 * 50
+  assert.equal(satBottom.y, 340); // 120 + 24 + 4 * 45 + 16
+});
+
+test('computeQuickMenuLayout은 누른 날짜 기준으로 배치하고 좌우·상단 화면 경계를 벗어나지 않게 보정해요', () => {
+  // 중앙 날짜: 위쪽으로 정상 배치
+  const mid = computeQuickMenuLayout({
+    anchor: { x: 195, y: 360 },
+    overlayWidth: 390,
+    overlayHeight: 844,
+    actionsWidth: 240,
+    actionsHeight: 96,
+    topInset: 48,
+    bottomInset: 34,
+  });
+  assert.equal(mid.placement, 'above');
+  assert.equal(mid.badgeCenterX, 195);
+  assert.equal(mid.badgeCenterY, 360);
+  assert.equal(mid.actionsLeft, 75);
+
+  // 일요일(좌측 끝) + 첫 주(상단 가까움): 좌측 여백(12px) 보정 및 아래쪽으로 자동 반전
+  const topLeft = computeQuickMenuLayout({
+    anchor: { x: 25, y: 100 },
+    overlayWidth: 390,
+    overlayHeight: 844,
+    actionsWidth: 240,
+    actionsHeight: 96,
+    topInset: 48,
+    bottomInset: 34,
+  });
+  assert.equal(topLeft.placement, 'below');
+  assert.equal(topLeft.actionsLeft, 12);
+  assert(topLeft.actionsTop > topLeft.badgeCenterY);
+
+  // 토요일(우측 끝): 우측 화면 밖으로 잘리지 않도록 보정
+  const rightEdge = computeQuickMenuLayout({
+    anchor: { x: 370, y: 360 },
+    overlayWidth: 390,
+    overlayHeight: 844,
+    actionsWidth: 240,
+    actionsHeight: 96,
+    topInset: 48,
+    bottomInset: 34,
+  });
+  assert.equal(rightEdge.placement, 'above');
+  assert.equal(rightEdge.actionsLeft, 390 - 12 - 240);
 });

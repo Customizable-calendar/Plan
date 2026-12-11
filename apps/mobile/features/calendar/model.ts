@@ -1036,6 +1036,123 @@ export function hasEventOverlap(
   );
 }
 
+export interface QuickMenuAnchor {
+  x: number;
+  y: number;
+}
+
+export interface QuickMenuRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface QuickMenuLayout {
+  badgeCenterX: number;
+  badgeCenterY: number;
+  actionsLeft: number;
+  actionsTop: number;
+  placement: 'above' | 'below';
+}
+
+const QUICK_MENU_COMPACT_ROW_H = 45;
+const QUICK_MENU_EXPANDED_ROW_H = 69;
+const QUICK_MENU_DEFAULT_HEADER_H = 24;
+const QUICK_MENU_DATE_CIRCLE_OFFSET_Y = 16;
+
+function clampNumber(value: number, min: number, max: number): number {
+  if (max < min) return min;
+  return Math.max(min, Math.min(max, value));
+}
+
+/** 월 달력 영역(gridRect)과 (주, 요일) 칸 인덱스로 길게 누른 날짜 원의 화면 중심 좌표를 구해요. */
+export function computeMonthCellAnchor(
+  gridRect: QuickMenuRect,
+  weekCount: number,
+  weekIndex: number,
+  dayIndex: number,
+  compact: boolean,
+): QuickMenuAnchor {
+  const safeWeeks = Math.max(1, weekCount);
+  const clampedWeek = clampNumber(weekIndex, 0, safeWeeks - 1);
+  const clampedDay = clampNumber(dayIndex, 0, 6);
+  const expectedRowH = compact ? QUICK_MENU_COMPACT_ROW_H : QUICK_MENU_EXPANDED_ROW_H;
+  const inferredHeader = gridRect.height - safeWeeks * expectedRowH;
+  const headerH =
+    inferredHeader >= 12 && inferredHeader <= 44 ? inferredHeader : QUICK_MENU_DEFAULT_HEADER_H;
+  const rowH = Math.max(1, (gridRect.height - headerH) / safeWeeks);
+  const colW = gridRect.width / 7;
+  const cellTop = gridRect.y + headerH + clampedWeek * rowH;
+
+  return {
+    x: gridRect.x + (clampedDay + 0.5) * colW,
+    y: cellTop + Math.min(rowH / 2, QUICK_MENU_DATE_CIRCLE_OFFSET_Y),
+  };
+}
+
+/** 누른 날짜 좌표를 기준으로 빠른 메뉴가 화면 밖으로 잘리지 않게 좌상단 좌표와 펼침 방향을 계산해요. */
+export function computeQuickMenuLayout({
+  anchor,
+  overlayWidth,
+  overlayHeight,
+  actionsWidth,
+  actionsHeight,
+  badgeSize = 36,
+  gap = 8,
+  edgeMargin = 12,
+  topInset = 8,
+  bottomInset = 8,
+}: {
+  anchor: QuickMenuAnchor;
+  overlayWidth: number;
+  overlayHeight: number;
+  actionsWidth: number;
+  actionsHeight: number;
+  badgeSize?: number;
+  gap?: number;
+  edgeMargin?: number;
+  topInset?: number;
+  bottomInset?: number;
+}): QuickMenuLayout {
+  const halfBadge = badgeSize / 2;
+  const badgeCenterX = clampNumber(
+    anchor.x,
+    edgeMargin + halfBadge,
+    overlayWidth - edgeMargin - halfBadge,
+  );
+  const badgeCenterY = clampNumber(
+    anchor.y,
+    topInset + halfBadge,
+    overlayHeight - bottomInset - halfBadge,
+  );
+
+  const spaceAbove = badgeCenterY - halfBadge - topInset;
+  const spaceBelow = overlayHeight - bottomInset - (badgeCenterY + halfBadge);
+  const needed = actionsHeight + gap;
+  const placement: 'above' | 'below' =
+    spaceAbove >= needed || spaceAbove >= spaceBelow ? 'above' : 'below';
+
+  const actionsLeft = clampNumber(
+    badgeCenterX - actionsWidth / 2,
+    edgeMargin,
+    overlayWidth - edgeMargin - actionsWidth,
+  );
+  const rawTop =
+    placement === 'above'
+      ? badgeCenterY - halfBadge - gap - actionsHeight
+      : badgeCenterY + halfBadge + gap;
+  const actionsTop = clampNumber(rawTop, topInset, overlayHeight - bottomInset - actionsHeight);
+
+  return {
+    badgeCenterX,
+    badgeCenterY,
+    actionsLeft,
+    actionsTop,
+    placement,
+  };
+}
+
 /** 화면 표시를 위해 제목에서 #해시태그를 분리하고 깔끔한 본문만 돌려줘요. 원문은 고치지 않아요. */
 export function splitTitleAndTags(title: string): { cleanTitle: string; tags: string[] } {
   const tags = new Set<string>();

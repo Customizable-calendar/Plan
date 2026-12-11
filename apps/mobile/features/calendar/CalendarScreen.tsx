@@ -24,7 +24,7 @@ import {
   PencilLineIcon,
   PlusIcon,
 } from 'lucide-react-native';
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type ComponentRef, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Animated,
   Easing,
@@ -47,9 +47,11 @@ import { TimeCandidates } from './TimeCandidates';
 import { confirmTask, loadCalendar, refreshCalendar, useCalendar } from './data';
 import { recordQuickTaskDone, useExecutionRecords } from './executionStore';
 import {
+  computeMonthCellAnchor,
   dayKey,
   eventsOnDay,
   groupEventsByDay,
+  type QuickMenuAnchor,
   shiftDay,
   shiftMonth,
   splitTitleAndTags,
@@ -230,7 +232,11 @@ export function CalendarScreen() {
     }
     return doneSet;
   }, [executionRecords]);
-  const [quickMenuDay, setQuickMenuDay] = useState<string>();
+  const [quickMenuTarget, setQuickMenuTarget] = useState<{
+    day: string;
+    anchor?: QuickMenuAnchor;
+  }>();
+  const monthGridRef = useRef<ComponentRef<typeof View>>(null);
   const [sheetTarget, setSheetTarget] = useState<{
     day: string;
     initialHour?: number;
@@ -535,9 +541,42 @@ export function CalendarScreen() {
     (dateNum: number) => {
       const nextDay = `${month}-${String(dateNum).padStart(2, '0')}`;
       setDay(nextDay);
-      setQuickMenuDay(nextDay);
+      let weekIndex = -1;
+      let dayIndex = -1;
+      for (let w = 0; w < monthWeeks.length; w += 1) {
+        const idx = monthWeeks[w].indexOf(nextDay);
+        if (idx >= 0) {
+          weekIndex = w;
+          dayIndex = idx;
+          break;
+        }
+      }
+      const gridNode = monthGridRef.current;
+      if (
+        weekIndex >= 0 &&
+        dayIndex >= 0 &&
+        gridNode &&
+        typeof gridNode.measureInWindow === 'function'
+      ) {
+        gridNode.measureInWindow((x, y, width, height) => {
+          if (width > 0 && height > 0) {
+            const anchor = computeMonthCellAnchor(
+              { x, y, width, height },
+              monthWeeks.length,
+              weekIndex,
+              dayIndex,
+              isCompactGrid,
+            );
+            setQuickMenuTarget({ day: nextDay, anchor });
+            return;
+          }
+          setQuickMenuTarget({ day: nextDay });
+        });
+        return;
+      }
+      setQuickMenuTarget({ day: nextDay });
     },
-    [month],
+    [isCompactGrid, month, monthWeeks],
   );
 
   const handleJumpToday = useCallback(() => {
@@ -581,6 +620,7 @@ export function CalendarScreen() {
   const singleDayList = useMemo(() => [day], [day]);
   const timelineDays = timelineSpan === 'week' ? currentWeekDays : singleDayList;
 
+  const quickMenuDay = quickMenuTarget?.day;
   const quickMenuActions = quickMenuDay
     ? [
         {
@@ -588,7 +628,7 @@ export function CalendarScreen() {
           label: '일정',
           onPress: () => {
             const targetDay = quickMenuDay;
-            setQuickMenuDay(undefined);
+            setQuickMenuTarget(undefined);
             openDaySheet(targetDay, undefined, 'add');
           },
         },
@@ -597,7 +637,7 @@ export function CalendarScreen() {
           label: '할 일',
           onPress: () => {
             const targetDay = quickMenuDay;
-            setQuickMenuDay(undefined);
+            setQuickMenuTarget(undefined);
             openDaySheet(targetDay, undefined, 'agenda');
           },
         },
@@ -605,7 +645,7 @@ export function CalendarScreen() {
           icon: PencilLineIcon,
           label: '메모',
           onPress: () => {
-            setQuickMenuDay(undefined);
+            setQuickMenuTarget(undefined);
             router.push('/notes');
           },
         },
@@ -613,7 +653,7 @@ export function CalendarScreen() {
           icon: MicIcon,
           label: '녹음',
           onPress: () => {
-            setQuickMenuDay(undefined);
+            setQuickMenuTarget(undefined);
             router.push('/stt');
           },
         },
@@ -748,14 +788,16 @@ export function CalendarScreen() {
               }}
             >
               <View className="w-full px-2 pt-2">
-                <MemoMonthGrid
-                  weeks={monthGridWeeks}
-                  selected={selectedMonthDate}
-                  today={todayMonthDate}
-                  compact={isCompactGrid}
-                  onSelect={handleSelectMonthDate}
-                  onLongPress={handleLongPressMonthDate}
-                />
+                <View ref={monthGridRef} collapsable={false}>
+                  <MemoMonthGrid
+                    weeks={monthGridWeeks}
+                    selected={selectedMonthDate}
+                    today={todayMonthDate}
+                    compact={isCompactGrid}
+                    onSelect={handleSelectMonthDate}
+                    onLongPress={handleLongPressMonthDate}
+                  />
+                </View>
               </View>
             </ScrollView>
           </View>
@@ -915,11 +957,12 @@ export function CalendarScreen() {
         </Pressable>
       </View>
 
-      {quickMenuDay ? (
+      {quickMenuTarget ? (
         <CalendarQuickMenu
-          dateLabel={String(Number(quickMenuDay.slice(-2)))}
+          dateLabel={String(Number(quickMenuTarget.day.slice(-2)))}
           actions={quickMenuActions}
-          onClose={() => setQuickMenuDay(undefined)}
+          anchor={quickMenuTarget.anchor}
+          onClose={() => setQuickMenuTarget(undefined)}
         />
       ) : null}
 
