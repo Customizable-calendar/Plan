@@ -2,6 +2,7 @@ import type { Card, ExecutionRecord } from '@noteapp/shared';
 
 import {
   dayKey,
+  filterExecutionTasksForDay,
   isExecutionRemote,
   listCalendarTasks,
   listExecutionRecords,
@@ -17,18 +18,12 @@ export async function loadExecution(
   const [tasks, records] = await Promise.all([listCalendarTasks(), listExecutionRecords()]);
   const recordDayByCard = new Map<string, string>();
   for (const record of records) {
-    if (!recordDayByCard.has(record.cardId)) {
+    if (!recordDayByCard.has(record.cardId) && Number.isFinite(Date.parse(record.recordedAt))) {
       recordDayByCard.set(record.cardId, dayKey(record.recordedAt));
     }
   }
   return {
-    tasks: tasks.filter((task) => {
-      const planned = task.startAt ?? task.dueAt;
-      const recordedDay = recordDayByCard.get(task.id);
-      return planned
-        ? dayKey(planned) === day && (task.status === 'confirmed' || recordedDay !== undefined)
-        : recordedDay === day;
-    }),
+    tasks: filterExecutionTasksForDay(tasks, recordDayByCard, day),
     records,
   };
 }

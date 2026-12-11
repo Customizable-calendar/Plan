@@ -32,7 +32,14 @@ export {
   saveExecutionRecords,
   useExecutionRecords,
 } from './executionStore';
-export { dayKey, shiftDay, splitTitleAndTags, suggestSlotsAcrossDays, timeLabel } from './model';
+export {
+  dayKey,
+  filterExecutionTasksForDay,
+  shiftDay,
+  splitTitleAndTags,
+  suggestSlotsAcrossDays,
+  timeLabel,
+} from './model';
 export { recordSlotChoiceFeedback, useSlotFeedbackEntries } from './slotFeedbackStore';
 export { useResolvedCalendarTags } from './tagStore';
 

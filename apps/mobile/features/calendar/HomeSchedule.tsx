@@ -1,8 +1,10 @@
 import { AgendaRow, DaySectionTitle, Text } from '@noteapp/ui';
 import { router, useFocusEffect } from 'expo-router';
 import { MicIcon } from 'lucide-react-native';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, View } from 'react-native';
+
+import { useCards } from '@/features/cards';
 
 import { loadCalendar, refreshCalendar, useCalendar } from './data';
 import { dayKey, eventsOnDay, splitTitleAndTags, timeLabel } from './model';
@@ -22,27 +24,50 @@ interface Row {
 
 export function HomeSchedule() {
   const { events, tasks, loading, error } = useCalendar();
+  const { cards } = useCards();
+  const didMountCardsRef = useRef(false);
+  const [now, setNow] = useState(() => new Date());
+
   useFocusEffect(
     useCallback(() => {
+      setNow(new Date());
       void refreshCalendar();
     }, []),
   );
-  const [now] = useState(() => new Date());
+
+  // 홈 막 쓰기에서 카드를 바로 추출했을 때 홈 탭을 떠나지 않아도 오늘 일정이 즉시 갱신되게 해요.
+  useEffect(() => {
+    if (!didMountCardsRef.current) {
+      didMountCardsRef.current = true;
+      return;
+    }
+    void refreshCalendar();
+  }, [cards]);
+
   const today = dayKey(now);
   const nowMs = now.getTime();
 
   const rows = useMemo<Row[]>(
     () =>
       [
-        ...eventsOnDay(events, today).map((e) => ({
-          id: e.id,
-          start: e.allDay ? '종일' : timeLabel(e.startAt),
-          end: e.allDay ? undefined : timeLabel(e.endAt),
-          title: splitTitleAndTags(e.title).cleanTitle,
-          meta: 'Google 캘린더',
-          tone: 'cal-1' as const,
-          past: !e.allDay && new Date(e.endAt).getTime() < nowMs,
-        })),
+        ...eventsOnDay(events, today).map((e) => {
+          const isNoteEvent = e.calendarId === '노트 일정';
+          const meta =
+            !e.calendarId || e.calendarId === 'demo'
+              ? 'Google 캘린더'
+              : isNoteEvent
+                ? '노트 일정'
+                : e.calendarId;
+          return {
+            id: e.id,
+            start: e.allDay ? '종일' : timeLabel(e.startAt),
+            end: e.allDay ? undefined : timeLabel(e.endAt),
+            title: splitTitleAndTags(e.title).cleanTitle,
+            meta,
+            tone: (isNoteEvent ? 'cal-2' : 'cal-1') as 'cal-1' | 'cal-2',
+            past: !e.allDay && new Date(e.endAt).getTime() < nowMs,
+          };
+        }),
         ...tasks
           .filter((t) => t.status !== 'dismissed' && t.startAt && dayKey(t.startAt) === today)
           .map((t) => ({

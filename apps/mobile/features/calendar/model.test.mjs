@@ -43,6 +43,7 @@ import {
   computeQuickMenuLayout,
   dayKey,
   eventsOnDay,
+  filterExecutionTasksForDay,
   groupEventsByDay,
   hasEventOverlap,
   interpolateSplitSlideY,
@@ -53,6 +54,7 @@ import {
   splitTitleAndTags,
   suggestSlots as calculateSlots,
   suggestSlotsAcrossDays,
+  toCalendarEventFromCard,
   validateCalendarEventInput,
   weekDays,
 } from './model.ts';
@@ -1470,4 +1472,60 @@ test('interpolateSplitSlideY는 cubic-out 감속 곡선으로 애니메이션 �
   assert.equal(interpolateSplitSlideY(0, 300, 120, 240), 262.5);
   // 위로 닫힐 때도 동일한 감속 비율로 이동해요.
   assert.equal(interpolateSplitSlideY(300, 0, 120, 240), 37.5);
+});
+
+test('toCalendarEventFromCard는 비정상 날짜를 무시하고 역전된 종료 시각을 1시간으로 복구해요', () => {
+  const valid = toCalendarEventFromCard({
+    id: 'c-1',
+    type: 'event',
+    status: 'confirmed',
+    title: '디자인 리뷰',
+    startAt: '2026-12-11T05:00:00Z',
+    endAt: '2026-12-11T04:00:00Z', // startAt보다 이전인 비정상 값
+  });
+  assert.equal(valid?.id, 'card-event:c-1');
+  assert.equal(valid?.startAt, '2026-12-11T05:00:00.000Z');
+  assert.equal(valid?.endAt, '2026-12-11T06:00:00.000Z');
+
+  // 잘못된 startAt 문자열이어도 예외를 던지지 않고 안전하게 제외해요.
+  assert.equal(
+    toCalendarEventFromCard({
+      id: 'c-bad',
+      type: 'event',
+      status: 'confirmed',
+      title: '깨진 일정',
+      startAt: 'not-a-date',
+    }),
+    null,
+  );
+  // 미확인 일정이나 할 일 카드는 일정 이벤트로 변환하지 않아요.
+  assert.equal(
+    toCalendarEventFromCard({
+      id: 'c-suggested',
+      type: 'event',
+      status: 'suggested',
+      title: '후보 일정',
+      startAt: '2026-12-11T05:00:00Z',
+    }),
+    null,
+  );
+});
+
+test('filterExecutionTasksForDay는 비정상 날짜를 방어하고 오늘 수행 기록된 할 일을 누락하지 않아요', () => {
+  const tasks = [
+    { id: 't-today', status: 'confirmed', title: '오늘 할 일', startAt: '2026-12-11T02:00:00Z' },
+    {
+      id: 't-other-done',
+      status: 'confirmed',
+      title: '내일 예정이지만 오늘 완료',
+      dueAt: '2026-12-12T09:00:00Z',
+    },
+    { id: 't-bad', status: 'confirmed', title: '날짜 깨짐', startAt: 'invalid-iso' },
+  ];
+  const recordDayByCard = new Map([['t-other-done', '2026-12-11']]);
+  const filtered = filterExecutionTasksForDay(tasks, recordDayByCard, '2026-12-11');
+  assert.deepEqual(
+    filtered.map((t) => t.id),
+    ['t-today', 't-other-done'],
+  );
 });
