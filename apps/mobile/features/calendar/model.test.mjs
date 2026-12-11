@@ -45,6 +45,7 @@ import {
   eventsOnDay,
   groupEventsByDay,
   hasEventOverlap,
+  interpolateSplitSlideY,
   MAX_EVENT_TITLE_LENGTH,
   overlaps,
   parseEventFormDefaults,
@@ -1459,4 +1460,14 @@ test('computeQuickMenuLayout은 누른 날짜 기준으로 배치하고 좌우·
   });
   assert.equal(rightEdge.placement, 'above');
   assert.equal(rightEdge.actionsLeft, 390 - 12 - 240);
+});
+
+test('interpolateSplitSlideY는 cubic-out 감속 곡선으로 애니메이션 도중 Y 좌표를 정확히 계산해요', () => {
+  assert.equal(interpolateSplitSlideY(0, 300, 0, 240), 0);
+  assert.equal(interpolateSplitSlideY(0, 300, 240, 240), 300);
+  assert.equal(interpolateSplitSlideY(0, 300, 500, 240), 300);
+  // 절반 시점(120ms): cubic-out(0.5) = 1 - 0.125 = 0.875 -> 262.5
+  assert.equal(interpolateSplitSlideY(0, 300, 120, 240), 262.5);
+  // 위로 닫힐 때도 동일한 감속 비율로 이동해요.
+  assert.equal(interpolateSplitSlideY(300, 0, 120, 240), 37.5);
 });

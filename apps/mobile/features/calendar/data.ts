@@ -24,7 +24,7 @@ import {
 } from './model';
 import {
   loadHiddenTagStore,
-  seedExplicitTagsFromTitle,
+  seedExplicitTagsBatch,
   setItemManualTags,
   updateCalendarTagCorpus,
 } from './tagStore';
@@ -305,6 +305,44 @@ async function buildShowcaseDataset(today: string): Promise<{
   return { events: demoEvents, tasks };
 }
 
+function sameEvents(a: readonly CalendarEvent[], b: readonly CalendarEvent[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const x = a[i];
+    const y = b[i];
+    if (
+      x.id !== y.id ||
+      x.title !== y.title ||
+      x.startAt !== y.startAt ||
+      x.endAt !== y.endAt ||
+      x.allDay !== y.allDay ||
+      x.calendarId !== y.calendarId
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function sameTasks(a: readonly Card[], b: readonly Card[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const x = a[i];
+    const y = b[i];
+    if (
+      x.id !== y.id ||
+      x.title !== y.title ||
+      x.status !== y.status ||
+      x.startAt !== y.startAt ||
+      x.endAt !== y.endAt ||
+      x.dueAt !== y.dueAt
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export async function loadCalendar(options?: {
   silent?: boolean;
   forceTagStore?: boolean;
@@ -359,10 +397,19 @@ export async function loadCalendar(options?: {
       const allStoredEvents = [...storedEvents, ...cardEvents].sort((a, b) =>
         a.startAt.localeCompare(b.startAt),
       );
-      for (const item of [...allStoredEvents, ...tasks]) {
-        void seedExplicitTagsFromTitle(item.id, item.title);
+      const combinedItems = [...allStoredEvents, ...tasks];
+      void seedExplicitTagsBatch(combinedItems);
+      // 변경이 없는 백그라운드 갱신이면 리렌더와 태그 코퍼스 재계산을 건너뛰어요.
+      if (
+        isSilent &&
+        !state.error &&
+        state.fixtureDay === undefined &&
+        sameEvents(state.events, allStoredEvents) &&
+        sameTasks(state.tasks, tasks)
+      ) {
+        return;
       }
-      updateCalendarTagCorpus([...allStoredEvents, ...tasks]);
+      updateCalendarTagCorpus(combinedItems);
       publish({
         events: allStoredEvents,
         tasks,

@@ -179,6 +179,14 @@ onDevDummyModeChange(() => {
   void loadHiddenTagStore({ force: true });
 });
 
+function sameFreqMap(a: ReadonlyMap<string, number>, b: ReadonlyMap<string, number>): boolean {
+  if (a.size !== b.size) return false;
+  for (const [key, value] of a.entries()) {
+    if (b.get(key) !== value) return false;
+  }
+  return true;
+}
+
 /** 캘린더 전체 항목을 기준으로 코퍼스 빈도 통계를 갱신해 단건 뷰에서도 일관된 추천을 제공해요. */
 export function updateCalendarTagCorpus(
   items: readonly (string | { id?: string; title: string; tags?: readonly string[] })[],
@@ -192,10 +200,31 @@ export function updateCalendarTagCorpus(
     return { title: item.title, tags: manualTags };
   });
 
+  const nextFreq = buildCorpusFrequency(enriched);
+  if (sameFreqMap(snapshot.corpusFreq, nextFreq)) return;
   emit({
     ...snapshot,
-    corpusFreq: buildCorpusFrequency(enriched),
+    corpusFreq: nextFreq,
   });
+}
+
+/** 여러 일정·할 일 제목의 명시적 `#태그`를 한 번의 상태 발행과 저장으로 일괄 이관해요. */
+export async function seedExplicitTagsBatch(
+  items: readonly { id: string; title: string }[],
+): Promise<void> {
+  let nextOverrides: TagOverrides | null = null;
+  for (const item of items) {
+    if (!item.id) continue;
+    if (Object.prototype.hasOwnProperty.call(snapshot.overrides, item.id)) continue;
+    if (nextOverrides && Object.prototype.hasOwnProperty.call(nextOverrides, item.id)) continue;
+    const { tags } = stripInlineHashtags(item.title);
+    if (tags.length === 0) continue;
+    nextOverrides ??= { ...snapshot.overrides };
+    nextOverrides[item.id] = tags;
+  }
+  if (!nextOverrides) return;
+  emit({ ...snapshot, overrides: nextOverrides });
+  await persistOverrides(nextOverrides);
 }
 
 /**
@@ -331,16 +360,21 @@ export function useItemTags(
     void loadHiddenTagStore();
   }, []);
 
-  const resolved = useMemo(
-    () =>
-      resolveItemTags(itemId, title, {
-        corpusFreq: corpusFreq ?? state.corpusFreq,
-        level: DEFAULT_TAG_EXTRACTION_LEVEL,
-        overrides: state.overrides,
-        preferredTags: state.preferredTags,
-      }),
-    [corpusFreq, itemId, state, title],
-  );
+  const itemOverride =
+    itemId && Object.prototype.hasOwnProperty.call(state.overrides, itemId)
+      ? state.overrides[itemId]
+      : undefined;
+  const effectiveCorpus = corpusFreq ?? state.corpusFreq;
+
+  const resolved = useMemo(() => {
+    const overridesForItem = itemOverride !== undefined ? { [itemId]: itemOverride } : {};
+    return resolveItemTags(itemId, title, {
+      corpusFreq: effectiveCorpus,
+      level: DEFAULT_TAG_EXTRACTION_LEVEL,
+      overrides: overridesForItem,
+      preferredTags: state.preferredTags,
+    });
+  }, [effectiveCorpus, itemId, itemOverride, state.preferredTags, title]);
 
   const setTags = useCallback(
     async (nextTags: readonly string[]) => {

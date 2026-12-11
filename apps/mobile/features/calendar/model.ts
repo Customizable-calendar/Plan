@@ -1153,6 +1153,20 @@ export function computeQuickMenuLayout({
   };
 }
 
+/** 분할 슬라이드 애니메이션(Easing.out(Easing.cubic)) 도중 다시 잡을 때 현재 Y 좌표를 동기 계산해요. */
+export function interpolateSplitSlideY(
+  fromY: number,
+  toY: number,
+  elapsedMs: number,
+  durationMs: number,
+): number {
+  if (durationMs <= 0 || elapsedMs >= durationMs) return toY;
+  if (elapsedMs <= 0) return fromY;
+  const t = elapsedMs / durationMs;
+  const eased = 1 - Math.pow(1 - t, 3);
+  return fromY + (toY - fromY) * eased;
+}
+
 /** 화면 표시를 위해 제목에서 #해시태그를 분리하고 깔끔한 본문만 돌려줘요. 원문은 고치지 않아요. */
 export function splitTitleAndTags(title: string): { cleanTitle: string; tags: string[] } {
   const tags = new Set<string>();
