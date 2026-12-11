@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
 
+import { isDevDummyMode, onDevDummyModeChange } from '@/lib/dev-mode';
 import { currentUserId, onAccountChange } from '@/lib/local-first';
 import { listTagCategories } from '@/lib/tag-categories';
 
@@ -12,7 +13,6 @@ import {
   stripInlineHashtags,
   type TagExtractionLevel,
 } from './autoTags';
-import { isCalendarTestMode, onCalendarTestModeChange } from './testMode';
 
 const LEGACY_STORAGE_KEY = 'calendar:hidden-tags:v1';
 const GUEST_OWNER = 'guest';
@@ -75,7 +75,7 @@ function normalizeTagList(tags: readonly string[]): string[] {
 }
 
 async function persistOverrides(overrides: TagOverrides, owner?: string): Promise<void> {
-  if (isCalendarTestMode()) return;
+  if (isDevDummyMode()) return;
   try {
     const targetOwner = owner ?? loadedOwner ?? (await resolveOwner());
     await AsyncStorage.setItem(overridesKeyFor(targetOwner), JSON.stringify(overrides));
@@ -86,7 +86,7 @@ async function persistOverrides(overrides: TagOverrides, owner?: string): Promis
 
 /** 기기 저장소의 수동 태그, 사용자 태그 카테고리 목록을 불러와 내부 태그 스토어를 초기화해요. */
 export async function loadHiddenTagStore(options?: { force?: boolean }): Promise<void> {
-  const testMode = isCalendarTestMode();
+  const testMode = isDevDummyMode();
   if (!options?.force && snapshot.loaded && !loadPromise && loadedInTestMode === testMode) {
     const currentOwner = await resolveOwner();
     if (snapshot.loaded && loadedOwner === currentOwner) return;
@@ -107,7 +107,7 @@ export async function loadHiddenTagStore(options?: { force?: boolean }): Promise
 
   loadPromise = (async () => {
     const owner = await resolveOwner();
-    const activeTestMode = isCalendarTestMode();
+    const activeTestMode = isDevDummyMode();
     const ownerChanged = loadedOwner !== null && loadedOwner !== owner;
     const modeChanged = loadedInTestMode !== activeTestMode;
 
@@ -175,7 +175,7 @@ export async function loadHiddenTagStore(options?: { force?: boolean }): Promise
 onAccountChange(() => {
   void loadHiddenTagStore({ force: true });
 });
-onCalendarTestModeChange(() => {
+onDevDummyModeChange(() => {
   void loadHiddenTagStore({ force: true });
 });
 

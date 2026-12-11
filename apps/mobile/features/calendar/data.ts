@@ -10,6 +10,7 @@ import { useEffect, useSyncExternalStore } from 'react';
 
 import { listCards, saveCard } from '@/features/cards';
 import { fromFixture, sourceFor } from '@/lib/data-source';
+import { isDevDummyMode, onDevDummyModeChange } from '@/lib/dev-mode';
 import { localFirstTable, onAccountChange } from '@/lib/local-first';
 
 import { stripInlineHashtags } from './autoTags';
@@ -28,7 +29,6 @@ import {
   updateCalendarTagCorpus,
 } from './tagStore';
 import taskExamples from './tasks.fixture.json';
-import { isCalendarTestMode, onCalendarTestModeChange } from './testMode';
 
 // 일정은 로그인 전에는 이 기기에만, 로그인 후에는 기기와 계정(calendar_events) 둘 다에 저장해요.
 // 노트에서 확인한 일정·할 일은 카드(cards)에서 가져와요. 카드도 같은 방식으로 저장돼요.
@@ -319,7 +319,7 @@ export async function loadCalendar(options?: {
   const run = (async () => {
     try {
       await loadHiddenTagStore(options?.forceTagStore ? { force: true } : undefined);
-      const testMode = isCalendarTestMode();
+      const testMode = isDevDummyMode();
       if (testMode) {
         const today = dayKey(new Date());
         const { events: demoEvents, tasks } = await buildShowcaseDataset(today);
@@ -384,12 +384,12 @@ export async function loadCalendar(options?: {
   await run;
   if (pending === run) pending = undefined;
 }
-// 로그인·로그아웃하거나 테스트 모드를 켜고 끌 때 일정을 다시 불러요.
+// 로그인·로그아웃하거나 전역 더미 데이터 모드를 켜고 끌 때 일정을 다시 불러요.
 onAccountChange(() => void loadCalendar({ forceTagStore: true, force: true }));
-onCalendarTestModeChange(() => void loadCalendar({ forceTagStore: true, force: true }));
+onDevDummyModeChange(() => void loadCalendar({ forceTagStore: true, force: true }));
 
 export async function refreshCalendar(): Promise<void> {
-  if (isCalendarTestMode()) {
+  if (isDevDummyMode()) {
     if (state.loading || (state.fixtureDay && state.fixtureDay !== dayKey(new Date()))) {
       await loadCalendar();
     }
@@ -438,7 +438,7 @@ export async function listCalendarTasks(): Promise<Card[]> {
 }
 export async function confirmTask(id: string): Promise<void> {
   const task = state.tasks.find((item) => item.id === id);
-  if (!isCalendarTestMode() && task) {
+  if (!isDevDummyMode() && task) {
     await saveCard({ ...task, status: 'confirmed' });
   }
   publish({
@@ -483,7 +483,7 @@ export async function saveTimeSlot(
   if (!task || task.status !== 'confirmed') throw new Error('먼저 할 일 내용을 확인해 주세요.');
   validateTaskSlot(task, slot, options);
   const nextTask: Card = { ...task, startAt: slot.startAt, endAt: slot.endAt };
-  if (!isCalendarTestMode()) await saveCard(nextTask);
+  if (!isDevDummyMode()) await saveCard(nextTask);
   publish({
     ...state,
     tasks: state.tasks.map((item) => (item.id === id ? nextTask : item)),
@@ -505,7 +505,7 @@ export async function confirmAndSaveTimeSlot(
     startAt: slot.startAt,
     endAt: slot.endAt,
   };
-  if (!isCalendarTestMode()) await saveCard(nextTask);
+  if (!isDevDummyMode()) await saveCard(nextTask);
   publish({
     ...state,
     tasks: state.tasks.map((item) => (item.id === id ? nextTask : item)),
@@ -517,7 +517,7 @@ export async function clearTaskTimeSlot(id: string): Promise<void> {
   const task = state.tasks.find((item) => item.id === id);
   if (!task) return;
   const nextTask: Card = { ...task, startAt: undefined, endAt: undefined };
-  if (!isCalendarTestMode()) await saveCard(nextTask);
+  if (!isDevDummyMode()) await saveCard(nextTask);
   publish({
     ...state,
     tasks: state.tasks.map((item) => (item.id === id ? nextTask : item)),
@@ -539,7 +539,7 @@ export async function saveCalendarEvent(event: CalendarEvent): Promise<void> {
     title: validatedTitle,
     allDay: isCardEvent ? false : event.allDay,
   };
-  if (!isCalendarTestMode()) {
+  if (!isDevDummyMode()) {
     if (isCardEvent) {
       // 메모 카드에서 가져온 일정은 calendar_events에 중복 저장하지 않고 원본 카드를 수정해요.
       const cardId = cleanEvent.id.slice(CARD_EVENT_PREFIX.length);
@@ -573,7 +573,7 @@ export async function saveCalendarEvent(event: CalendarEvent): Promise<void> {
 }
 
 export async function deleteCalendarEvent(id: string): Promise<void> {
-  if (!isCalendarTestMode()) await eventTable.remove([id]);
+  if (!isDevDummyMode()) await eventTable.remove([id]);
   const events = state.events.filter((item) => item.id !== id);
   updateCalendarTagCorpus([...events, ...state.tasks]);
   publish({
