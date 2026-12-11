@@ -1210,6 +1210,7 @@ export function toCalendarEventFromCard(card: Card): CalendarEvent | null {
     allDay: false,
     timezone: TIMEZONE,
     source: 'google',
+    ...(card.tags && card.tags.length > 0 ? { tags: card.tags } : {}),
   };
 }
 

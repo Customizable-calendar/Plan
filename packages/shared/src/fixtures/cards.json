@@ -19,6 +19,7 @@
     "status": "suggested",
     "title": "견적서 보내기",
     "dueAt": "2026-10-27T06:00:00.000Z",
+    "tags": ["#업무"],
     "source": {
       "kind": "note",
       "noteId": "note-1",
