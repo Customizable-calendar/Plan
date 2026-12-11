@@ -980,6 +980,62 @@ export function validateCalendarEventInput(input: {
   return trimmed;
 }
 
+export interface EventFormDefaults {
+  day: string;
+  title: string;
+  allDay: boolean;
+  startHour: number;
+  startMinute: number;
+  durationMinutes: number;
+}
+
+/** 기존 일정을 서울 시간대(+09:00) 기준 일정 수정 폼의 초기값으로 변환해요. */
+export function parseEventFormDefaults(event: CalendarEvent): EventFormDefaults {
+  const eventDay = dayKey(event.startAt);
+  if (event.allDay) {
+    return {
+      day: eventDay,
+      title: event.title,
+      allDay: true,
+      startHour: 9,
+      startMinute: 0,
+      durationMinutes: 60,
+    };
+  }
+  const hhmm = timeLabel(event.startAt);
+  const parsedHour = Number(hhmm.slice(0, 2));
+  const parsedMinute = Number(hhmm.slice(3, 5));
+  const startHour = Number.isFinite(parsedHour) ? parsedHour : 9;
+  const startMinute = Number.isFinite(parsedMinute) ? parsedMinute : 0;
+  const diffMinutes = Math.round((Date.parse(event.endAt) - Date.parse(event.startAt)) / 60000);
+  const durationMinutes =
+    Number.isFinite(diffMinutes) && diffMinutes >= 5 ? Math.min(diffMinutes, 24 * 60) : 60;
+  return {
+    day: eventDay,
+    title: event.title,
+    allDay: false,
+    startHour,
+    startMinute,
+    durationMinutes,
+  };
+}
+
+/** 수정 중인 일정(excludeId)을 빼고 다른 일정이나 시간 잡은 할 일과 겹치는지 확인해요. */
+export function hasEventOverlap(
+  startAt: string,
+  endAt: string,
+  busyItems: readonly (CalendarEvent | Card)[],
+  excludeId?: string,
+): boolean {
+  return busyItems.some(
+    (item) =>
+      item.id !== excludeId &&
+      !('allDay' in item && item.allDay) &&
+      Boolean(item.startAt && item.endAt) &&
+      overlaps(startAt, endAt, item.startAt!, item.endAt!),
+  );
+}
+
 /** 화면 표시를 위해 제목에서 #해시태그를 분리하고 깔끔한 본문만 돌려줘요. 원문은 고치지 않아요. */
 export function splitTitleAndTags(title: string): { cleanTitle: string; tags: string[] } {
   const tags = new Set<string>();

@@ -42,8 +42,10 @@ import {
   dayKey,
   eventsOnDay,
   groupEventsByDay,
+  hasEventOverlap,
   MAX_EVENT_TITLE_LENGTH,
   overlaps,
+  parseEventFormDefaults,
   shiftDay,
   splitTitleAndTags,
   suggestSlots as calculateSlots,
@@ -1032,9 +1034,7 @@ test('확장 유의어, 72/28 벡터 블렌딩, 이방성 보정, 하이브리�
   assert(cosineSimilarity(centered.get('#a1'), centered.get('#a2')) > 0.9);
 
   const sim = createHybridTagSimilarity({
-    categories: [
-      { tags: ['#토익', '#영작'] },
-    ],
+    categories: [{ tags: ['#토익', '#영작'] }],
     vectors: new Map([
       ['#다이어트', new Float32Array([1, 0, 0, 0])],
       ['#식단', new Float32Array([0.92, 0.39, 0, 0])],
@@ -1079,10 +1079,30 @@ test('계층적 평일/주말 골든아워와 버킷 내부 시간 커널이 요
     makeTaskAt('we-e3', '2026-10-31', 19),
   ];
   const records = [
-    ...['wd-m1', 'wd-m2', 'wd-m3'].map((id) => ({ id: `r-${id}`, cardId: id, result: 'not_done', recordedAt: '2026-10-28T12:00:00Z' })),
-    ...['wd-e1', 'wd-e2', 'wd-e3'].map((id) => ({ id: `r-${id}`, cardId: id, result: 'done', recordedAt: '2026-10-28T12:00:00Z' })),
-    ...['we-m1', 'we-m2', 'we-m3'].map((id) => ({ id: `r-${id}`, cardId: id, result: 'done', recordedAt: '2026-10-31T12:00:00Z' })),
-    ...['we-e1', 'we-e2', 'we-e3'].map((id) => ({ id: `r-${id}`, cardId: id, result: 'not_done', recordedAt: '2026-10-31T12:00:00Z' })),
+    ...['wd-m1', 'wd-m2', 'wd-m3'].map((id) => ({
+      id: `r-${id}`,
+      cardId: id,
+      result: 'not_done',
+      recordedAt: '2026-10-28T12:00:00Z',
+    })),
+    ...['wd-e1', 'wd-e2', 'wd-e3'].map((id) => ({
+      id: `r-${id}`,
+      cardId: id,
+      result: 'done',
+      recordedAt: '2026-10-28T12:00:00Z',
+    })),
+    ...['we-m1', 'we-m2', 'we-m3'].map((id) => ({
+      id: `r-${id}`,
+      cardId: id,
+      result: 'done',
+      recordedAt: '2026-10-31T12:00:00Z',
+    })),
+    ...['we-e1', 'we-e2', 'we-e3'].map((id) => ({
+      id: `r-${id}`,
+      cardId: id,
+      result: 'not_done',
+      recordedAt: '2026-10-31T12:00:00Z',
+    })),
   ];
   const itemTagsById = new Map(tasks.map((t) => [t.id, ['#알고리즘']]));
 
@@ -1141,18 +1161,78 @@ test('계층적 평일/주말 골든아워와 버킷 내부 시간 커널이 요
 test('우측 검열된 partial 표본을 배제하고 사분위 소요 시간 범위를 함께 반환해요', () => {
   const now = Date.parse('2026-10-28T00:00:00Z');
   const tasks = [
-    { id: 'p1', status: 'confirmed', title: '코딩 1', startAt: '2026-10-24T10:00:00Z', endAt: '2026-10-24T11:00:00Z' },
-    { id: 'p2', status: 'confirmed', title: '코딩 2', startAt: '2026-10-25T10:00:00Z', endAt: '2026-10-25T11:00:00Z' },
-    { id: 'p3', status: 'confirmed', title: '코딩 3', startAt: '2026-10-26T10:00:00Z', endAt: '2026-10-26T11:00:00Z' },
-    { id: 'p4', status: 'confirmed', title: '코딩 중단 1', startAt: '2026-10-27T10:00:00Z', endAt: '2026-10-27T11:00:00Z' },
-    { id: 'p5', status: 'confirmed', title: '코딩 중단 2', startAt: '2026-10-27T12:00:00Z', endAt: '2026-10-27T13:00:00Z' },
+    {
+      id: 'p1',
+      status: 'confirmed',
+      title: '코딩 1',
+      startAt: '2026-10-24T10:00:00Z',
+      endAt: '2026-10-24T11:00:00Z',
+    },
+    {
+      id: 'p2',
+      status: 'confirmed',
+      title: '코딩 2',
+      startAt: '2026-10-25T10:00:00Z',
+      endAt: '2026-10-25T11:00:00Z',
+    },
+    {
+      id: 'p3',
+      status: 'confirmed',
+      title: '코딩 3',
+      startAt: '2026-10-26T10:00:00Z',
+      endAt: '2026-10-26T11:00:00Z',
+    },
+    {
+      id: 'p4',
+      status: 'confirmed',
+      title: '코딩 중단 1',
+      startAt: '2026-10-27T10:00:00Z',
+      endAt: '2026-10-27T11:00:00Z',
+    },
+    {
+      id: 'p5',
+      status: 'confirmed',
+      title: '코딩 중단 2',
+      startAt: '2026-10-27T12:00:00Z',
+      endAt: '2026-10-27T13:00:00Z',
+    },
   ];
   const records = [
-    { id: 'pr1', cardId: 'p1', result: 'done', actualMinutes: 90, recordedAt: '2026-10-24T12:00:00Z' },
-    { id: 'pr2', cardId: 'p2', result: 'done', actualMinutes: 85, recordedAt: '2026-10-25T12:00:00Z' },
-    { id: 'pr3', cardId: 'p3', result: 'done', actualMinutes: 105, recordedAt: '2026-10-26T12:00:00Z' },
-    { id: 'pr4', cardId: 'p4', result: 'partial', actualMinutes: 20, recordedAt: '2026-10-27T12:00:00Z' },
-    { id: 'pr5', cardId: 'p5', result: 'partial', actualMinutes: 25, recordedAt: '2026-10-27T14:00:00Z' },
+    {
+      id: 'pr1',
+      cardId: 'p1',
+      result: 'done',
+      actualMinutes: 90,
+      recordedAt: '2026-10-24T12:00:00Z',
+    },
+    {
+      id: 'pr2',
+      cardId: 'p2',
+      result: 'done',
+      actualMinutes: 85,
+      recordedAt: '2026-10-25T12:00:00Z',
+    },
+    {
+      id: 'pr3',
+      cardId: 'p3',
+      result: 'done',
+      actualMinutes: 105,
+      recordedAt: '2026-10-26T12:00:00Z',
+    },
+    {
+      id: 'pr4',
+      cardId: 'p4',
+      result: 'partial',
+      actualMinutes: 20,
+      recordedAt: '2026-10-27T12:00:00Z',
+    },
+    {
+      id: 'pr5',
+      cardId: 'p5',
+      result: 'partial',
+      actualMinutes: 25,
+      recordedAt: '2026-10-27T14:00:00Z',
+    },
   ];
   const tags = new Map(tasks.map((t) => [t.id, ['#코딩']]));
   const est = estimateRealisticDuration(60, records, tasks, {
@@ -1171,16 +1251,45 @@ test('암묵적 슬롯 선택 피드백과 연속 몰입 피로도 분산이 추
   const now = Date.parse('2026-10-27T23:00:00Z'); // 2026-10-28 08:00 KST
 
   const singlePref = computeSlotPreferenceBonus(
-    [{ id: 'f1', tags: ['#개발'], chosenHourKst: 19, dayType: 'weekday', recordedAt: '2026-10-27T10:00:00Z' }],
+    [
+      {
+        id: 'f1',
+        tags: ['#개발'],
+        chosenHourKst: 19,
+        dayType: 'weekday',
+        recordedAt: '2026-10-27T10:00:00Z',
+      },
+    ],
     { targetTags: ['#개발'], now },
   );
   assert.equal(singlePref(19, 'weekday'), 0);
 
   const pref = computeSlotPreferenceBonus(
     [
-      { id: 'f1', tags: ['#개발'], chosenHourKst: 19, dayType: 'weekday', rejectedTopHourKst: 10, recordedAt: '2026-10-25T10:00:00Z' },
-      { id: 'f2', tags: ['#개발'], chosenHourKst: 19.5, dayType: 'weekday', rejectedTopHourKst: 10, recordedAt: '2026-10-26T10:00:00Z' },
-      { id: 'f3', tags: ['#개발'], chosenHourKst: 19, dayType: 'weekday', rejectedTopHourKst: 10, recordedAt: '2026-10-27T10:00:00Z' },
+      {
+        id: 'f1',
+        tags: ['#개발'],
+        chosenHourKst: 19,
+        dayType: 'weekday',
+        rejectedTopHourKst: 10,
+        recordedAt: '2026-10-25T10:00:00Z',
+      },
+      {
+        id: 'f2',
+        tags: ['#개발'],
+        chosenHourKst: 19.5,
+        dayType: 'weekday',
+        rejectedTopHourKst: 10,
+        recordedAt: '2026-10-26T10:00:00Z',
+      },
+      {
+        id: 'f3',
+        tags: ['#개발'],
+        chosenHourKst: 19,
+        dayType: 'weekday',
+        rejectedTopHourKst: 10,
+        recordedAt: '2026-10-27T10:00:00Z',
+      },
     ],
     { targetTags: ['#개발'], now },
   );
@@ -1189,7 +1298,12 @@ test('암묵적 슬롯 선택 피드백과 연속 몰입 피로도 분산이 추
 
   // 09~12시 연속 3시간 고집중 #개발 일정 뒤에는 12시(4시간 연속)보다 휴식을 두고 13시 이후를 우선 추천해요.
   const events = [
-    { id: 'd1', title: '백엔드 설계 #개발', startAt: '2026-10-28T00:00:00Z', endAt: '2026-10-28T03:00:00Z' },
+    {
+      id: 'd1',
+      title: '백엔드 설계 #개발',
+      startAt: '2026-10-28T00:00:00Z',
+      endAt: '2026-10-28T03:00:00Z',
+    },
   ];
   const slots = suggestSlotsAcrossDays(['2026-10-28'], events, [], {
     now,
@@ -1200,4 +1314,92 @@ test('암묵적 슬롯 선택 피드백과 연속 몰입 피로도 분산이 추
   });
   const topHour = new Date(Date.parse(slots[0].startAt) + 9 * 3600000).getUTCHours();
   assert(topHour >= 13, `expected break after 3h deep block instead of 12:00, got ${topHour}시`);
+});
+
+test('parseEventFormDefaults는 기존 일정을 서울 시간대 기준 수정 폼 초기값으로 변환해요', () => {
+  const timed = {
+    id: 'ev-1',
+    calendarId: '내 캘린더',
+    title: '스프린트 리뷰 #업무',
+    startAt: '2026-12-09T05:30:00.000Z', // 14:30 KST
+    endAt: '2026-12-09T07:00:00.000Z', // 16:00 KST (90분)
+    allDay: false,
+    timezone: 'Asia/Seoul',
+    source: 'google',
+  };
+  assert.deepEqual(parseEventFormDefaults(timed), {
+    day: '2026-12-09',
+    title: '스프린트 리뷰 #업무',
+    allDay: false,
+    startHour: 14,
+    startMinute: 30,
+    durationMinutes: 90,
+  });
+
+  // UTC 15:00은 서울 기준 다음 날 00:00 종일 일정이에요.
+  const allDayEv = {
+    id: 'ev-2',
+    calendarId: '내 캘린더',
+    title: '휴가',
+    startAt: '2026-12-09T15:00:00.000Z',
+    endAt: '2026-12-10T15:00:00.000Z',
+    allDay: true,
+    timezone: 'Asia/Seoul',
+    source: 'google',
+  };
+  assert.deepEqual(parseEventFormDefaults(allDayEv), {
+    day: '2026-12-10',
+    title: '휴가',
+    allDay: true,
+    startHour: 9,
+    startMinute: 0,
+    durationMinutes: 60,
+  });
+});
+
+test('hasEventOverlap은 수정 중인 자기 자신(excludeId)과 종일 일정을 제외하고 겹침을 판정해요', () => {
+  const selfEvent = {
+    id: 'ev-self',
+    calendarId: '내 캘린더',
+    title: '기존 회의',
+    startAt: '2026-12-09T01:00:00.000Z', // 10:00 KST
+    endAt: '2026-12-09T02:00:00.000Z', // 11:00 KST
+    allDay: false,
+    timezone: 'Asia/Seoul',
+    source: 'google',
+  };
+  const otherEvent = {
+    id: 'ev-other',
+    calendarId: '내 캘린더',
+    title: '점심 약속',
+    startAt: '2026-12-09T03:00:00.000Z', // 12:00 KST
+    endAt: '2026-12-09T04:00:00.000Z', // 13:00 KST
+    allDay: false,
+    timezone: 'Asia/Seoul',
+    source: 'google',
+  };
+  const allDayEvent = {
+    id: 'ev-allday',
+    calendarId: '내 캘린더',
+    title: '워크숍',
+    startAt: '2026-12-08T15:00:00.000Z',
+    endAt: '2026-12-09T15:00:00.000Z',
+    allDay: true,
+    timezone: 'Asia/Seoul',
+    source: 'google',
+  };
+  const busy = [selfEvent, otherEvent, allDayEvent];
+
+  // 자기 자신을 제외하면 같은 시간대로 수정해도 겹침 오경고가 뜨지 않아요.
+  assert.equal(
+    hasEventOverlap('2026-12-09T01:00:00.000Z', '2026-12-09T02:30:00.000Z', busy, 'ev-self'),
+    false,
+  );
+  // 자기 자신을 제외하지 않으면 겹침으로 감지돼요.
+  assert.equal(hasEventOverlap('2026-12-09T01:00:00.000Z', '2026-12-09T02:30:00.000Z', busy), true);
+  // 다른 일정 시간대로 옮기면 겹침을 정확히 감지해요.
+  assert.equal(
+    hasEventOverlap('2026-12-09T02:30:00.000Z', '2026-12-09T03:30:00.000Z', busy, 'ev-self'),
+    true,
+  );
 });

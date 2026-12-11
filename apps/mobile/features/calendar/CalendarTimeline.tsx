@@ -30,6 +30,7 @@ export const CalendarTimeline = memo(function CalendarTimeline({
   fullDay = false,
   onSelectDayHeader,
   onSelectSlot,
+  onSelectEvent,
   onSelectTask,
 }: {
   days: string[];
@@ -39,6 +40,7 @@ export const CalendarTimeline = memo(function CalendarTimeline({
   fullDay?: boolean;
   onSelectDayHeader?: (day: string) => void;
   onSelectSlot?: (day: string, hour?: number) => void;
+  onSelectEvent?: (event: CalendarEvent) => void;
   onSelectTask?: (task: Card) => void;
 }) {
   const today = useMemo(() => dayKey(new Date()), []);
@@ -60,6 +62,7 @@ export const CalendarTimeline = memo(function CalendarTimeline({
         cleanTitle: splitTitleAndTags(e.title).cleanTitle,
         startMs: Date.parse(e.startAt),
         endMs: Date.parse(e.endAt),
+        eventRef: e,
       }));
 
     const nextAllDayColumns = dayBounds.map(({ day, startMs, endMs }) => ({
@@ -77,6 +80,7 @@ export const CalendarTimeline = memo(function CalendarTimeline({
           range: `${timeLabel(e.startAt)} ~ ${timeLabel(e.endAt)}`,
           startMs: Date.parse(e.startAt),
           endMs: Date.parse(e.endAt),
+          eventRef: e as CalendarEvent | undefined,
           taskRef: undefined as Card | undefined,
         })),
       ...(tasks ?? [])
@@ -90,6 +94,7 @@ export const CalendarTimeline = memo(function CalendarTimeline({
           range: `${timeLabel(t.startAt)} ~ ${timeLabel(t.endAt)}`,
           startMs: Date.parse(t.startAt),
           endMs: Date.parse(t.endAt),
+          eventRef: undefined as CalendarEvent | undefined,
           taskRef: t as Card | undefined,
         })),
     ];
@@ -172,8 +177,10 @@ export const CalendarTimeline = memo(function CalendarTimeline({
                   <Pressable
                     key={ev.id}
                     accessibilityRole="button"
-                    accessibilityLabel={`${ev.cleanTitle}, 종일 일정 열기`}
-                    onPress={() => onSelectSlot?.(day)}
+                    accessibilityLabel={`${ev.cleanTitle}, 종일 일정 수정`}
+                    onPress={() =>
+                      onSelectEvent ? onSelectEvent(ev.eventRef) : onSelectSlot?.(day)
+                    }
                     className={`rounded-md border-l-[3px] px-2 py-1 ${
                       isSecond ? 'border-l-cal-2 bg-cal-2-soft' : 'border-l-cal-1 bg-cal-1-soft'
                     }`}
@@ -254,12 +261,14 @@ export const CalendarTimeline = memo(function CalendarTimeline({
                     accessibilityLabel={
                       isTask
                         ? `${event.cleanTitle}, 할 일 ${event.range}, 눌러서 시간 변경`
-                        : `${event.cleanTitle}, ${event.range}, 눌러서 상세 보기`
+                        : `${event.cleanTitle}, ${event.range}, 눌러서 일정 수정`
                     }
                     onPress={() =>
                       isTask && event.taskRef && onSelectTask
                         ? onSelectTask(event.taskRef)
-                        : onSelectSlot?.(day)
+                        : event.eventRef && onSelectEvent
+                          ? onSelectEvent(event.eventRef)
+                          : onSelectSlot?.(day)
                     }
                     className={`absolute overflow-hidden rounded-md ${blockClass} ${compact ? 'px-1 py-0.5' : 'px-2.5 py-1'}`}
                     style={posStyle}

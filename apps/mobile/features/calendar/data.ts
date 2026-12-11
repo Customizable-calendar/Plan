@@ -335,51 +335,37 @@ export async function loadCalendar(options?: {
         return;
       }
 
-      if (isCalendarRemote) {
-        const [storedEvents, allCards] = await Promise.all([eventTable.list(), listCards()]);
-        if (reqId !== loadRequestId) return;
-        const cards = allCards.filter(
-          (card) => (card.type === 'event' || card.type === 'task') && card.status !== 'dismissed',
-        );
-        const cardEvents: CalendarEvent[] = cards
-          .filter(
-            (card): card is Card & { startAt: string } =>
-              card.type === 'event' && card.status === 'confirmed' && Boolean(card.startAt),
-          )
-          .map((card) => ({
-            id: `card-event:${card.id}`,
-            calendarId: '노트 일정',
-            title: card.title,
-            startAt: card.startAt,
-            endAt: card.endAt ?? new Date(Date.parse(card.startAt) + 3600000).toISOString(),
-            allDay: false,
-            timezone: TIMEZONE,
-            source: 'google',
-          }));
-        const tasks = cards.filter((card) => card.type === 'task');
-        const allRemoteEvents = [...storedEvents, ...cardEvents].sort((a, b) =>
-          a.startAt.localeCompare(b.startAt),
-        );
-        for (const item of [...allRemoteEvents, ...tasks]) {
-          void seedExplicitTagsFromTitle(item.id, item.title);
-        }
-        updateCalendarTagCorpus([...allRemoteEvents, ...tasks]);
-        publish({
-          events: allRemoteEvents,
-          tasks,
-          fixtureDay: undefined,
-          loading: false,
-          error: '',
-        });
-        return;
-      }
-
-      // 계정 연결이 꺼진 빌드라도 개발용 더미 모드가 아니면 빈 목록으로 시작해요.
+      const [storedEvents, allCards] = await Promise.all([eventTable.list(), listCards()]);
       if (reqId !== loadRequestId) return;
-      updateCalendarTagCorpus([]);
+      const cards = allCards.filter(
+        (card) => (card.type === 'event' || card.type === 'task') && card.status !== 'dismissed',
+      );
+      const cardEvents: CalendarEvent[] = cards
+        .filter(
+          (card): card is Card & { startAt: string } =>
+            card.type === 'event' && card.status === 'confirmed' && Boolean(card.startAt),
+        )
+        .map((card) => ({
+          id: `card-event:${card.id}`,
+          calendarId: '노트 일정',
+          title: card.title,
+          startAt: card.startAt,
+          endAt: card.endAt ?? new Date(Date.parse(card.startAt) + 3600000).toISOString(),
+          allDay: false,
+          timezone: TIMEZONE,
+          source: 'google',
+        }));
+      const tasks = cards.filter((card) => card.type === 'task');
+      const allStoredEvents = [...storedEvents, ...cardEvents].sort((a, b) =>
+        a.startAt.localeCompare(b.startAt),
+      );
+      for (const item of [...allStoredEvents, ...tasks]) {
+        void seedExplicitTagsFromTitle(item.id, item.title);
+      }
+      updateCalendarTagCorpus([...allStoredEvents, ...tasks]);
       publish({
-        events: [],
-        tasks: [],
+        events: allStoredEvents,
+        tasks,
         fixtureDay: undefined,
         loading: false,
         error: '',
@@ -409,13 +395,7 @@ export async function refreshCalendar(): Promise<void> {
     }
     return;
   }
-  if (isCalendarRemote) {
-    await loadCalendar({ silent: !state.loading });
-    return;
-  }
-  if (state.loading) {
-    await loadCalendar();
-  }
+  await loadCalendar({ silent: !state.loading });
 }
 
 export function useCalendar() {
@@ -458,7 +438,7 @@ export async function listCalendarTasks(): Promise<Card[]> {
 }
 export async function confirmTask(id: string): Promise<void> {
   const task = state.tasks.find((item) => item.id === id);
-  if (isCalendarRemote && !isCalendarTestMode() && task) {
+  if (!isCalendarTestMode() && task) {
     await saveCard({ ...task, status: 'confirmed' });
   }
   publish({
@@ -503,7 +483,7 @@ export async function saveTimeSlot(
   if (!task || task.status !== 'confirmed') throw new Error('먼저 할 일 내용을 확인해 주세요.');
   validateTaskSlot(task, slot, options);
   const nextTask: Card = { ...task, startAt: slot.startAt, endAt: slot.endAt };
-  if (isCalendarRemote && !isCalendarTestMode()) await saveCard(nextTask);
+  if (!isCalendarTestMode()) await saveCard(nextTask);
   publish({
     ...state,
     tasks: state.tasks.map((item) => (item.id === id ? nextTask : item)),
@@ -525,7 +505,7 @@ export async function confirmAndSaveTimeSlot(
     startAt: slot.startAt,
     endAt: slot.endAt,
   };
-  if (isCalendarRemote && !isCalendarTestMode()) await saveCard(nextTask);
+  if (!isCalendarTestMode()) await saveCard(nextTask);
   publish({
     ...state,
     tasks: state.tasks.map((item) => (item.id === id ? nextTask : item)),
@@ -537,12 +517,14 @@ export async function clearTaskTimeSlot(id: string): Promise<void> {
   const task = state.tasks.find((item) => item.id === id);
   if (!task) return;
   const nextTask: Card = { ...task, startAt: undefined, endAt: undefined };
-  if (isCalendarRemote && !isCalendarTestMode()) await saveCard(nextTask);
+  if (!isCalendarTestMode()) await saveCard(nextTask);
   publish({
     ...state,
     tasks: state.tasks.map((item) => (item.id === id ? nextTask : item)),
   });
 }
+
+const CARD_EVENT_PREFIX = 'card-event:';
 
 export async function saveCalendarEvent(event: CalendarEvent): Promise<void> {
   const { cleanTitle, tags } = stripInlineHashtags(event.title);
@@ -551,8 +533,29 @@ export async function saveCalendarEvent(event: CalendarEvent): Promise<void> {
     startAt: event.startAt,
     endAt: event.endAt,
   });
-  const cleanEvent: CalendarEvent = { ...event, title: validatedTitle };
-  if (isCalendarRemote && !isCalendarTestMode()) await eventTable.put([cleanEvent]);
+  const isCardEvent = event.id.startsWith(CARD_EVENT_PREFIX);
+  const cleanEvent: CalendarEvent = {
+    ...event,
+    title: validatedTitle,
+    allDay: isCardEvent ? false : event.allDay,
+  };
+  if (!isCalendarTestMode()) {
+    if (isCardEvent) {
+      // 메모 카드에서 가져온 일정은 calendar_events에 중복 저장하지 않고 원본 카드를 수정해요.
+      const cardId = cleanEvent.id.slice(CARD_EVENT_PREFIX.length);
+      const cards = await listCards();
+      const origin = cards.find((item) => item.id === cardId);
+      if (!origin) throw new Error('연결된 메모 일정을 찾지 못했어요.');
+      await saveCard({
+        ...origin,
+        title: cleanEvent.title,
+        startAt: cleanEvent.startAt,
+        endAt: cleanEvent.endAt,
+      });
+    } else {
+      await eventTable.put([cleanEvent]);
+    }
+  }
   if (tags.length > 0) {
     await setItemManualTags(cleanEvent.id, tags);
   }
@@ -570,7 +573,7 @@ export async function saveCalendarEvent(event: CalendarEvent): Promise<void> {
 }
 
 export async function deleteCalendarEvent(id: string): Promise<void> {
-  if (isCalendarRemote && !isCalendarTestMode()) await eventTable.remove([id]);
+  if (!isCalendarTestMode()) await eventTable.remove([id]);
   const events = state.events.filter((item) => item.id !== id);
   updateCalendarTagCorpus([...events, ...state.tasks]);
   publish({

@@ -245,6 +245,8 @@ export function CalendarScreen() {
     day: string;
     initialHour?: number;
     initialTab?: 'agenda' | 'add';
+    editEvent?: CalendarEvent;
+    notice?: string;
   }>();
   const [candidateTask, setCandidateTask] = useState<Card>();
   const [showHashtags, setShowHashtags] = useState(false);
@@ -495,12 +497,18 @@ export function CalendarScreen() {
   );
 
   const openDaySheet = useCallback(
-    (targetDay: string, initialHour?: number, initialTab?: 'agenda' | 'add') => {
+    (targetDay: string, initialHour?: number, initialTab?: 'agenda' | 'add', notice?: string) => {
       setDay(targetDay);
-      setSheetTarget({ day: targetDay, initialHour, initialTab });
+      setSheetTarget({ day: targetDay, initialHour, initialTab, notice });
     },
     [],
   );
+
+  const openEventEditor = useCallback((ev: CalendarEvent) => {
+    const targetDay = dayKey(ev.startAt);
+    setDay(targetDay);
+    setSheetTarget({ day: targetDay, initialTab: 'add', editEvent: ev });
+  }, []);
 
   const openTagGraph = useCallback((tag?: string) => {
     setCandidateTask(undefined);
@@ -843,6 +851,7 @@ export function CalendarScreen() {
                     onScrollY={handleListScrollY}
                     onToggleTaskCheck={handleToggleTaskCheck}
                     onOpenDaySheet={openDaySheet}
+                    onSelectEvent={openEventEditor}
                     onSelectTask={setCandidateTask}
                     onPressTag={openTagGraph}
                     onJumpToday={handleJumpToday}
@@ -933,6 +942,7 @@ export function CalendarScreen() {
                       fullDay={fullDay}
                       onSelectDayHeader={handleSelectTimelineDayHeader}
                       onSelectSlot={handleSelectTimelineSlot}
+                      onSelectEvent={openEventEditor}
                       onSelectTask={setCandidateTask}
                     />
                   </ScrollView>
@@ -970,13 +980,18 @@ export function CalendarScreen() {
         />
       ) : sheetTarget ? (
         <CalendarDaySheet
-          key={`${sheetTarget.day}:${sheetTarget.initialHour ?? 'd'}:${sheetTarget.initialTab ?? 'auto'}`}
+          key={`${sheetTarget.day}:${sheetTarget.initialHour ?? 'd'}:${sheetTarget.initialTab ?? 'auto'}:${sheetTarget.editEvent?.id ?? 'new'}:${sheetTarget.notice ?? ''}`}
           day={sheetTarget.day}
           initialHour={sheetTarget.initialHour}
           initialTab={sheetTarget.initialTab}
+          initialEditEvent={sheetTarget.editEvent}
+          initialNotice={sheetTarget.notice}
           events={sheetDayEvents}
+          allEvents={events}
           tasks={tasks}
-          onChangeDay={(nextDay) => openDaySheet(nextDay)}
+          onChangeDay={(nextDay, nextNotice) =>
+            openDaySheet(nextDay, undefined, 'agenda', nextNotice)
+          }
           onSelectTask={setCandidateTask}
           onPressTag={openTagGraph}
           onClose={() => setSheetTarget(undefined)}
