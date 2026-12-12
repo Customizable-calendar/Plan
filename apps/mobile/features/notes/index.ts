@@ -9,6 +9,8 @@ export { QuickNoteInput } from './QuickNoteInput';
 export { MemoLogScreen } from './MemoLogScreen';
 export { TrashScreen } from './TrashScreen';
 export { listNotes } from './data';
+// 메모 글에 붙은 사진 줄을 떼어 낼 때 써요(AI 초안 일정 정리 등).
+export { splitMemoPhotos } from './photos';
 
 export const feature = defineFeature({
   id: 'notes',

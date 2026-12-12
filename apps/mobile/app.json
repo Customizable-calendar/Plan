@@ -45,6 +45,13 @@
       ],
       "expo-sharing",
       "expo-audio",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "메모와 문서에 사진을 붙이려고 사진첩을 써요.",
+          "cameraPermission": "메모에 바로 찍은 사진을 붙이려고 카메라를 써요."
+        }
+      ],
       "./plugins/with-app-shortcuts"
     ],
     "experiments": {

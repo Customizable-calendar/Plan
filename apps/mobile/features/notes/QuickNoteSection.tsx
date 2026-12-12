@@ -4,6 +4,7 @@ import { Link } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
 import { Pressable, Text, View } from 'react-native';
 
+import { splitMemoPhotos } from './photos';
 import { QuickNoteInput } from './QuickNoteInput';
 import { useChecklists } from './useNotes';
 
@@ -18,7 +19,8 @@ interface Props {
 
 /** 막 쓰기 입력 + 메모 화면 입구 + 바로 아래 체크리스트. 카드 탭이 맨 위에 붙여요. */
 export function QuickNoteSection({ onSaved, autoFocus }: Props) {
-  const handleSaved = (note: Note) => onSaved?.(note.text);
+  // 카드 찾기에는 사진 줄을 뺀 글만 넘겨요.
+  const handleSaved = (note: Note) => onSaved?.(splitMemoPhotos(note.text).text);
 
   return (
     <View className="gap-2">
