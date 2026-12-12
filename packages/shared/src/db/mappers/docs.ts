@@ -1,4 +1,5 @@
 // docs_sessions, docs_documents 행(snake_case) ↔ 앱 Session, Document(camelCase). (테이블: B, 기능: A)
+import { normalizeHashtagList } from '../../tags';
 import type { Document, Session } from '../../types';
 import type { Tables, TablesInsert } from '../database.types';
 
@@ -23,6 +24,7 @@ export function toSession(row: SessionRow): Session {
   if (row.source_note_id !== null && row.source_text !== null) {
     session.source = { noteId: row.source_note_id, text: row.source_text };
   }
+  if (row.tags.length > 0) session.tags = row.tags;
   return session;
 }
 
@@ -35,13 +37,14 @@ export function toSessionInsert(session: Session): SessionInsert {
     last_document_id: session.lastDocumentId,
     source_note_id: session.source?.noteId ?? null,
     source_text: session.source?.text ?? null,
+    tags: normalizeHashtagList(session.tags),
     created_at: session.createdAt,
     updated_at: session.updatedAt,
   };
 }
 
 export function toDocument(row: DocumentRow): Document {
-  return {
+  const doc: Document = {
     id: row.id,
     templateId: row.template_id,
     title: row.title,
@@ -50,6 +53,8 @@ export function toDocument(row: DocumentRow): Document {
     createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at),
   };
+  if (row.tags.length > 0) doc.tags = row.tags;
+  return doc;
 }
 
 export function toDocumentInsert(document: Document): DocumentInsert {
@@ -59,6 +64,7 @@ export function toDocumentInsert(document: Document): DocumentInsert {
     title: document.title,
     body: document.body,
     card_ids: document.cardIds,
+    tags: normalizeHashtagList(document.tags),
     created_at: document.createdAt,
     updated_at: document.updatedAt,
   };

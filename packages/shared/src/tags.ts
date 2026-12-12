@@ -4,6 +4,38 @@ import type { TagCategory, TagSuggestion } from './types';
 const TAG = /^#[^\s#]+$/;
 
 /**
+ * 해시태그 입력을 DB 저장 규격(`#` 시작, 공백·중복 `#` 없음)으로 정리해요.
+ * 비어 있으면 null을 돌려줘요.
+ */
+export function normalizeHashtagValue(raw: string): string | null {
+  const cleaned = raw
+    .normalize('NFC')
+    .trim()
+    .replace(/^#+/, '')
+    .replace(/#+$/g, '')
+    .replace(/#/g, '')
+    .replace(/\s+/g, '_');
+  if (!cleaned) return null;
+  const tag = `#${cleaned}`;
+  return TAG.test(tag) ? tag : null;
+}
+
+/** 해시태그 목록을 정리하고 중복을 제거해요. */
+export function normalizeHashtagList(raw: readonly string[] | undefined): string[] {
+  if (!raw?.length) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    const tag = normalizeHashtagValue(item);
+    if (tag && !seen.has(tag)) {
+      seen.add(tag);
+      out.push(tag);
+    }
+  }
+  return out;
+}
+
+/**
  * 추천을 믿을 수 있는 것만 남겨요.
  * - 쓰고 있는 해시태그(knownTags)만, 아직 카테고리가 없는 해시태그만
  * - assign은 있는 카테고리로만

@@ -55,16 +55,35 @@ describe('docs_documents 변환', () => {
     }
   });
 
-  it('카드 id 배열을 그대로 둔다', () => {
+  it('카드 id 배열과 해시태그 배열을 정리해 왕복한다', () => {
     const doc: Document = {
       id: 'draft-1',
       templateId: 'work-log',
       title: '업무일지 11/18',
       body: '## 한 일\n',
       cardIds: ['card-1', 'card-2'],
+      tags: ['#업무일지', '#스프린트_회고'],
       createdAt: '2026-11-18T00:00:00.000Z',
       updatedAt: '2026-11-18T01:00:00.000Z',
     };
-    expect(toDocument(asRow(toDocumentInsert(doc)) as DocumentRow)).toEqual(doc);
+    const insert = toDocumentInsert({
+      ...doc,
+      tags: ['업무일지', '#스프린트 회고', '#업무일지', '   '],
+    });
+    expect(insert.tags).toEqual(['#업무일지', '#스프린트_회고']);
+    expect(toDocument(asRow(insert) as DocumentRow)).toEqual(doc);
+  });
+
+  it('세션 해시태그도 비어 있으면 생략하고 있으면 그대로 복원한다', () => {
+    const tagged: Session = {
+      id: 'session-tagged',
+      templateId: 'meeting-notes',
+      title: '회의록',
+      lastDocumentId: null,
+      tags: ['#회의록', '#기획'],
+      createdAt: '2026-11-18T00:00:00.000Z',
+      updatedAt: '2026-11-18T00:00:00.000Z',
+    };
+    expect(toSession(asRow(toSessionInsert(tagged)) as SessionRow)).toEqual(tagged);
   });
 });

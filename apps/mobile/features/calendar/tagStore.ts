@@ -38,6 +38,14 @@ let loadedOwner: string | null = null;
 let loadedInTestMode = false;
 let loadPromise: Promise<void> | undefined;
 const listeners = new Set<() => void>();
+let itemTagPersister: ((itemId: string, tags: string[] | undefined) => Promise<void>) | null = null;
+
+/** 캘린더 일정·할 일 DB(calendar_events.tags / cards_cards.tags)와 수동 태그 변경을 동기화할 핸들러를 등록해요. */
+export function registerCalendarTagPersister(
+  persister: ((itemId: string, tags: string[] | undefined) => Promise<void>) | null,
+): void {
+  itemTagPersister = persister;
+}
 
 async function resolveOwner(): Promise<string> {
   try {
@@ -208,6 +216,32 @@ export function updateCalendarTagCorpus(
   });
 }
 
+/** DB(calendar_events.tags, cards_cards.tags)에 저장된 명시적 태그를 내부 스토어에 반영해요. */
+export async function hydrateDbTagsBatch(
+  items: readonly { id: string; tags?: readonly string[] }[],
+): Promise<void> {
+  if (isDevDummyMode()) return;
+  let nextOverrides: TagOverrides | null = null;
+  for (const item of items) {
+    if (!item.id || !item.tags || item.tags.length === 0) continue;
+    const normalized = normalizeTagList(item.tags);
+    if (normalized.length === 0) continue;
+    const existing = nextOverrides ? nextOverrides[item.id] : snapshot.overrides[item.id];
+    if (
+      existing &&
+      existing.length === normalized.length &&
+      existing.every((tag, idx) => tag === normalized[idx])
+    ) {
+      continue;
+    }
+    nextOverrides ??= { ...snapshot.overrides };
+    nextOverrides[item.id] = normalized;
+  }
+  if (!nextOverrides) return;
+  emit({ ...snapshot, overrides: nextOverrides });
+  await persistOverrides(nextOverrides);
+}
+
 /** 여러 일정·할 일 제목의 명시적 `#태그`를 한 번의 상태 발행과 저장으로 일괄 이관해요. */
 export async function seedExplicitTagsBatch(
   items: readonly { id: string; title: string }[],
@@ -246,7 +280,11 @@ export async function seedExplicitTagsFromTitle(itemId: string, title: string): 
 }
 
 /** 특정 일정/할 일의 내부 태그 목록을 사용자가 직접 지정한 값으로 저장해요. */
-export async function setItemManualTags(itemId: string, tags: readonly string[]): Promise<void> {
+export async function setItemManualTags(
+  itemId: string,
+  tags: readonly string[],
+  options?: { syncDb?: boolean },
+): Promise<void> {
   if (!itemId) return;
   const normalized = normalizeTagList(tags);
   const overrides: TagOverrides = {
@@ -255,16 +293,26 @@ export async function setItemManualTags(itemId: string, tags: readonly string[])
   };
   emit({ ...snapshot, overrides });
   await persistOverrides(overrides);
+  if (options?.syncDb !== false && !isDevDummyMode() && itemTagPersister) {
+    await itemTagPersister(itemId, normalized).catch(() => {});
+  }
 }
 
 /** 수동 태그 지정을 해제하고 제목 기반 자동 추출 알고리즘으로 되돌려요. */
-export async function clearItemManualTags(itemId: string): Promise<void> {
+export async function clearItemManualTags(
+  itemId: string,
+  options?: { syncDb?: boolean },
+): Promise<void> {
   if (!itemId) return;
-  if (!Object.prototype.hasOwnProperty.call(snapshot.overrides, itemId)) return;
-  const nextOverrides: TagOverrides = { ...snapshot.overrides };
-  delete nextOverrides[itemId];
-  emit({ ...snapshot, overrides: nextOverrides });
-  await persistOverrides(nextOverrides);
+  if (Object.prototype.hasOwnProperty.call(snapshot.overrides, itemId)) {
+    const nextOverrides: TagOverrides = { ...snapshot.overrides };
+    delete nextOverrides[itemId];
+    emit({ ...snapshot, overrides: nextOverrides });
+    await persistOverrides(nextOverrides);
+  }
+  if (options?.syncDb !== false && !isDevDummyMode() && itemTagPersister) {
+    await itemTagPersister(itemId, undefined).catch(() => {});
+  }
 }
 
 /** 고정된 해시태그 자동 추출 강도(`2`, 적음)를 반환해요. */

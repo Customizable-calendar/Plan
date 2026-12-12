@@ -21,28 +21,28 @@ export type Database = {
                   ]
                 },"calendar_events": {
                   Row: {
-                    "all_day": boolean,"calendar_id": string,"end_at": string,"id": string,"source": Database["public"]['Enums']["calendar_event_source"],"start_at": string,"timezone": string,"title": string,"user_id": string
+                    "all_day": boolean,"calendar_id": string,"end_at": string,"id": string,"source": Database["public"]['Enums']["calendar_event_source"],"start_at": string,"tags": (string)[],"timezone": string,"title": string,"user_id": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "all_day"?: boolean,"calendar_id": string,"end_at": string,"id": string,"source"?: Database["public"]['Enums']["calendar_event_source"],"start_at": string,"timezone": string,"title": string,"user_id"?: string
+                    "all_day"?: boolean,"calendar_id": string,"end_at": string,"id": string,"source"?: Database["public"]['Enums']["calendar_event_source"],"start_at": string,"tags"?: (string)[],"timezone": string,"title": string,"user_id"?: string
                   }
                   Update: {
-                    "all_day"?: boolean,"calendar_id"?: string,"end_at"?: string,"id"?: string,"source"?: Database["public"]['Enums']["calendar_event_source"],"start_at"?: string,"timezone"?: string,"title"?: string,"user_id"?: string
+                    "all_day"?: boolean,"calendar_id"?: string,"end_at"?: string,"id"?: string,"source"?: Database["public"]['Enums']["calendar_event_source"],"start_at"?: string,"tags"?: (string)[],"timezone"?: string,"title"?: string,"user_id"?: string
                   }
                   Relationships: [
                     
                   ]
                 },"cards_cards": {
                   Row: {
-                    "created_at": string,"due_at": string | null,"end_at": string | null,"id": string,"person_name": string | null,"source_end": number,"source_ms": number | null,"source_note_id": string,"source_start": number,"source_stt_note_id": string | null,"start_at": string | null,"status": Database["public"]['Enums']["cards_card_status"],"title": string,"type": Database["public"]['Enums']["cards_card_type"],"user_id": string
+                    "created_at": string,"due_at": string | null,"end_at": string | null,"id": string,"person_name": string | null,"source_end": number,"source_ms": number | null,"source_note_id": string,"source_start": number,"source_stt_note_id": string | null,"start_at": string | null,"status": Database["public"]['Enums']["cards_card_status"],"tags": (string)[],"title": string,"type": Database["public"]['Enums']["cards_card_type"],"user_id": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "created_at"?: string,"due_at"?: string | null,"end_at"?: string | null,"id": string,"person_name"?: string | null,"source_end": number,"source_ms"?: number | null,"source_note_id": string,"source_start": number,"source_stt_note_id"?: string | null,"start_at"?: string | null,"status"?: Database["public"]['Enums']["cards_card_status"],"title": string,"type": Database["public"]['Enums']["cards_card_type"],"user_id"?: string
+                    "created_at"?: string,"due_at"?: string | null,"end_at"?: string | null,"id": string,"person_name"?: string | null,"source_end": number,"source_ms"?: number | null,"source_note_id": string,"source_start": number,"source_stt_note_id"?: string | null,"start_at"?: string | null,"status"?: Database["public"]['Enums']["cards_card_status"],"tags"?: (string)[],"title": string,"type": Database["public"]['Enums']["cards_card_type"],"user_id"?: string
                   }
                   Update: {
-                    "created_at"?: string,"due_at"?: string | null,"end_at"?: string | null,"id"?: string,"person_name"?: string | null,"source_end"?: number,"source_ms"?: number | null,"source_note_id"?: string,"source_start"?: number,"source_stt_note_id"?: string | null,"start_at"?: string | null,"status"?: Database["public"]['Enums']["cards_card_status"],"title"?: string,"type"?: Database["public"]['Enums']["cards_card_type"],"user_id"?: string
+                    "created_at"?: string,"due_at"?: string | null,"end_at"?: string | null,"id"?: string,"person_name"?: string | null,"source_end"?: number,"source_ms"?: number | null,"source_note_id"?: string,"source_start"?: number,"source_stt_note_id"?: string | null,"start_at"?: string | null,"status"?: Database["public"]['Enums']["cards_card_status"],"tags"?: (string)[],"title"?: string,"type"?: Database["public"]['Enums']["cards_card_type"],"user_id"?: string
                   }
                   Relationships: [
                     
@@ -77,28 +77,28 @@ export type Database = {
                   ]
                 },"docs_documents": {
                   Row: {
-                    "body": string,"card_ids": (string)[],"created_at": string,"id": string,"template_id": string,"title": string,"updated_at": string,"user_id": string
+                    "body": string,"card_ids": (string)[],"created_at": string,"id": string,"tags": (string)[],"template_id": string,"title": string,"updated_at": string,"user_id": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "body"?: string,"card_ids"?: (string)[],"created_at"?: string,"id": string,"template_id": string,"title": string,"updated_at"?: string,"user_id"?: string
+                    "body"?: string,"card_ids"?: (string)[],"created_at"?: string,"id": string,"tags"?: (string)[],"template_id": string,"title": string,"updated_at"?: string,"user_id"?: string
                   }
                   Update: {
-                    "body"?: string,"card_ids"?: (string)[],"created_at"?: string,"id"?: string,"template_id"?: string,"title"?: string,"updated_at"?: string,"user_id"?: string
+                    "body"?: string,"card_ids"?: (string)[],"created_at"?: string,"id"?: string,"tags"?: (string)[],"template_id"?: string,"title"?: string,"updated_at"?: string,"user_id"?: string
                   }
                   Relationships: [
 
                   ]
                 },"docs_sessions": {
                   Row: {
-                    "created_at": string,"id": string,"last_document_id": string | null,"source_note_id": string | null,"source_text": string | null,"template_id": string | null,"title": string,"updated_at": string,"user_id": string
+                    "created_at": string,"id": string,"last_document_id": string | null,"source_note_id": string | null,"source_text": string | null,"tags": (string)[],"template_id": string | null,"title": string,"updated_at": string,"user_id": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "created_at"?: string,"id": string,"last_document_id"?: string | null,"source_note_id"?: string | null,"source_text"?: string | null,"template_id"?: string | null,"title": string,"updated_at"?: string,"user_id"?: string
+                    "created_at"?: string,"id": string,"last_document_id"?: string | null,"source_note_id"?: string | null,"source_text"?: string | null,"tags"?: (string)[],"template_id"?: string | null,"title": string,"updated_at"?: string,"user_id"?: string
                   }
                   Update: {
-                    "created_at"?: string,"id"?: string,"last_document_id"?: string | null,"source_note_id"?: string | null,"source_text"?: string | null,"template_id"?: string | null,"title"?: string,"updated_at"?: string,"user_id"?: string
+                    "created_at"?: string,"id"?: string,"last_document_id"?: string | null,"source_note_id"?: string | null,"source_text"?: string | null,"tags"?: (string)[],"template_id"?: string | null,"title"?: string,"updated_at"?: string,"user_id"?: string
                   }
                   Relationships: [
 

@@ -14,6 +14,8 @@ export interface Session {
   lastDocumentId: string | null;
   /** 막 쓰기 메모에서 만든 세션이면 그 메모. 원문은 고치지 않고 그대로 남겨요. */
   source?: SessionSource;
+  /** 세션에 붙인 해시태그. '#'을 붙인 그대로예요. */
+  tags?: string[];
   createdAt: string;
   updatedAt: string;
 }

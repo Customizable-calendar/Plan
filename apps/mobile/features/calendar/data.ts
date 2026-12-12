@@ -24,7 +24,9 @@ import {
   validateCalendarEventInput,
 } from './model';
 import {
+  hydrateDbTagsBatch,
   loadHiddenTagStore,
+  registerCalendarTagPersister,
   seedExplicitTagsBatch,
   setItemManualTags,
   updateCalendarTagCorpus,
@@ -67,10 +69,11 @@ async function buildShowcaseDataset(today: string): Promise<{
   const cards = await fromFixture(fixtures.cards);
   const template = cards.find((card) => card.id === 'card-2');
   if (!template) throw new Error('할 일 예시를 불러오지 못했어요.');
+  const { tags: _ignoredTemplateTags, ...templateBase } = template;
   const tasks: Card[] = taskExamples.map((example) => {
     const date = shiftDay(today, example.dayOffset);
     return {
-      ...template,
+      ...templateBase,
       id: example.id,
       title: example.title,
       status: 'confirmed',
@@ -104,6 +107,13 @@ async function buildShowcaseDataset(today: string): Promise<{
   return { events: demoEvents, tasks };
 }
 
+function sameTagList(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
+  const left = a ?? [];
+  const right = b ?? [];
+  if (left.length !== right.length) return false;
+  return left.every((tag, idx) => tag === right[idx]);
+}
+
 function sameEvents(a: readonly CalendarEvent[], b: readonly CalendarEvent[]): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i += 1) {
@@ -115,7 +125,8 @@ function sameEvents(a: readonly CalendarEvent[], b: readonly CalendarEvent[]): b
       x.startAt !== y.startAt ||
       x.endAt !== y.endAt ||
       x.allDay !== y.allDay ||
-      x.calendarId !== y.calendarId
+      x.calendarId !== y.calendarId ||
+      !sameTagList(x.tags, y.tags)
     ) {
       return false;
     }
@@ -134,7 +145,8 @@ function sameTasks(a: readonly Card[], b: readonly Card[]): boolean {
       x.status !== y.status ||
       x.startAt !== y.startAt ||
       x.endAt !== y.endAt ||
-      x.dueAt !== y.dueAt
+      x.dueAt !== y.dueAt ||
+      !sameTagList(x.tags, y.tags)
     ) {
       return false;
     }
@@ -185,6 +197,7 @@ export async function loadCalendar(options?: {
         a.startAt.localeCompare(b.startAt),
       );
       const combinedItems = [...allStoredEvents, ...tasks];
+      void hydrateDbTagsBatch(combinedItems);
       void seedExplicitTagsBatch(combinedItems);
       // 변경이 없는 백그라운드 갱신이면 리렌더와 태그 코퍼스 재계산을 건너뛰어요.
       if (
@@ -383,11 +396,15 @@ export async function saveCalendarEvent(event: CalendarEvent): Promise<void> {
     endAt: event.endAt,
   });
   const isCardEvent = event.id.startsWith(CARD_EVENT_PREFIX);
+  const existingEvent = state.events.find((item) => item.id === event.id);
+  const resolvedTags = tags.length > 0 ? tags : (event.tags ?? existingEvent?.tags);
   const cleanEvent: CalendarEvent = {
     ...event,
     title: validatedTitle,
     allDay: isCardEvent ? false : event.allDay,
+    ...(resolvedTags && resolvedTags.length > 0 ? { tags: resolvedTags } : { tags: undefined }),
   };
+  if (!cleanEvent.tags) delete cleanEvent.tags;
   const wasLoading = invalidateInFlightLoad();
   if (!isDevDummyMode()) {
     if (isCardEvent) {
@@ -396,20 +413,21 @@ export async function saveCalendarEvent(event: CalendarEvent): Promise<void> {
       const cards = await listCards();
       const origin = cards.find((item) => item.id === cardId);
       if (!origin) throw new Error('연결된 메모 일정을 찾지 못했어요.');
-      await putCards([
-        {
-          ...origin,
-          title: cleanEvent.title,
-          startAt: cleanEvent.startAt,
-          endAt: cleanEvent.endAt,
-        },
-      ]);
+      const nextCard: Card = {
+        ...origin,
+        title: cleanEvent.title,
+        startAt: cleanEvent.startAt,
+        endAt: cleanEvent.endAt,
+        ...(cleanEvent.tags ? { tags: cleanEvent.tags } : {}),
+      };
+      if (!cleanEvent.tags) delete nextCard.tags;
+      await putCards([nextCard]);
     } else {
       await eventTable.put([cleanEvent]);
     }
   }
   if (tags.length > 0) {
-    await setItemManualTags(cleanEvent.id, tags);
+    await setItemManualTags(cleanEvent.id, tags, { syncDb: false });
   }
   const exists = state.events.some((item) => item.id === cleanEvent.id);
   const events = (
@@ -439,3 +457,60 @@ export async function deleteCalendarEvent(id: string): Promise<void> {
   });
   if (wasLoading && !isDevDummyMode()) void loadCalendar({ force: true });
 }
+
+/** 캘린더 항목(calendar_events / cards_cards)의 수동 태그 변경을 DB에도 함께 저장해요. */
+async function persistCalendarItemTagsToDb(
+  itemId: string,
+  nextTags: string[] | undefined,
+): Promise<void> {
+  if (isDevDummyMode()) return;
+  const cleanTags = nextTags && nextTags.length > 0 ? nextTags : undefined;
+  if (itemId.startsWith(CARD_EVENT_PREFIX)) {
+    const cardId = itemId.slice(CARD_EVENT_PREFIX.length);
+    const cards = await listCards();
+    const origin = cards.find((item) => item.id === cardId);
+    if (!origin) return;
+    const updatedCard: Card = { ...origin };
+    if (cleanTags) updatedCard.tags = cleanTags;
+    else delete updatedCard.tags;
+    await putCards([updatedCard]);
+    publish({
+      ...state,
+      events: state.events.map((item) => {
+        if (item.id !== itemId) return item;
+        const copy = { ...item };
+        if (cleanTags) copy.tags = cleanTags;
+        else delete copy.tags;
+        return copy;
+      }),
+    });
+    return;
+  }
+
+  const matchedEvent = state.events.find((item) => item.id === itemId);
+  if (matchedEvent) {
+    const updatedEvent: CalendarEvent = { ...matchedEvent };
+    if (cleanTags) updatedEvent.tags = cleanTags;
+    else delete updatedEvent.tags;
+    await eventTable.put([updatedEvent]);
+    publish({
+      ...state,
+      events: state.events.map((item) => (item.id === itemId ? updatedEvent : item)),
+    });
+    return;
+  }
+
+  const matchedTask = state.tasks.find((item) => item.id === itemId);
+  if (matchedTask) {
+    const updatedTask: Card = { ...matchedTask };
+    if (cleanTags) updatedTask.tags = cleanTags;
+    else delete updatedTask.tags;
+    await putCards([updatedTask]);
+    publish({
+      ...state,
+      tasks: state.tasks.map((item) => (item.id === itemId ? updatedTask : item)),
+    });
+  }
+}
+
+registerCalendarTagPersister(persistCalendarItemTagsToDb);

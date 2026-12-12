@@ -26,6 +26,8 @@ export interface Card {
   dueAt?: string;
   /** 사람 카드: 원문에 적힌 이름 그대로 */
   personName?: string;
+  /** 사용자가 붙인 해시태그. '#'을 붙인 그대로예요. 예: ['#개발', '#과제'] */
+  tags?: string[];
   source: CardSource;
   createdAt: string;
 }

@@ -4,6 +4,7 @@ import { router, Stack, useLocalSearchParams } from 'expo-router';
 import {
   CalendarPlusIcon,
   EyeIcon,
+  HashIcon,
   ImageIcon,
   MicIcon,
   PaperclipIcon,
@@ -60,6 +61,7 @@ import { fileLine } from './paper';
 import { PaperSheet } from './PaperSheet';
 import { PhotoTray } from './PhotoTray';
 import { Preview } from './Preview';
+import { DocumentTagSheet } from './DocumentTagSheet';
 import { ExportSheet } from './ExportSheet';
 import { FieldSheet, type FieldTarget } from './FieldSheet';
 import { buildSlashItems, findSlashQuery, type SlashItem } from './slash';
@@ -101,6 +103,8 @@ export function EditorScreen() {
   const [fieldTarget, setFieldTarget] = useState<FieldTarget | null>(null);
   // 내보내기 시트 (.md 파일, 폴더 저장, 블로그용 글, 텍스트 공유)
   const [exporting, setExporting] = useState(false);
+  // 문서 해시태그 편집 시트
+  const [tagging, setTagging] = useState(false);
   // 학습일지면 같은 양식으로 쓴 일지들 (번호, D-day, 복습할 일지를 찾는 데 써요)
   const [studyDocs, setStudyDocs] = useState<Document[]>([]);
   const bodyRef = useRef<TextInputInstance>(null);
@@ -196,14 +200,21 @@ export function EditorScreen() {
   // 학습일지 번호, 시험 D-day, 1일, 3일, 7일 전 복습할 일지
   const study = isStudyLog ? studyInfo(doc, studyDocs) : null;
 
-  function edit(patch: Partial<Pick<Document, 'title' | 'body'>>, kind?: ChangeKind) {
-    if (doc) {
+  function edit(patch: Partial<Pick<Document, 'title' | 'body' | 'tags'>>, kind?: ChangeKind) {
+    if (doc && ('title' in patch || 'body' in patch)) {
       history.remember(
         { title: doc.title, body: doc.body },
         kind ?? ('title' in patch ? 'title' : 'body'),
       );
     }
-    setDoc((d) => d && { ...d, ...patch, updatedAt: new Date().toISOString() });
+    setDoc((d) => {
+      if (!d) return d;
+      const next: Document = { ...d, ...patch, updatedAt: new Date().toISOString() };
+      if ('tags' in patch && (!patch.tags || patch.tags.length === 0)) {
+        delete next.tags;
+      }
+      return next;
+    });
     setDirty(true);
     setSavedAt(null);
   }
@@ -385,6 +396,18 @@ export function EditorScreen() {
               ) : null}
               <Pressable
                 accessibilityRole="button"
+                accessibilityLabel="문서 해시태그 편집"
+                hitSlop={10}
+                onPress={() => setTagging(true)}
+              >
+                <Icon
+                  as={HashIcon}
+                  size={20}
+                  className={doc.tags && doc.tags.length > 0 ? 'text-primary' : 'text-foreground'}
+                />
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
                 accessibilityLabel="일정 뽑기"
                 hitSlop={10}
                 onPress={() => void pullSchedules()}
@@ -465,6 +488,30 @@ export function EditorScreen() {
           {savedAt ? (
             <Text className="text-xs text-muted-foreground">{savedTime(savedAt)} 저장됨</Text>
           ) : null}
+        </View>
+        <View className="flex-row flex-wrap items-center gap-1.5">
+          {(doc.tags ?? []).map((tag) => (
+            <Pressable
+              key={tag}
+              accessibilityRole="button"
+              accessibilityLabel={`${tag} 해시태그 편집`}
+              onPress={() => setTagging(true)}
+              className="rounded-full border border-primary/25 bg-primary-soft px-2.5 py-0.5 active:opacity-80"
+            >
+              <Text className="text-xs font-semibold text-primary-soft-foreground">{tag}</Text>
+            </Pressable>
+          ))}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="해시태그 추가"
+            onPress={() => setTagging(true)}
+            className="flex-row items-center gap-1 rounded-full border border-border px-2.5 py-0.5 active:bg-muted"
+          >
+            <Icon as={HashIcon} size={12} className="text-muted-foreground" />
+            <Text className="text-xs font-semibold text-muted-foreground">
+              {doc.tags && doc.tags.length > 0 ? '태그 편집' : '태그 추가'}
+            </Text>
+          </Pressable>
         </View>
         <View className="my-1 h-px bg-border" />
         {previewing ? (
@@ -576,6 +623,13 @@ export function EditorScreen() {
           }
         />
       </View>
+      <DocumentTagSheet
+        visible={tagging}
+        tags={doc.tags ?? []}
+        template={template}
+        onChange={(nextTags) => edit({ tags: nextTags })}
+        onClose={() => setTagging(false)}
+      />
       <FieldSheet target={fieldTarget} onDone={fillField} onClose={() => setFieldTarget(null)} />
       <ExportSheet
         visible={exporting}
