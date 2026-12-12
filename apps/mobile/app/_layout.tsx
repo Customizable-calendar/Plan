@@ -7,10 +7,11 @@ import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import { XIcon } from 'lucide-react-native';
 import { useMemo, useState } from 'react';
-import { Linking, Pressable, View } from 'react-native';
+import { Pressable, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { stackScreens } from '@/features/registry';
+import { downloadAndInstallApk } from '@/lib/apk-install';
 import { useThemeColors } from '@/lib/theme';
 import { useLatestUpdate, useNewApkNotice } from '@/lib/updates';
 import { LaunchLoading } from '@/shell/LaunchLoading';
@@ -53,23 +54,37 @@ function useNavTheme() {
 function NewApkBanner() {
   const apkUrl = useNewApkNotice();
   const [hidden, setHidden] = useState(false);
+  // 받는 중이면 0~1, 아니면 null
+  const [progress, setProgress] = useState<number | null>(null);
   const insets = useSafeAreaInsets();
 
   if (!apkUrl || hidden) return null;
+  const busy = progress !== null;
+  const install = async () => {
+    if (busy) return;
+    setProgress(0);
+    try {
+      await downloadAndInstallApk(apkUrl, setProgress);
+    } finally {
+      setProgress(null);
+    }
+  };
   return (
     <View
       className="flex-row items-center gap-3 bg-primary px-4 pb-2.5"
       style={{ paddingTop: Math.max(insets.top, 10) }}
     >
       <Text className="flex-1 text-sm font-semibold text-primary-foreground">
-        새 APK가 나왔어요
+        {busy ? `새 APK 받는 중 ${Math.round((progress ?? 0) * 100)}%` : '새 APK가 나왔어요'}
       </Text>
       <Pressable
-        onPress={() => void Linking.openURL(apkUrl)}
+        onPress={() => void install()}
+        disabled={busy}
         accessibilityRole="button"
+        accessibilityLabel="새 APK 받아서 설치"
         className="rounded-full bg-background px-3 py-1"
       >
-        <Text className="text-xs font-bold text-primary">받기</Text>
+        <Text className="text-xs font-bold text-primary">{busy ? '받는 중' : '설치'}</Text>
       </Pressable>
       <Pressable
         onPress={() => setHidden(true)}
