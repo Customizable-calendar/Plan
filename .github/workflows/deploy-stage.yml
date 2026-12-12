@@ -169,11 +169,14 @@ jobs:
     permissions:
       contents: write
     steps:
+      # eas build:view는 프로젝트 폴더(app.json) 안에서만 돌아요. 저장소를 받아 apps/mobile에서 실행해요.
+      - uses: actions/checkout@v4
       - uses: expo/expo-github-action@v8
         with:
           eas-version: latest
           token: ${{ secrets.EXPO_TOKEN }}
       - name: 최신 stage APK를 GitHub Release(stage-latest)에 올리기
+        working-directory: apps/mobile
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
