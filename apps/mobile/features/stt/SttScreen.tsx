@@ -169,7 +169,13 @@ function SttMain() {
 
   // 카드에서 "들어 보기"로 오면 그 녹음 노트를 그 시각으로 열어요(?note=id&at=ms).
   // 홈 일정에서 "이 일정 녹음하기"로 오면 일정 제목(?title=...)을 기본 제목과 문맥으로 써요.
-  const params = useLocalSearchParams<{ note?: string; at?: string; title?: string }>();
+  // 앱 아이콘 바로가기 "받아쓰기 바로 시작"으로 오면(?start=1) 열자마자 녹음을 시작해요.
+  const params = useLocalSearchParams<{
+    note?: string;
+    at?: string;
+    title?: string;
+    start?: string;
+  }>();
   const focus = params.note
     ? { noteId: params.note, ms: params.at ? Number(params.at) || 0 : 0 }
     : undefined;
@@ -185,6 +191,7 @@ function SttMain() {
         models={models}
         focus={focus}
         initialTitle={initialTitle}
+        autoStart={params.start === '1' && !focus}
       />
     );
   if (focus) return <FocusedNote key={`${focus.noteId}:${focus.ms}`} focus={focus} />;
@@ -432,6 +439,7 @@ function Recorder({
   models,
   focus,
   initialTitle,
+  autoStart = false,
 }: {
   model: SttModel;
   refineRow?: ModelRow;
@@ -441,6 +449,8 @@ function Recorder({
   focus?: { noteId: string; ms: number };
   /** 홈 일정에서 "이 일정 녹음하기"로 넘어온 일정 제목 */
   initialTitle?: string;
+  /** 앱 아이콘 바로가기로 왔으면 열자마자 녹음을 시작해요. */
+  autoStart?: boolean;
 }) {
   const insets = useSafeAreaInsets();
   const [found, setFound] = useState<Found | null>(null);
@@ -467,6 +477,8 @@ function Recorder({
 
   // 진행 중·전후 캘린더 일정, 사람 카드 이름, 해시태그, 최근 문서 제목을 개인 단어 사전과 AI 문맥으로 써요.
   const [nearbyEvents, setNearbyEvents] = useState<string[]>([]);
+  // 일정과 내 단어를 다 불러왔는지. 바로가기 녹음은 이걸 기다려서 지금 일정 제목을 붙여요.
+  const [contextReady, setContextReady] = useState(false);
   const [autoWords, setAutoWords] = useState<string[]>([]);
   // 내 단어: 직접 더한 단어와 자동 단어 중 뺀 단어(이 기기에 남겨요).
   const [wordPrefs, setWordPrefs] = useState<WordPrefs>({ added: [], hidden: [] });
@@ -514,9 +526,10 @@ function Recorder({
         const tagNames = categories.flatMap((c) => [c.name, ...c.tags]);
         const docTitles = docs.slice(0, 20).map((d) => d.title);
         setNearbyEvents(eventTitles);
+        setContextReady(true);
         setAutoWords(extractPersonalVocabulary({ eventTitles, personNames, tagNames, docTitles }));
       })
-      .catch(() => {});
+      .catch(() => setContextReady(true));
   }, []);
 
   // 고른 모델을 미리 띄워 둬요. 녹음 버튼을 누르면 바로 받아써요(안 쓰면 몇 분 뒤 닫아요).
@@ -679,6 +692,16 @@ function Recorder({
     setSpeakerNames({});
     run();
   };
+
+  // 앱 아이콘 바로가기로 왔으면 지금 일정과 내 단어를 불러온 뒤 한 번만 녹음을 시작해요.
+  const autoStarted = useRef(false);
+  useEffect(() => {
+    if (!autoStart || autoStarted.current || !contextReady || state.phase !== 'idle') return;
+    autoStarted.current = true;
+    router.setParams({ start: undefined });
+    begin(() => void start());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoStart, contextReady, state.phase]);
 
   const refineRecordingById = (recordingId?: string, fromNote?: SttNote) => {
     if (!recordingId || !precisionModel) return;

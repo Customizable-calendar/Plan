@@ -25,12 +25,14 @@ import {
   TranscriptBlock,
 } from '@noteapp/ui';
 import { useAudioPlayer, useAudioPlayerStatus } from 'expo-audio';
+import { router } from 'expo-router';
 import {
   BookmarkIcon,
   CaptionsIcon,
   ClockIcon,
   ListTodoIcon,
   CopyIcon,
+  FileTextIcon,
   HighlighterIcon,
   NotebookPenIcon,
   PencilIcon,
@@ -61,6 +63,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { addCardFromLine } from '@/features/cards';
 
 import { canUseAi, polishSegments, type TranscriptContext } from './ai';
+import { saveTranscriptDocument } from './doc';
 import type { SttResult, SttSegment } from './engine';
 import { listRecordings } from './recordings';
 import { shareTextFile, stamp } from './share';
@@ -521,6 +524,28 @@ export function NoteView({
 
   const displayTitle = title?.trim() || '받아쓰기';
 
+  // 받아쓰기 기록을 편집기 문서로 옮겨서 열어요. 같은 녹음이면 이미 만든 문서를 열어요.
+  const [toDoc, setToDoc] = useState(false);
+  const openAsDocument = async () => {
+    if (!noteId || toDoc) return;
+    setToDoc(true);
+    try {
+      const doc = await saveTranscriptDocument({
+        noteId,
+        title: displayTitle,
+        lines,
+        marks,
+        names: speakerNames,
+        durationMs: result.durationMs,
+      });
+      router.push({ pathname: '/editor/[id]', params: { id: doc.id } });
+    } catch {
+      // 저장에 실패하면 그대로 둬요. 다시 누르면 돼요.
+    } finally {
+      setToDoc(false);
+    }
+  };
+
   return (
     <View className="flex-1 bg-background">
       <View className="gap-2 px-5 pb-1 pt-4">
@@ -832,6 +857,14 @@ export function NoteView({
               </Text>
             ) : null}
             <View className="px-3 pt-4">
+              {noteId && lines.length > 0 ? (
+                <Action
+                  icon={FileTextIcon}
+                  label={toDoc ? '문서 만드는 중' : '문서로 저장'}
+                  hint="편집기에서 이어 쓰기"
+                  onPress={() => void openAsDocument()}
+                />
+              ) : null}
               <Action
                 icon={CopyIcon}
                 label="글로 공유"

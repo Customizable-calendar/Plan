@@ -1,10 +1,10 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useEffect, useSyncExternalStore } from 'react';
 
+import { isDevDummyMode, onDevDummyModeChange } from '@/lib/dev-mode';
 import { currentUserId, onAccountChange } from '@/lib/local-first';
 
 import { getSeoulDayType, type SlotFeedbackEntry } from './executionIntelligence';
-import { isCalendarTestMode, onCalendarTestModeChange } from './testMode';
 
 const STORAGE_KEY_PREFIX = 'calendar:slot-feedback:v1';
 const GUEST_OWNER = 'guest';
@@ -49,7 +49,7 @@ async function resolveOwner(): Promise<string> {
 }
 
 async function persistEntries(owner: string, list: readonly SlotFeedbackEntry[]): Promise<void> {
-  if (isCalendarTestMode()) return;
+  if (isDevDummyMode()) return;
   try {
     await AsyncStorage.setItem(storageKeyFor(owner), JSON.stringify(list));
   } catch {
@@ -59,7 +59,7 @@ async function persistEntries(owner: string, list: readonly SlotFeedbackEntry[])
 
 /** 사용자가 추천 후보에서 직접 선택한 시간대 피드백 기록을 불러와요. */
 export async function loadSlotFeedbackStore(options?: { force?: boolean }): Promise<void> {
-  const testMode = isCalendarTestMode();
+  const testMode = isDevDummyMode();
   const owner = await resolveOwner();
   if (!options?.force && loaded && loadedOwner === owner && loadedInTestMode === testMode) {
     return;
@@ -107,7 +107,7 @@ export async function loadSlotFeedbackStore(options?: { force?: boolean }): Prom
 onAccountChange(() => {
   void loadSlotFeedbackStore({ force: true });
 });
-onCalendarTestModeChange(() => {
+onDevDummyModeChange(() => {
   void loadSlotFeedbackStore({ force: true });
 });
 

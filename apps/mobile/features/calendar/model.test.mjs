@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import {
@@ -33,21 +34,37 @@ import {
 import {
   buildHashtagEdges,
   buildHashtagGraph,
+  centerCameraOnNode,
+  clampGraphCamera,
   computeHopDistances,
+  computeNodeDisplayTiers,
   extractHashtags,
   layoutHashtagGraph,
+  resolveEdgeFocusDepth,
+  resolveGraphZoomTier,
+  selectVisibleTagNodes,
+  toCenterOriginTranslate,
+  zoomGraphCameraAtPoint,
 } from './hashtags.ts';
 import {
   busyHoursOnDay,
+  computeMonthCellAnchor,
+  computeQuickMenuLayout,
   dayKey,
   eventsOnDay,
+  filterExecutionTasksForDay,
   groupEventsByDay,
+  hasEventOverlap,
+  interpolateSplitSlideY,
   MAX_EVENT_TITLE_LENGTH,
   overlaps,
+  parseEventFormDefaults,
+  resolveEndDurationMinutes,
   shiftDay,
   splitTitleAndTags,
   suggestSlots as calculateSlots,
   suggestSlotsAcrossDays,
+  toCalendarEventFromCard,
   validateCalendarEventInput,
   weekDays,
 } from './model.ts';
@@ -1032,9 +1049,7 @@ test('확장 유의어, 72/28 벡터 블렌딩, 이방성 보정, 하이브리�
   assert(cosineSimilarity(centered.get('#a1'), centered.get('#a2')) > 0.9);
 
   const sim = createHybridTagSimilarity({
-    categories: [
-      { tags: ['#토익', '#영작'] },
-    ],
+    categories: [{ tags: ['#토익', '#영작'] }],
     vectors: new Map([
       ['#다이어트', new Float32Array([1, 0, 0, 0])],
       ['#식단', new Float32Array([0.92, 0.39, 0, 0])],
@@ -1079,10 +1094,30 @@ test('계층적 평일/주말 골든아워와 버킷 내부 시간 커널이 요
     makeTaskAt('we-e3', '2026-10-31', 19),
   ];
   const records = [
-    ...['wd-m1', 'wd-m2', 'wd-m3'].map((id) => ({ id: `r-${id}`, cardId: id, result: 'not_done', recordedAt: '2026-10-28T12:00:00Z' })),
-    ...['wd-e1', 'wd-e2', 'wd-e3'].map((id) => ({ id: `r-${id}`, cardId: id, result: 'done', recordedAt: '2026-10-28T12:00:00Z' })),
-    ...['we-m1', 'we-m2', 'we-m3'].map((id) => ({ id: `r-${id}`, cardId: id, result: 'done', recordedAt: '2026-10-31T12:00:00Z' })),
-    ...['we-e1', 'we-e2', 'we-e3'].map((id) => ({ id: `r-${id}`, cardId: id, result: 'not_done', recordedAt: '2026-10-31T12:00:00Z' })),
+    ...['wd-m1', 'wd-m2', 'wd-m3'].map((id) => ({
+      id: `r-${id}`,
+      cardId: id,
+      result: 'not_done',
+      recordedAt: '2026-10-28T12:00:00Z',
+    })),
+    ...['wd-e1', 'wd-e2', 'wd-e3'].map((id) => ({
+      id: `r-${id}`,
+      cardId: id,
+      result: 'done',
+      recordedAt: '2026-10-28T12:00:00Z',
+    })),
+    ...['we-m1', 'we-m2', 'we-m3'].map((id) => ({
+      id: `r-${id}`,
+      cardId: id,
+      result: 'done',
+      recordedAt: '2026-10-31T12:00:00Z',
+    })),
+    ...['we-e1', 'we-e2', 'we-e3'].map((id) => ({
+      id: `r-${id}`,
+      cardId: id,
+      result: 'not_done',
+      recordedAt: '2026-10-31T12:00:00Z',
+    })),
   ];
   const itemTagsById = new Map(tasks.map((t) => [t.id, ['#알고리즘']]));
 
@@ -1141,18 +1176,78 @@ test('계층적 평일/주말 골든아워와 버킷 내부 시간 커널이 요
 test('우측 검열된 partial 표본을 배제하고 사분위 소요 시간 범위를 함께 반환해요', () => {
   const now = Date.parse('2026-10-28T00:00:00Z');
   const tasks = [
-    { id: 'p1', status: 'confirmed', title: '코딩 1', startAt: '2026-10-24T10:00:00Z', endAt: '2026-10-24T11:00:00Z' },
-    { id: 'p2', status: 'confirmed', title: '코딩 2', startAt: '2026-10-25T10:00:00Z', endAt: '2026-10-25T11:00:00Z' },
-    { id: 'p3', status: 'confirmed', title: '코딩 3', startAt: '2026-10-26T10:00:00Z', endAt: '2026-10-26T11:00:00Z' },
-    { id: 'p4', status: 'confirmed', title: '코딩 중단 1', startAt: '2026-10-27T10:00:00Z', endAt: '2026-10-27T11:00:00Z' },
-    { id: 'p5', status: 'confirmed', title: '코딩 중단 2', startAt: '2026-10-27T12:00:00Z', endAt: '2026-10-27T13:00:00Z' },
+    {
+      id: 'p1',
+      status: 'confirmed',
+      title: '코딩 1',
+      startAt: '2026-10-24T10:00:00Z',
+      endAt: '2026-10-24T11:00:00Z',
+    },
+    {
+      id: 'p2',
+      status: 'confirmed',
+      title: '코딩 2',
+      startAt: '2026-10-25T10:00:00Z',
+      endAt: '2026-10-25T11:00:00Z',
+    },
+    {
+      id: 'p3',
+      status: 'confirmed',
+      title: '코딩 3',
+      startAt: '2026-10-26T10:00:00Z',
+      endAt: '2026-10-26T11:00:00Z',
+    },
+    {
+      id: 'p4',
+      status: 'confirmed',
+      title: '코딩 중단 1',
+      startAt: '2026-10-27T10:00:00Z',
+      endAt: '2026-10-27T11:00:00Z',
+    },
+    {
+      id: 'p5',
+      status: 'confirmed',
+      title: '코딩 중단 2',
+      startAt: '2026-10-27T12:00:00Z',
+      endAt: '2026-10-27T13:00:00Z',
+    },
   ];
   const records = [
-    { id: 'pr1', cardId: 'p1', result: 'done', actualMinutes: 90, recordedAt: '2026-10-24T12:00:00Z' },
-    { id: 'pr2', cardId: 'p2', result: 'done', actualMinutes: 85, recordedAt: '2026-10-25T12:00:00Z' },
-    { id: 'pr3', cardId: 'p3', result: 'done', actualMinutes: 105, recordedAt: '2026-10-26T12:00:00Z' },
-    { id: 'pr4', cardId: 'p4', result: 'partial', actualMinutes: 20, recordedAt: '2026-10-27T12:00:00Z' },
-    { id: 'pr5', cardId: 'p5', result: 'partial', actualMinutes: 25, recordedAt: '2026-10-27T14:00:00Z' },
+    {
+      id: 'pr1',
+      cardId: 'p1',
+      result: 'done',
+      actualMinutes: 90,
+      recordedAt: '2026-10-24T12:00:00Z',
+    },
+    {
+      id: 'pr2',
+      cardId: 'p2',
+      result: 'done',
+      actualMinutes: 85,
+      recordedAt: '2026-10-25T12:00:00Z',
+    },
+    {
+      id: 'pr3',
+      cardId: 'p3',
+      result: 'done',
+      actualMinutes: 105,
+      recordedAt: '2026-10-26T12:00:00Z',
+    },
+    {
+      id: 'pr4',
+      cardId: 'p4',
+      result: 'partial',
+      actualMinutes: 20,
+      recordedAt: '2026-10-27T12:00:00Z',
+    },
+    {
+      id: 'pr5',
+      cardId: 'p5',
+      result: 'partial',
+      actualMinutes: 25,
+      recordedAt: '2026-10-27T14:00:00Z',
+    },
   ];
   const tags = new Map(tasks.map((t) => [t.id, ['#코딩']]));
   const est = estimateRealisticDuration(60, records, tasks, {
@@ -1171,16 +1266,45 @@ test('암묵적 슬롯 선택 피드백과 연속 몰입 피로도 분산이 추
   const now = Date.parse('2026-10-27T23:00:00Z'); // 2026-10-28 08:00 KST
 
   const singlePref = computeSlotPreferenceBonus(
-    [{ id: 'f1', tags: ['#개발'], chosenHourKst: 19, dayType: 'weekday', recordedAt: '2026-10-27T10:00:00Z' }],
+    [
+      {
+        id: 'f1',
+        tags: ['#개발'],
+        chosenHourKst: 19,
+        dayType: 'weekday',
+        recordedAt: '2026-10-27T10:00:00Z',
+      },
+    ],
     { targetTags: ['#개발'], now },
   );
   assert.equal(singlePref(19, 'weekday'), 0);
 
   const pref = computeSlotPreferenceBonus(
     [
-      { id: 'f1', tags: ['#개발'], chosenHourKst: 19, dayType: 'weekday', rejectedTopHourKst: 10, recordedAt: '2026-10-25T10:00:00Z' },
-      { id: 'f2', tags: ['#개발'], chosenHourKst: 19.5, dayType: 'weekday', rejectedTopHourKst: 10, recordedAt: '2026-10-26T10:00:00Z' },
-      { id: 'f3', tags: ['#개발'], chosenHourKst: 19, dayType: 'weekday', rejectedTopHourKst: 10, recordedAt: '2026-10-27T10:00:00Z' },
+      {
+        id: 'f1',
+        tags: ['#개발'],
+        chosenHourKst: 19,
+        dayType: 'weekday',
+        rejectedTopHourKst: 10,
+        recordedAt: '2026-10-25T10:00:00Z',
+      },
+      {
+        id: 'f2',
+        tags: ['#개발'],
+        chosenHourKst: 19.5,
+        dayType: 'weekday',
+        rejectedTopHourKst: 10,
+        recordedAt: '2026-10-26T10:00:00Z',
+      },
+      {
+        id: 'f3',
+        tags: ['#개발'],
+        chosenHourKst: 19,
+        dayType: 'weekday',
+        rejectedTopHourKst: 10,
+        recordedAt: '2026-10-27T10:00:00Z',
+      },
     ],
     { targetTags: ['#개발'], now },
   );
@@ -1189,7 +1313,12 @@ test('암묵적 슬롯 선택 피드백과 연속 몰입 피로도 분산이 추
 
   // 09~12시 연속 3시간 고집중 #개발 일정 뒤에는 12시(4시간 연속)보다 휴식을 두고 13시 이후를 우선 추천해요.
   const events = [
-    { id: 'd1', title: '백엔드 설계 #개발', startAt: '2026-10-28T00:00:00Z', endAt: '2026-10-28T03:00:00Z' },
+    {
+      id: 'd1',
+      title: '백엔드 설계 #개발',
+      startAt: '2026-10-28T00:00:00Z',
+      endAt: '2026-10-28T03:00:00Z',
+    },
   ];
   const slots = suggestSlotsAcrossDays(['2026-10-28'], events, [], {
     now,
@@ -1200,4 +1329,387 @@ test('암묵적 슬롯 선택 피드백과 연속 몰입 피로도 분산이 추
   });
   const topHour = new Date(Date.parse(slots[0].startAt) + 9 * 3600000).getUTCHours();
   assert(topHour >= 13, `expected break after 3h deep block instead of 12:00, got ${topHour}시`);
+});
+
+test('parseEventFormDefaults는 기존 일정을 서울 시간대 기준 수정 폼 초기값으로 변환해요', () => {
+  const timed = {
+    id: 'ev-1',
+    calendarId: '내 캘린더',
+    title: '스프린트 리뷰 #업무',
+    startAt: '2026-12-09T05:30:00.000Z', // 14:30 KST
+    endAt: '2026-12-09T07:00:00.000Z', // 16:00 KST (90분)
+    allDay: false,
+    timezone: 'Asia/Seoul',
+    source: 'google',
+  };
+  assert.deepEqual(parseEventFormDefaults(timed), {
+    day: '2026-12-09',
+    title: '스프린트 리뷰 #업무',
+    allDay: false,
+    allDaySpanDays: 1,
+    startHour: 14,
+    startMinute: 30,
+    durationMinutes: 90,
+  });
+
+  // UTC 15:00은 서울 기준 다음 날 00:00 종일 일정이에요.
+  const allDayEv = {
+    id: 'ev-2',
+    calendarId: '내 캘린더',
+    title: '휴가',
+    startAt: '2026-12-09T15:00:00.000Z',
+    endAt: '2026-12-10T15:00:00.000Z',
+    allDay: true,
+    timezone: 'Asia/Seoul',
+    source: 'google',
+  };
+  assert.deepEqual(parseEventFormDefaults(allDayEv), {
+    day: '2026-12-10',
+    title: '휴가',
+    allDay: true,
+    allDaySpanDays: 1,
+    startHour: 9,
+    startMinute: 0,
+    durationMinutes: 60,
+  });
+
+  // 여러 날 종일 일정은 수정 시 원래 일수(3일)를 유지해요.
+  const multiDayAllDay = {
+    id: 'ev-3',
+    calendarId: '내 캘린더',
+    title: '해외 워크숍',
+    startAt: '2026-12-09T15:00:00.000Z',
+    endAt: '2026-12-12T15:00:00.000Z',
+    allDay: true,
+    timezone: 'Asia/Seoul',
+    source: 'google',
+  };
+  assert.equal(parseEventFormDefaults(multiDayAllDay).allDaySpanDays, 3);
+});
+
+test('resolveEndDurationMinutes는 자정 넘김 야간 종료 시각은 다음 날로 잇고 주간 역전은 5분으로 방어해요', () => {
+  // 같은 날 정상 종료: 09:00 -> 10:30 = 90분
+  assert.equal(resolveEndDurationMinutes(9 * 60, 10 * 60 + 30), 90);
+  // 자정 넘김: 23:30 -> 00:30 = 60분, 22:00 -> 02:00 = 240분
+  assert.equal(resolveEndDurationMinutes(23 * 60 + 30, 30), 60);
+  assert.equal(resolveEndDurationMinutes(22 * 60, 2 * 60), 240);
+  // 시작 시각과 같거나 주간에 시작 시각보다 앞선 값을 고르면 최소 5분으로 보정해요.
+  assert.equal(resolveEndDurationMinutes(10 * 60, 10 * 60), 5);
+  assert.equal(resolveEndDurationMinutes(10 * 60, 9 * 60), 5);
+});
+
+test('hasEventOverlap은 수정 중인 자기 자신(excludeId)과 종일 일정을 제외하고 겹침을 판정해요', () => {
+  const selfEvent = {
+    id: 'ev-self',
+    calendarId: '내 캘린더',
+    title: '기존 회의',
+    startAt: '2026-12-09T01:00:00.000Z', // 10:00 KST
+    endAt: '2026-12-09T02:00:00.000Z', // 11:00 KST
+    allDay: false,
+    timezone: 'Asia/Seoul',
+    source: 'google',
+  };
+  const otherEvent = {
+    id: 'ev-other',
+    calendarId: '내 캘린더',
+    title: '점심 약속',
+    startAt: '2026-12-09T03:00:00.000Z', // 12:00 KST
+    endAt: '2026-12-09T04:00:00.000Z', // 13:00 KST
+    allDay: false,
+    timezone: 'Asia/Seoul',
+    source: 'google',
+  };
+  const allDayEvent = {
+    id: 'ev-allday',
+    calendarId: '내 캘린더',
+    title: '워크숍',
+    startAt: '2026-12-08T15:00:00.000Z',
+    endAt: '2026-12-09T15:00:00.000Z',
+    allDay: true,
+    timezone: 'Asia/Seoul',
+    source: 'google',
+  };
+  const busy = [selfEvent, otherEvent, allDayEvent];
+
+  // 자기 자신을 제외하면 같은 시간대로 수정해도 겹침 오경고가 뜨지 않아요.
+  assert.equal(
+    hasEventOverlap('2026-12-09T01:00:00.000Z', '2026-12-09T02:30:00.000Z', busy, 'ev-self'),
+    false,
+  );
+  // 자기 자신을 제외하지 않으면 겹침으로 감지돼요.
+  assert.equal(hasEventOverlap('2026-12-09T01:00:00.000Z', '2026-12-09T02:30:00.000Z', busy), true);
+  // 다른 일정 시간대로 옮기면 겹침을 정확히 감지해요.
+  assert.equal(
+    hasEventOverlap('2026-12-09T02:30:00.000Z', '2026-12-09T03:30:00.000Z', busy, 'ev-self'),
+    true,
+  );
+});
+
+test('computeMonthCellAnchor는 길게 누른 날짜 칸의 화면 좌표를 주·요일 위치에 맞게 계산해요', () => {
+  // 5주 compact 그리드 (헤더 24 + 5 * 45 = 249), 너비 350 (열당 50)
+  const rect = { x: 10, y: 120, width: 350, height: 249 };
+  const sunTop = computeMonthCellAnchor(rect, 5, 0, 0, true);
+  const satBottom = computeMonthCellAnchor(rect, 5, 4, 6, true);
+  assert.equal(sunTop.x, 35); // 10 + 0.5 * 50
+  assert.equal(sunTop.y, 160); // 120 + 24 + 0 * 45 + 16
+  assert.equal(satBottom.x, 335); // 10 + 6.5 * 50
+  assert.equal(satBottom.y, 340); // 120 + 24 + 4 * 45 + 16
+});
+
+test('computeQuickMenuLayout은 누른 날짜 기준으로 배치하고 좌우·상단 화면 경계를 벗어나지 않게 보정해요', () => {
+  // 중앙 날짜: 위쪽으로 정상 배치
+  const mid = computeQuickMenuLayout({
+    anchor: { x: 195, y: 360 },
+    overlayWidth: 390,
+    overlayHeight: 844,
+    actionsWidth: 240,
+    actionsHeight: 96,
+    topInset: 48,
+    bottomInset: 34,
+  });
+  assert.equal(mid.placement, 'above');
+  assert.equal(mid.badgeCenterX, 195);
+  assert.equal(mid.badgeCenterY, 360);
+  assert.equal(mid.actionsLeft, 75);
+
+  // 일요일(좌측 끝) + 첫 주(상단 가까움): 좌측 여백(12px) 보정 및 아래쪽으로 자동 반전
+  const topLeft = computeQuickMenuLayout({
+    anchor: { x: 25, y: 100 },
+    overlayWidth: 390,
+    overlayHeight: 844,
+    actionsWidth: 240,
+    actionsHeight: 96,
+    topInset: 48,
+    bottomInset: 34,
+  });
+  assert.equal(topLeft.placement, 'below');
+  assert.equal(topLeft.actionsLeft, 12);
+  assert(topLeft.actionsTop > topLeft.badgeCenterY);
+
+  // 토요일(우측 끝): 우측 화면 밖으로 잘리지 않도록 보정
+  const rightEdge = computeQuickMenuLayout({
+    anchor: { x: 370, y: 360 },
+    overlayWidth: 390,
+    overlayHeight: 844,
+    actionsWidth: 240,
+    actionsHeight: 96,
+    topInset: 48,
+    bottomInset: 34,
+  });
+  assert.equal(rightEdge.placement, 'above');
+  assert.equal(rightEdge.actionsLeft, 390 - 12 - 240);
+});
+
+test('interpolateSplitSlideY는 cubic-out 감속 곡선으로 애니메이션 도중 Y 좌표를 정확히 계산해요', () => {
+  assert.equal(interpolateSplitSlideY(0, 300, 0, 240), 0);
+  assert.equal(interpolateSplitSlideY(0, 300, 240, 240), 300);
+  assert.equal(interpolateSplitSlideY(0, 300, 500, 240), 300);
+  // 절반 시점(120ms): cubic-out(0.5) = 1 - 0.125 = 0.875 -> 262.5
+  assert.equal(interpolateSplitSlideY(0, 300, 120, 240), 262.5);
+  // 위로 닫힐 때도 동일한 감속 비율로 이동해요.
+  assert.equal(interpolateSplitSlideY(300, 0, 120, 240), 37.5);
+});
+
+test('toCalendarEventFromCard는 비정상 날짜를 무시하고 역전된 종료 시각을 1시간으로 복구해요', () => {
+  const valid = toCalendarEventFromCard({
+    id: 'c-1',
+    type: 'event',
+    status: 'confirmed',
+    title: '디자인 리뷰',
+    startAt: '2026-12-11T05:00:00Z',
+    endAt: '2026-12-11T04:00:00Z', // startAt보다 이전인 비정상 값
+  });
+  assert.equal(valid?.id, 'card-event:c-1');
+  assert.equal(valid?.startAt, '2026-12-11T05:00:00.000Z');
+  assert.equal(valid?.endAt, '2026-12-11T06:00:00.000Z');
+
+  // 잘못된 startAt 문자열이어도 예외를 던지지 않고 안전하게 제외해요.
+  assert.equal(
+    toCalendarEventFromCard({
+      id: 'c-bad',
+      type: 'event',
+      status: 'confirmed',
+      title: '깨진 일정',
+      startAt: 'not-a-date',
+    }),
+    null,
+  );
+  // 미확인 일정이나 할 일 카드는 일정 이벤트로 변환하지 않아요.
+  assert.equal(
+    toCalendarEventFromCard({
+      id: 'c-suggested',
+      type: 'event',
+      status: 'suggested',
+      title: '후보 일정',
+      startAt: '2026-12-11T05:00:00Z',
+    }),
+    null,
+  );
+});
+
+test('filterExecutionTasksForDay는 비정상 날짜를 방어하고 오늘 수행 기록된 할 일을 누락하지 않아요', () => {
+  const tasks = [
+    { id: 't-today', status: 'confirmed', title: '오늘 할 일', startAt: '2026-12-11T02:00:00Z' },
+    {
+      id: 't-other-done',
+      status: 'confirmed',
+      title: '내일 예정이지만 오늘 완료',
+      dueAt: '2026-12-12T09:00:00Z',
+    },
+    { id: 't-bad', status: 'confirmed', title: '날짜 깨짐', startAt: 'invalid-iso' },
+  ];
+  const recordDayByCard = new Map([['t-other-done', '2026-12-11']]);
+  const filtered = filterExecutionTasksForDay(tasks, recordDayByCard, '2026-12-11');
+  assert.deepEqual(
+    filtered.map((t) => t.id),
+    ['t-today', 't-other-done'],
+  );
+});
+
+test('테스트 모드 더미 일정·할 일 데이터는 # 리터럴 없이 로컬 자동 해시태그 추출로 풍부한 연결망을 만들어요', () => {
+  const demoEvents = JSON.parse(
+    readFileSync(new URL('./events.fixture.json', import.meta.url), 'utf8'),
+  );
+  const demoTasks = JSON.parse(
+    readFileSync(new URL('./tasks.fixture.json', import.meta.url), 'utf8'),
+  );
+  const all = [...demoEvents, ...demoTasks];
+  assert(all.length >= 100, `더미 항목이 충분해야 해요: ${all.length}`);
+  assert(
+    all.every((item) => !item.title.includes('#')),
+    '로컬 자동 추출 검증을 위해 더미 제목에는 # 기호를 직접 넣지 않아요.',
+  );
+
+  const corpusFreq = buildCorpusFrequency(all.map((item) => item.title));
+  const tagged = all.map((item) => ({
+    id: item.id,
+    title: item.title,
+    tags: extractAutoHashtags(item.title, { level: 2, corpusFreq }),
+  }));
+  assert(
+    tagged.every((item) => item.tags.length > 0),
+    '모든 더미 항목에서 최소 1개 이상의 로컬 해시태그가 추출되어야 해요.',
+  );
+
+  const semanticLinks = computeSemanticLinks(tagged);
+  const graph = buildHashtagGraph(tagged, { semanticLinks });
+  assert(graph.length >= 40, `충분한 수의 고유 태그가 추출되어야 해요: ${graph.length}`);
+  assert(new Set(graph.map((n) => n.cluster)).size >= 4);
+  assert(semanticLinks.length >= 10);
+});
+
+test('selectVisibleTagNodes는 최대 표시 개수를 지키며 선택 태그, 1촌 이웃, 검색 결과, 군집 허브를 우선 보존해요', () => {
+  const items = [
+    { id: '1', title: '스프린트 #개발 #백엔드 #api' },
+    { id: '2', title: '프론트 #개발 #프론트 #성능' },
+    { id: '3', title: '운동 #운동 #러닝 #헬스' },
+    { id: '4', title: '건강 #운동 #스트레칭 #수영' },
+    { id: '5', title: '공부 #영어 #독서 #회화' },
+    { id: '6', title: '취미 #영화 #음악 #사진' },
+  ];
+  const graph = buildHashtagGraph(items, {
+    categories: [
+      { id: 'cat-dev', name: '개발', tags: ['#개발', '#백엔드', '#프론트'] },
+      { id: 'cat-fit', name: '운동', tags: ['#운동', '#러닝', '#헬스'] },
+    ],
+  });
+  const devNode = graph.find((n) => n.tag === '#개발');
+  const backendNode = graph.find((n) => n.tag === '#백엔드');
+  const fitNode = graph.find((n) => n.tag === '#운동');
+  assert.equal(devNode?.categoryName, '개발');
+  assert.equal(devNode?.cluster, backendNode?.cluster);
+  assert.notEqual(devNode?.cluster, fitNode?.cluster);
+
+  const selected = selectVisibleTagNodes(graph, {
+    focusTag: '#개발',
+    maxNodes: 8,
+    matchedTags: new Set(['#사진']),
+  });
+  assert.equal(selected.nodes.length, 8);
+  assert.equal(selected.totalCount, graph.length);
+  assert.equal(selected.hiddenCount, graph.length - 8);
+  const tags = new Set(selected.nodes.map((n) => n.tag));
+  assert(tags.has('#개발')); // 선택 태그
+  assert(tags.has('#사진')); // 검색 일치 태그
+  assert(tags.has('#백엔드')); // 1촌 이웃
+  assert(tags.has('#운동')); // 다른 군집 대표 허브
+});
+
+test('layoutHashtagGraph는 군집 영역·허브·다리 연결 메타데이터를 계산하고 카메라 좌표를 경계 내로 제한해요', () => {
+  const graph = buildHashtagGraph(
+    [
+      { id: '1', title: '작업 #개발 #리팩토링 #테스트' },
+      { id: '2', title: '회의 #개발 #기획' },
+      { id: '3', title: '운동 #러닝 #헬스 #스트레칭' },
+      { id: '4', title: '건강 #러닝 #식단' },
+    ],
+    {
+      categories: [
+        { id: 'c1', name: '엔지니어링', tags: ['#개발', '#리팩토링', '#테스트'] },
+        { id: 'c2', name: '피트니스', tags: ['#러닝', '#헬스', '#스트레칭'] },
+      ],
+    },
+  );
+  const layout = layoutHashtagGraph(graph, {
+    width: 720,
+    height: 600,
+    focusTag: '#개발',
+    maxNodes: 8,
+    backboneOnly: false,
+  });
+  assert(layout.clusters.length >= 2);
+  assert(layout.clusters.some((c) => c.label === '엔지니어링' && c.count >= 2));
+  assert(layout.nodes.some((n) => n.isHub));
+  assert(layout.edges.some((e) => e.sameCluster));
+
+  const clamped = clampGraphCamera(120, -900, 900, 700, 400, 460);
+  assert.deepEqual(clamped, { x: 0, y: -240 });
+
+  const centered = centerCameraOnNode({ x: 450, y: 350 }, 900, 700, 400, 460);
+  assert.deepEqual(centered, { x: -250, y: -120 });
+});
+
+test('핀치 줌 카메라와 자동 시맨틱 줌(LOD)·연결 깊이 판정이 캘린더+세션 공통 그래프에서 정확히 동작해요', () => {
+  // 1) 줌 배율 -> 자동 표시 단계
+  assert.equal(resolveGraphZoomTier(0.65), 'macro');
+  assert.equal(resolveGraphZoomTier(1), 'balanced');
+  assert.equal(resolveGraphZoomTier(1.45), 'detail');
+
+  // 2) 핀치 중심점 기준 확대 시 기준 월드 좌표가 화면 상 같은 위치에 유지돼요.
+  const cam0 = { tx: -100, ty: -80, scale: 1 };
+  const focalX = 200;
+  const focalY = 240;
+  const worldBeforeX = (focalX - cam0.tx) / cam0.scale;
+  const worldBeforeY = (focalY - cam0.ty) / cam0.scale;
+  const zoomed = zoomGraphCameraAtPoint(cam0, focalX, focalY, 1.5, 1000, 800, 400, 480);
+  const screenAfterX = worldBeforeX * zoomed.scale + zoomed.tx;
+  const screenAfterY = worldBeforeY * zoomed.scale + zoomed.ty;
+  assert(Math.abs(screenAfterX - focalX) < 1e-6);
+  assert(Math.abs(screenAfterY - focalY) < 1e-6);
+
+  // 3) RN 중앙 기준 transform 변환이 좌상단 카메라와 수학적으로 일치해요.
+  const tr = toCenterOriginTranslate(zoomed, 1000, 800);
+  const mappedX = tr.x + 500 + (worldBeforeX - 500) * tr.scale;
+  const mappedY = tr.y + 400 + (worldBeforeY - 400) * tr.scale;
+  assert(Math.abs(mappedX - focalX) < 1e-6);
+  assert(Math.abs(mappedY - focalY) < 1e-6);
+
+  // 4) 캘린더 일정과 세션 문서가 같은 해시태그 노드에 통합되고 자동 깊이가 구분돼요.
+  const graph = buildHashtagGraph([
+    { id: 'ev-1', kind: 'event', title: '스프린트 회의', tags: ['#개발', '#회의'] },
+    { id: 'doc-1', kind: 'document', title: '회의록 12/11', tags: ['#회의', '#기획'] },
+    { id: 'doc-2', kind: 'document', title: '기획서 초안', tags: ['#기획', '#디자인'] },
+    { id: 'ev-2', kind: 'event', title: '저녁 조깅', tags: ['#운동'] },
+  ]);
+  const meeting = graph.find((n) => n.tag === '#회의');
+  assert(meeting?.items.some((i) => i.kind === 'event'));
+  assert(meeting?.items.some((i) => i.kind === 'document'));
+
+  const tiers = computeNodeDisplayTiers(graph, { macroLimit: 2, balancedLimit: 4 });
+  assert.equal(tiers.get('#회의'), 'macro');
+
+  assert.equal(resolveEdgeFocusDepth(0, 1, true), 1);
+  assert.equal(resolveEdgeFocusDepth(1, 2, true), 2);
+  assert.equal(resolveEdgeFocusDepth(2, 3, true), 3);
+  assert.equal(resolveEdgeFocusDepth(Infinity, Infinity, false), 0);
 });

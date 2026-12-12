@@ -43,7 +43,8 @@
         }
       ],
       "expo-sharing",
-      "expo-audio"
+      "expo-audio",
+      "./plugins/with-app-shortcuts"
     ],
     "experiments": {
       "typedRoutes": true

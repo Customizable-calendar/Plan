@@ -26,6 +26,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { cardDetail, useCards } from '@/features/cards';
 import { useThemeColors } from '@/lib/theme';
 
+import { FreeDraftScreen } from './FreeDraftScreen';
 import { MemoScheduleScreen } from './MemoScheduleScreen';
 import { resolveProvider, saveDraftDocument } from './data';
 import {
@@ -53,8 +54,18 @@ interface Result {
 // 톤과 길이는 한 줄로 접어 두고, 확인한 카드가 없으면 카드 확인하러 가는 버튼을 보여요.
 // 메모 기록에서 오른쪽으로 넘기면(noteId) 글 없이 일정만 정리하는 화면을 보여요(./MemoScheduleScreen.tsx).
 export function DraftScreen() {
-  const { noteId } = useLocalSearchParams<{ noteId?: string }>();
-  return noteId ? <MemoScheduleScreen noteId={noteId} /> : <CardDraftScreen />;
+  const { noteId, documentId, mode, draftSessionId } = useLocalSearchParams<{
+    noteId?: string;
+    documentId?: string;
+    mode?: string;
+    draftSessionId?: string;
+  }>();
+  if (noteId) return <MemoScheduleScreen noteId={noteId} />;
+  // 세션 편집기의 「일정 뽑기」: 문서에서 앞으로 할 일정을 찾아 캘린더에 넣어요.
+  if (documentId) return <MemoScheduleScreen documentId={documentId} />;
+  // 세션에서 「AI 초안」으로 시작: 줄글을 AI가 양식에 맞춰 정리해요.
+  if (mode === 'free') return <FreeDraftScreen draftSessionId={draftSessionId} />;
+  return <CardDraftScreen />;
 }
 
 /** 카드 탭, 홈, 편집기에서 여는 양식 글 초안 */
@@ -517,7 +528,7 @@ function CardDraftScreen() {
 }
 
 /** 초안 미리보기용 최소 마크다운: ## 제목, - 목록, 나머지는 문단 */
-function Markdown({ text }: { text: string }) {
+export function Markdown({ text }: { text: string }) {
   return (
     <View className="gap-1.5">
       {text.split('\n').map((line, i) => {

@@ -1,29 +1,33 @@
 import { CountTabs, Icon, NoteRow, palette, Text } from '@noteapp/ui';
 import { router } from 'expo-router';
-import { FileTextIcon, SearchIcon, XIcon } from 'lucide-react-native';
+import { FileTextIcon, MicIcon, SearchIcon, XIcon } from 'lucide-react-native';
 import { useMemo, useState } from 'react';
 import { Pressable, ScrollView, TextInput, View } from 'react-native';
 
-import { useItems } from './data';
+import { type SearchHit, searchItems, useItems } from './data';
 
 // 검색 화면. 디자인 시스템 개편안(한 줄 검색창, 개수 붙는 탭, 상자 없는 결과 목록)을 따라요.
+// 문서와 받아쓰기 기록을 같이 찾아요. 받아쓴 글에서 찾으면 그 말이 나온 시각으로 녹음을 열어요.
 export function SearchScreen() {
   const { items, loading } = useItems();
   const [query, setQuery] = useState('');
   const [tab, setTab] = useState('all');
 
-  const trimmed = query.trim().toLowerCase();
-  const matched = useMemo(
-    () =>
-      trimmed
-        ? items.filter(
-            (it) =>
-              it.title.toLowerCase().includes(trimmed) ||
-              (it.preview?.toLowerCase().includes(trimmed) ?? false),
-          )
-        : items,
-    [items, trimmed],
-  );
+  const hits = useMemo(() => searchItems(items, query), [items, query]);
+  const docs = hits.filter((h) => h.item.kind === 'doc');
+  const stts = hits.filter((h) => h.item.kind === 'stt');
+  const shown = tab === 'doc' ? docs : tab === 'stt' ? stts : hits;
+
+  const open = (hit: SearchHit) => {
+    if (hit.item.kind === 'stt') {
+      router.push({
+        pathname: '/stt',
+        params: { note: hit.item.id, ...(hit.ms !== undefined ? { at: String(hit.ms) } : {}) },
+      });
+      return;
+    }
+    router.push(`/editor/${hit.item.id}`);
+  };
 
   return (
     <View className="flex-1 bg-background">
@@ -33,7 +37,7 @@ export function SearchScreen() {
           <TextInput
             value={query}
             onChangeText={setQuery}
-            placeholder="메모, 카드, 문서 찾기"
+            placeholder="문서, 받아쓴 글 찾기"
             placeholderTextColor={palette.mutedForeground}
             accessibilityLabel="전체 검색"
             returnKeyType="search"
@@ -48,7 +52,11 @@ export function SearchScreen() {
       </View>
 
       <CountTabs
-        items={[{ key: 'all', label: '전체', count: matched.length }]}
+        items={[
+          { key: 'all', label: '전체', count: hits.length },
+          { key: 'doc', label: '문서', count: docs.length },
+          { key: 'stt', label: '받아쓰기', count: stts.length },
+        ]}
         active={tab}
         onChange={setTab}
       />
@@ -56,20 +64,20 @@ export function SearchScreen() {
       <ScrollView className="flex-1" contentContainerClassName="px-5 pb-12 pt-2">
         {loading ? (
           <Text className="py-6 text-center text-sm text-muted-foreground">불러오는 중</Text>
-        ) : matched.length === 0 ? (
+        ) : shown.length === 0 ? (
           <Text className="py-6 text-center text-sm text-muted-foreground">
             찾는 내용이 없어요.
           </Text>
         ) : (
-          matched.map((item, index) => (
-            <View key={item.id}>
+          shown.map((hit, index) => (
+            <View key={`${hit.item.kind}-${hit.item.id}`}>
               {index > 0 ? <View className="h-px bg-border" /> : null}
-              <Pressable onPress={() => router.push(`/editor/${item.id}`)} accessibilityRole="link">
+              <Pressable onPress={() => open(hit)} accessibilityRole="link">
                 <NoteRow
-                  icon={FileTextIcon}
-                  title={item.title}
-                  preview={item.preview}
-                  when={item.when ?? ''}
+                  icon={hit.item.kind === 'stt' ? MicIcon : FileTextIcon}
+                  title={hit.item.title}
+                  preview={hit.preview}
+                  when={hit.item.when ?? ''}
                 />
               </Pressable>
             </View>

@@ -980,6 +980,257 @@ export function validateCalendarEventInput(input: {
   return trimmed;
 }
 
+export interface EventFormDefaults {
+  day: string;
+  title: string;
+  allDay: boolean;
+  allDaySpanDays: number;
+  startHour: number;
+  startMinute: number;
+  durationMinutes: number;
+}
+
+const DAY_MINUTES = 24 * 60;
+const OVERNIGHT_WRAP_MAX_MINUTES = 12 * 60;
+
+/** 기존 일정을 서울 시간대(+09:00) 기준 일정 수정 폼의 초기값으로 변환해요. */
+export function parseEventFormDefaults(event: CalendarEvent): EventFormDefaults {
+  const eventDay = dayKey(event.startAt);
+  if (event.allDay) {
+    const endDay = dayKey(event.endAt);
+    const startMidnight = Date.parse(`${eventDay}T00:00:00+09:00`);
+    const endMidnight = Date.parse(`${endDay}T00:00:00+09:00`);
+    const rawSpan =
+      Number.isFinite(startMidnight) && Number.isFinite(endMidnight)
+        ? Math.round((endMidnight - startMidnight) / 86400000)
+        : 1;
+    return {
+      day: eventDay,
+      title: event.title,
+      allDay: true,
+      allDaySpanDays: Math.max(1, rawSpan),
+      startHour: 9,
+      startMinute: 0,
+      durationMinutes: 60,
+    };
+  }
+  const hhmm = timeLabel(event.startAt);
+  const parsedHour = Number(hhmm.slice(0, 2));
+  const parsedMinute = Number(hhmm.slice(3, 5));
+  const startHour = Number.isFinite(parsedHour) ? parsedHour : 9;
+  const startMinute = Number.isFinite(parsedMinute) ? parsedMinute : 0;
+  const diffMinutes = Math.round((Date.parse(event.endAt) - Date.parse(event.startAt)) / 60000);
+  const durationMinutes =
+    Number.isFinite(diffMinutes) && diffMinutes >= 5 ? Math.min(diffMinutes, DAY_MINUTES) : 60;
+  return {
+    day: eventDay,
+    title: event.title,
+    allDay: false,
+    allDaySpanDays: 1,
+    startHour,
+    startMinute,
+    durationMinutes,
+  };
+}
+
+/** 시작 시각과 종료 휠 시각(0~1435분)으로 일정 길이(분)를 계산해요. 자정을 넘는 야간 일정은 다음 날로 자연스럽게 이어줘요. */
+export function resolveEndDurationMinutes(startMinutes: number, endClockMinutes: number): number {
+  const normStart = ((Math.round(startMinutes) % DAY_MINUTES) + DAY_MINUTES) % DAY_MINUTES;
+  const normEnd = ((Math.round(endClockMinutes) % DAY_MINUTES) + DAY_MINUTES) % DAY_MINUTES;
+  if (normEnd > normStart) return normEnd - normStart;
+  if (normEnd === normStart) return 5;
+  const wrapped = normEnd + DAY_MINUTES - normStart;
+  return wrapped <= OVERNIGHT_WRAP_MAX_MINUTES ? wrapped : 5;
+}
+
+/** 수정 중인 일정(excludeId)을 빼고 다른 일정이나 시간 잡은 할 일과 겹치는지 확인해요. */
+export function hasEventOverlap(
+  startAt: string,
+  endAt: string,
+  busyItems: readonly (CalendarEvent | Card)[],
+  excludeId?: string,
+): boolean {
+  return busyItems.some(
+    (item) =>
+      item.id !== excludeId &&
+      !('allDay' in item && item.allDay) &&
+      Boolean(item.startAt && item.endAt) &&
+      overlaps(startAt, endAt, item.startAt!, item.endAt!),
+  );
+}
+
+export interface QuickMenuAnchor {
+  x: number;
+  y: number;
+}
+
+export interface QuickMenuRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface QuickMenuLayout {
+  badgeCenterX: number;
+  badgeCenterY: number;
+  actionsLeft: number;
+  actionsTop: number;
+  placement: 'above' | 'below';
+}
+
+const QUICK_MENU_COMPACT_ROW_H = 45;
+const QUICK_MENU_EXPANDED_ROW_H = 69;
+const QUICK_MENU_DEFAULT_HEADER_H = 24;
+const QUICK_MENU_DATE_CIRCLE_OFFSET_Y = 16;
+
+function clampNumber(value: number, min: number, max: number): number {
+  if (max < min) return min;
+  return Math.max(min, Math.min(max, value));
+}
+
+/** 월 달력 영역(gridRect)과 (주, 요일) 칸 인덱스로 길게 누른 날짜 원의 화면 중심 좌표를 구해요. */
+export function computeMonthCellAnchor(
+  gridRect: QuickMenuRect,
+  weekCount: number,
+  weekIndex: number,
+  dayIndex: number,
+  compact: boolean,
+): QuickMenuAnchor {
+  const safeWeeks = Math.max(1, weekCount);
+  const clampedWeek = clampNumber(weekIndex, 0, safeWeeks - 1);
+  const clampedDay = clampNumber(dayIndex, 0, 6);
+  const expectedRowH = compact ? QUICK_MENU_COMPACT_ROW_H : QUICK_MENU_EXPANDED_ROW_H;
+  const inferredHeader = gridRect.height - safeWeeks * expectedRowH;
+  const headerH =
+    inferredHeader >= 12 && inferredHeader <= 44 ? inferredHeader : QUICK_MENU_DEFAULT_HEADER_H;
+  const rowH = Math.max(1, (gridRect.height - headerH) / safeWeeks);
+  const colW = gridRect.width / 7;
+  const cellTop = gridRect.y + headerH + clampedWeek * rowH;
+
+  return {
+    x: gridRect.x + (clampedDay + 0.5) * colW,
+    y: cellTop + Math.min(rowH / 2, QUICK_MENU_DATE_CIRCLE_OFFSET_Y),
+  };
+}
+
+/** 누른 날짜 좌표를 기준으로 빠른 메뉴가 화면 밖으로 잘리지 않게 좌상단 좌표와 펼침 방향을 계산해요. */
+export function computeQuickMenuLayout({
+  anchor,
+  overlayWidth,
+  overlayHeight,
+  actionsWidth,
+  actionsHeight,
+  badgeSize = 36,
+  gap = 8,
+  edgeMargin = 12,
+  topInset = 8,
+  bottomInset = 8,
+}: {
+  anchor: QuickMenuAnchor;
+  overlayWidth: number;
+  overlayHeight: number;
+  actionsWidth: number;
+  actionsHeight: number;
+  badgeSize?: number;
+  gap?: number;
+  edgeMargin?: number;
+  topInset?: number;
+  bottomInset?: number;
+}): QuickMenuLayout {
+  const halfBadge = badgeSize / 2;
+  const badgeCenterX = clampNumber(
+    anchor.x,
+    edgeMargin + halfBadge,
+    overlayWidth - edgeMargin - halfBadge,
+  );
+  const badgeCenterY = clampNumber(
+    anchor.y,
+    topInset + halfBadge,
+    overlayHeight - bottomInset - halfBadge,
+  );
+
+  const spaceAbove = badgeCenterY - halfBadge - topInset;
+  const spaceBelow = overlayHeight - bottomInset - (badgeCenterY + halfBadge);
+  const needed = actionsHeight + gap;
+  const placement: 'above' | 'below' =
+    spaceAbove >= needed || spaceAbove >= spaceBelow ? 'above' : 'below';
+
+  const actionsLeft = clampNumber(
+    badgeCenterX - actionsWidth / 2,
+    edgeMargin,
+    overlayWidth - edgeMargin - actionsWidth,
+  );
+  const rawTop =
+    placement === 'above'
+      ? badgeCenterY - halfBadge - gap - actionsHeight
+      : badgeCenterY + halfBadge + gap;
+  const actionsTop = clampNumber(rawTop, topInset, overlayHeight - bottomInset - actionsHeight);
+
+  return {
+    badgeCenterX,
+    badgeCenterY,
+    actionsLeft,
+    actionsTop,
+    placement,
+  };
+}
+
+/** 분할 슬라이드 애니메이션(Easing.out(Easing.cubic)) 도중 다시 잡을 때 현재 Y 좌표를 동기 계산해요. */
+export function interpolateSplitSlideY(
+  fromY: number,
+  toY: number,
+  elapsedMs: number,
+  durationMs: number,
+): number {
+  if (durationMs <= 0 || elapsedMs >= durationMs) return toY;
+  if (elapsedMs <= 0) return fromY;
+  const t = elapsedMs / durationMs;
+  const eased = 1 - Math.pow(1 - t, 3);
+  return fromY + (toY - fromY) * eased;
+}
+
+/**
+ * 확인된 일정 카드(B)를 캘린더 일정으로 안전하게 변환해요.
+ * 비정상 날짜 문자열이나 역전된 종료 시각(endAt < startAt)으로 캘린더·에디터·받아쓰기가 깨지는 것을 막아요.
+ */
+export function toCalendarEventFromCard(card: Card): CalendarEvent | null {
+  if (card.type !== 'event' || card.status !== 'confirmed' || !card.startAt) return null;
+  const startMs = Date.parse(card.startAt);
+  if (!Number.isFinite(startMs)) return null;
+  const parsedEndMs = card.endAt ? Date.parse(card.endAt) : NaN;
+  const endMs =
+    Number.isFinite(parsedEndMs) && parsedEndMs >= startMs ? parsedEndMs : startMs + 3600000;
+  return {
+    id: `card-event:${card.id}`,
+    calendarId: '노트 일정',
+    title: card.title,
+    startAt: new Date(startMs).toISOString(),
+    endAt: new Date(endMs).toISOString(),
+    allDay: false,
+    timezone: TIMEZONE,
+    source: 'google',
+  };
+}
+
+/**
+ * 특정 날짜의 수행 확인 대상 할 일을 골라요.
+ * 예정 시각이 비정상이더라도 예외를 던지지 않고, 오늘 수행 기록을 남긴 할 일은 예정일과 달라도 포함해요.
+ */
+export function filterExecutionTasksForDay(
+  tasks: readonly Card[],
+  recordDayByCard: ReadonlyMap<string, string>,
+  day: string,
+): Card[] {
+  return tasks.filter((task) => {
+    const recordedDay = recordDayByCard.get(task.id);
+    if (recordedDay === day) return true;
+    const planned = task.startAt ?? task.dueAt;
+    if (!planned || !Number.isFinite(Date.parse(planned))) return false;
+    return dayKey(planned) === day && (task.status === 'confirmed' || recordedDay !== undefined);
+  });
+}
+
 /** 화면 표시를 위해 제목에서 #해시태그를 분리하고 깔끔한 본문만 돌려줘요. 원문은 고치지 않아요. */
 export function splitTitleAndTags(title: string): { cleanTitle: string; tags: string[] } {
   const tags = new Set<string>();

@@ -24,7 +24,7 @@ import {
   PencilLineIcon,
   PlusIcon,
 } from 'lucide-react-native';
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type ComponentRef, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Animated,
   Easing,
@@ -38,8 +38,6 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { useDevMode } from '@/lib/dev-mode';
-
 import { CalendarDayList } from './CalendarDayList';
 import { CalendarDaySheet } from './CalendarDaySheet';
 import { CalendarQuickMenu } from './CalendarQuickMenu';
@@ -49,15 +47,12 @@ import { TimeCandidates } from './TimeCandidates';
 import { confirmTask, loadCalendar, refreshCalendar, useCalendar } from './data';
 import { recordQuickTaskDone, useExecutionRecords } from './executionStore';
 import {
-  resetCalendarTestMode,
-  setCalendarTestMode,
-  toggleCalendarTestMode,
-  useCalendarTestMode,
-} from './testMode';
-import {
+  computeMonthCellAnchor,
   dayKey,
   eventsOnDay,
   groupEventsByDay,
+  interpolateSplitSlideY,
+  type QuickMenuAnchor,
   shiftDay,
   shiftMonth,
   splitTitleAndTags,
@@ -77,6 +72,7 @@ const NEXT_LAYOUT: Record<LayoutMode, LayoutMode> = {
 const WEEKDAY_NAMES = ['일', '월', '화', '수', '목', '금', '토'] as const;
 const EMPTY_EVENTS: CalendarEvent[] = [];
 const EMPTY_TASKS: Card[] = [];
+const EMPTY_WEEK_STRIP: WeekDay[] = [];
 
 const HANDLE_HEIGHT = 24;
 const MONTH_HEADER_HEIGHT = 24;
@@ -111,100 +107,231 @@ function isVerticalDrag(g: PanResponderGestureState) {
   return Math.abs(g.dy) > AREA_DRAG_START_PX && Math.abs(g.dy) > Math.abs(g.dx) * 1.5;
 }
 
-function createSplitPanResponder({
-  restingTopHeight,
-  dualHeight,
-  usableHeight,
-  splitYAnim,
-  onTapCycle,
-  onSnapDay,
-  onSnapMonth,
-  onSnapDual,
-  onCancel,
-  shouldCapture,
-}: {
+interface SplitMetrics {
   restingTopHeight: number;
-  /** 반반일 때 달력 높이. 멈추는 자리는 0(하루만), 이 값(반반), usableHeight(달력만) 세 곳뿐이에요 */
   dualHeight: number;
   usableHeight: number;
+  layoutMode: LayoutMode;
+}
+
+interface SplitController {
   splitYAnim: Animated.Value;
-  onTapCycle: () => void;
-  onSnapDay: () => void;
-  onSnapMonth: (usable: number) => void;
-  onSnapDual: (targetY: number) => void;
-  onCancel: () => void;
-  /**
-   * 손잡이가 아닌 넓은 영역(달력, 목록)에 붙일 때만 넘겨요.
-   * 세로로 끌기 시작했을 때만 잡아서, 안쪽의 누르기와 가로 넘기기는 그대로 둬요.
-   */
-  shouldCapture?: (g: PanResponderGestureState) => boolean;
-}) {
-  let maxAbsDy = 0;
-  let dragStartY = restingTopHeight;
-  // 넓은 영역은 조금 움직인 뒤에야 잡혀요. 그만큼을 빼야 잡는 순간 화면이 툭 튀지 않아요.
-  let grantDy = 0;
-  const area = !!shouldCapture;
-  const clamp = (y: number) => Math.max(0, Math.min(usableHeight, y));
-  return PanResponder.create({
-    onStartShouldSetPanResponder: () => !area,
-    onMoveShouldSetPanResponder: () => !area,
-    onMoveShouldSetPanResponderCapture: (_, g) => (shouldCapture ? shouldCapture(g) : false),
-    onPanResponderTerminationRequest: () => false,
-    onShouldBlockNativeResponder: () => true,
-    onPanResponderGrant: (_, g) => {
-      maxAbsDy = 0;
-      grantDy = g.dy;
-      dragStartY = restingTopHeight;
-      splitYAnim.stopAnimation((val) => {
-        if (typeof val === 'number') dragStartY = val;
-      });
-    },
-    onPanResponderMove: (_, g) => {
-      const moved = g.dy - grantDy;
-      const absDy = Math.abs(moved);
-      if (absDy > maxAbsDy) maxAbsDy = absDy;
-      if (!area && maxAbsDy < DRAG_THRESHOLD_PX) return;
-      splitYAnim.setValue(clamp(dragStartY + moved));
-    },
-    onPanResponderRelease: (_, g) => {
-      const moved = g.dy - grantDy;
-      if (!area && maxAbsDy < DRAG_THRESHOLD_PX) {
-        onTapCycle(); // 손잡이는 누르면 보기를 바꿔요
-        return;
+  splitPanHandlers: ReturnType<typeof PanResponder.create>['panHandlers'];
+  monthAreaPanHandlers: ReturnType<typeof PanResponder.create>['panHandlers'];
+  listAreaPanHandlers: ReturnType<typeof PanResponder.create>['panHandlers'];
+  syncMetrics: (metrics: SplitMetrics, onCommitMode: (mode: LayoutMode) => void) => void;
+  syncLayout: (restingTopHeight: number, splitHeight: number) => void;
+  snapToMode: (nextMode: LayoutMode, targetY?: number) => void;
+  getLayoutMode: () => LayoutMode;
+  setListScrollY: (y: number) => void;
+  setMonthViewport: (h: number) => void;
+  setMonthContent: (h: number) => void;
+}
+
+/**
+ * 달력·목록 분할 슬라이드 컨트롤러.
+ * PanResponder 3개를 마운트 시 1회만 만들고, 스냅 애니메이션을 네이티브 드라이버로 먼저 끝낸 뒤
+ * React 상태를 반영해 드래그·모드 전환 시 프레임 드롭을 없애요.
+ */
+function createSplitController(initialY: number): SplitController {
+  const splitYAnim = new Animated.Value(initialY);
+  let hasMeasured = false;
+  let listScrollY = 0;
+  let monthViewport = 0;
+  let monthContent = 0;
+  let pendingMode: LayoutMode | null = null;
+  let commitMode: (mode: LayoutMode) => void = () => {};
+  let metrics: SplitMetrics = {
+    restingTopHeight: initialY,
+    dualHeight: initialY,
+    usableHeight: Math.max(240, initialY),
+    layoutMode: 'dual',
+  };
+  let track = {
+    currentY: initialY,
+    animating: false,
+    fromY: initialY,
+    toY: initialY,
+    startMs: 0,
+  };
+
+  const readCurrentY = () => {
+    if (!track.animating) return track.currentY;
+    return interpolateSplitSlideY(
+      track.fromY,
+      track.toY,
+      Date.now() - track.startMs,
+      SNAP_DURATION_MS,
+    );
+  };
+
+  const clamp = (y: number) => Math.max(0, Math.min(metrics.usableHeight, y));
+
+  const animateTo = (toValue: number, immediate = false, onDone?: (finished: boolean) => void) => {
+    const fromY = readCurrentY();
+    splitYAnim.stopAnimation();
+    if (immediate || Math.abs(fromY - toValue) <= 0.5) {
+      track = { currentY: toValue, animating: false, fromY: toValue, toY: toValue, startMs: 0 };
+      splitYAnim.setValue(toValue);
+      onDone?.(true);
+      return;
+    }
+    track = { currentY: fromY, animating: true, fromY, toY: toValue, startMs: Date.now() };
+    // 튕기지 않고 일정하게 감속해요. 스프링보다 끝이 덜 흔들려요.
+    Animated.timing(splitYAnim, {
+      toValue,
+      duration: SNAP_DURATION_MS,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: USE_NATIVE_DRIVER,
+    }).start(({ finished }) => {
+      if (finished) {
+        track = { currentY: toValue, animating: false, fromY: toValue, toY: toValue, startMs: 0 };
       }
-      // 살짝만 끌어도 끈 방향의 다음 단계까지 한 번에 가요.
-      const down = moved > 0 || (moved === 0 && g.vy > 0);
-      const farEnough = Math.abs(moved) >= SNAP_MIN_DRAG_PX || Math.abs(g.vy) >= SNAP_MIN_VELOCITY;
-      if (!farEnough) {
-        onCancel();
-        return;
+      onDone?.(finished);
+    });
+  };
+
+  const snapToMode = (nextMode: LayoutMode, explicitY?: number) => {
+    const targetY =
+      explicitY ??
+      (nextMode === 'day' ? 0 : nextMode === 'month' ? metrics.usableHeight : metrics.dualHeight);
+    pendingMode = nextMode;
+    animateTo(targetY, false, (finished) => {
+      if (!finished) return;
+      pendingMode = null;
+      if (metrics.layoutMode !== nextMode) {
+        metrics = { ...metrics, layoutMode: nextMode };
+        commitMode(nextMode);
       }
-      const stops = [0, dualHeight, usableHeight];
-      const finalY = clamp(dragStartY + moved);
-      // 끌기 시작한 자리에서 끈 방향으로 처음 만나는 단계
-      const ahead = down
-        ? stops.filter((y) => y > dragStartY + 1)
-        : stops.filter((y) => y < dragStartY - 1).reverse();
-      if (!ahead.length) {
-        onCancel();
-        return;
-      }
-      // 그 단계를 넉넉히 넘겨 끌었으면 그다음 단계까지
-      let target = ahead[0];
-      if (
-        ahead.length > 1 &&
-        (down ? finalY > target + SNAP_SKIP_PX : finalY < target - SNAP_SKIP_PX)
-      ) {
-        target = ahead[1];
-      }
-      if (target <= 0) onSnapDay();
-      else if (target >= usableHeight) onSnapMonth(usableHeight);
-      else onSnapDual(target);
-    },
-    onPanResponderTerminate: () => {
-      onCancel();
-    },
+    });
+  };
+
+  const buildResponder = (shouldCapture?: (g: PanResponderGestureState) => boolean) => {
+    let maxAbsDy = 0;
+    let dragStartY = 0;
+    // 넓은 영역은 조금 움직인 뒤에야 잡혀요. 그만큼을 빼야 잡는 순간 화면이 툭 튀지 않아요.
+    let grantDy = 0;
+    const area = !!shouldCapture;
+    return PanResponder.create({
+      onStartShouldSetPanResponder: () => !area,
+      onMoveShouldSetPanResponder: () => !area,
+      onMoveShouldSetPanResponderCapture: (_, g) => (shouldCapture ? shouldCapture(g) : false),
+      onPanResponderTerminationRequest: () => false,
+      onShouldBlockNativeResponder: () => true,
+      onPanResponderGrant: (_, g) => {
+        maxAbsDy = 0;
+        grantDy = g.dy;
+        dragStartY = readCurrentY();
+        splitYAnim.stopAnimation();
+        pendingMode = null;
+        track = {
+          currentY: dragStartY,
+          animating: false,
+          fromY: dragStartY,
+          toY: dragStartY,
+          startMs: 0,
+        };
+        splitYAnim.setValue(dragStartY);
+      },
+      onPanResponderMove: (_, g) => {
+        const moved = g.dy - grantDy;
+        const absDy = Math.abs(moved);
+        if (absDy > maxAbsDy) maxAbsDy = absDy;
+        if (!area && maxAbsDy < DRAG_THRESHOLD_PX) return;
+        const nextY = clamp(dragStartY + moved);
+        track.currentY = nextY;
+        track.animating = false;
+        splitYAnim.setValue(nextY);
+      },
+      onPanResponderRelease: (_, g) => {
+        const moved = g.dy - grantDy;
+        if (!area && maxAbsDy < DRAG_THRESHOLD_PX) {
+          const baseMode = pendingMode ?? metrics.layoutMode;
+          snapToMode(NEXT_LAYOUT[baseMode]);
+          return;
+        }
+        // 살짝만 끌어도 끈 방향의 다음 단계까지 한 번에 가요.
+        const down = moved > 0 || (moved === 0 && g.vy > 0);
+        const farEnough =
+          Math.abs(moved) >= SNAP_MIN_DRAG_PX || Math.abs(g.vy) >= SNAP_MIN_VELOCITY;
+        if (!farEnough) {
+          pendingMode = null;
+          animateTo(metrics.restingTopHeight);
+          return;
+        }
+        const stops = [0, metrics.dualHeight, metrics.usableHeight];
+        const finalY = clamp(dragStartY + moved);
+        const ahead = down
+          ? stops.filter((y) => y > dragStartY + 1)
+          : stops.filter((y) => y < dragStartY - 1).reverse();
+        if (!ahead.length) {
+          pendingMode = null;
+          animateTo(metrics.restingTopHeight);
+          return;
+        }
+        let target = ahead[0];
+        if (
+          ahead.length > 1 &&
+          (down ? finalY > target + SNAP_SKIP_PX : finalY < target - SNAP_SKIP_PX)
+        ) {
+          target = ahead[1];
+        }
+        if (target <= 0) snapToMode('day', 0);
+        else if (target >= metrics.usableHeight) snapToMode('month', metrics.usableHeight);
+        else snapToMode('dual', target);
+      },
+      onPanResponderTerminate: () => {
+        pendingMode = null;
+        animateTo(metrics.restingTopHeight);
+      },
+    });
+  };
+
+  const splitPan = buildResponder();
+  const monthAreaPan = buildResponder((g) => {
+    if (!isVerticalDrag(g)) return false;
+    if (metrics.layoutMode === 'dual') return true;
+    if (metrics.layoutMode === 'month') return monthContent <= monthViewport + 1;
+    return false;
   });
+  const listAreaPan = buildResponder((g) => {
+    if (!isVerticalDrag(g)) return false;
+    if (metrics.layoutMode === 'dual') return true;
+    if (metrics.layoutMode === 'day') return listScrollY <= 0 && g.dy > 0;
+    return false;
+  });
+
+  return {
+    splitYAnim,
+    splitPanHandlers: splitPan.panHandlers,
+    monthAreaPanHandlers: monthAreaPan.panHandlers,
+    listAreaPanHandlers: listAreaPan.panHandlers,
+    syncMetrics(nextMetrics, onCommitMode) {
+      metrics = nextMetrics;
+      commitMode = onCommitMode;
+    },
+    syncLayout(restingTopHeight, splitHeight) {
+      if (!hasMeasured) {
+        animateTo(restingTopHeight, true);
+        if (splitHeight > 0) hasMeasured = true;
+        return;
+      }
+      if (pendingMode !== null) return;
+      if (Math.abs(readCurrentY() - restingTopHeight) <= 1) return;
+      animateTo(restingTopHeight);
+    },
+    snapToMode,
+    getLayoutMode: () => metrics.layoutMode,
+    setListScrollY: (y) => {
+      listScrollY = y;
+    },
+    setMonthViewport: (h) => {
+      monthViewport = h;
+    },
+    setMonthContent: (h) => {
+      monthContent = h;
+    },
+  };
 }
 
 export function CalendarScreen() {
@@ -220,12 +347,9 @@ export function CalendarScreen() {
   const [day, setDay] = useState(() => dayKey(new Date()));
   const [layoutMode, setLayoutMode] = useState<LayoutMode>('dual');
   const [splitHeight, setSplitHeight] = useState(0);
-  const [splitRatio, setSplitRatio] = useState<number | null>(null);
   const [contentTab, setContentTab] = useState<ContentTab>('목록');
   const [timelineSpan, setTimelineSpan] = useState<TimelineSpan>('day');
   const [fullDay, setFullDay] = useState(false);
-  const devMode = useDevMode();
-  const testMode = useCalendarTestMode();
   const executionRecords = useExecutionRecords();
   const checkedTaskIds = useMemo(() => {
     const latestByCard = new Map<string, string>();
@@ -240,11 +364,17 @@ export function CalendarScreen() {
     }
     return doneSet;
   }, [executionRecords]);
-  const [quickMenuDay, setQuickMenuDay] = useState<string>();
+  const [quickMenuTarget, setQuickMenuTarget] = useState<{
+    day: string;
+    anchor?: QuickMenuAnchor;
+  }>();
+  const monthGridRef = useRef<ComponentRef<typeof View>>(null);
   const [sheetTarget, setSheetTarget] = useState<{
     day: string;
     initialHour?: number;
     initialTab?: 'agenda' | 'add';
+    editEvent?: CalendarEvent;
+    notice?: string;
   }>();
   const [candidateTask, setCandidateTask] = useState<Card>();
   const [showHashtags, setShowHashtags] = useState(false);
@@ -263,154 +393,58 @@ export function CalendarScreen() {
     MONTH_HEADER_HEIGHT + monthWeeks.length * COMPACT_ROW_HEIGHT + MONTH_TOP_PAD;
   const defaultDualHeight = Math.min(compactCalendarHeight, Math.round(usableHeight * 0.65));
   const restingTopHeight =
-    layoutMode === 'day'
-      ? 0
-      : layoutMode === 'month'
-        ? usableHeight
-        : splitRatio !== null
-          ? Math.round(Math.min(usableHeight, Math.max(0, splitRatio * usableHeight)))
-          : defaultDualHeight;
+    layoutMode === 'day' ? 0 : layoutMode === 'month' ? usableHeight : defaultDualHeight;
   const isCompactGrid =
     layoutMode !== 'month' && restingTopHeight < compactCalendarHeight + EXPAND_GRID_EXTRA_PX;
 
-  const [splitYAnim] = useState(() => new Animated.Value(0));
-  const hasMeasuredSplitRef = useRef(false);
-  const layoutModeRef = useRef<LayoutMode>(layoutMode);
-  // 아래 목록을 얼마나 내렸는지, 달력이 화면보다 긴지. 끌기를 잡을지 정할 때 봐요.
-  const listScrollYRef = useRef(0);
-  const monthViewportRef = useRef(0);
-  const monthContentRef = useRef(0);
-
-  // 지금 어디로 움직이는 중인지. 같은 자리로 또 시작하면 움직임이 끊겨 보여서 건너뛰어요.
-  const animateSplitTo = useCallback(
-    (toValue: number, immediate = false) => {
-      splitYAnim.stopAnimation();
-      if (immediate) {
-        splitYAnim.setValue(toValue);
-        return;
-      }
-      // 튕기지 않고 일정하게 감속해요. 스프링보다 끝이 덜 흔들려요.
-      Animated.timing(splitYAnim, {
-        toValue,
-        duration: SNAP_DURATION_MS,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: USE_NATIVE_DRIVER,
-      }).start();
-    },
-    [splitYAnim],
-  );
+  const [splitController] = useState(() => createSplitController(defaultDualHeight));
 
   useEffect(() => {
-    layoutModeRef.current = layoutMode;
-    if (!hasMeasuredSplitRef.current) {
-      splitYAnim.setValue(restingTopHeight);
-      if (splitHeight > 0) {
-        hasMeasuredSplitRef.current = true;
-      }
-      return;
-    }
-    animateSplitTo(restingTopHeight);
-  }, [animateSplitTo, layoutMode, restingTopHeight, splitHeight, splitYAnim]);
+    splitController.syncMetrics(
+      {
+        restingTopHeight,
+        dualHeight: defaultDualHeight,
+        usableHeight,
+        layoutMode,
+      },
+      setLayoutMode,
+    );
+    splitController.syncLayout(restingTopHeight, splitHeight);
+  }, [defaultDualHeight, layoutMode, restingTopHeight, splitController, splitHeight, usableHeight]);
 
-  const handleTapCycle = useCallback(() => {
-    setSplitRatio(null);
-    setLayoutMode((m) => NEXT_LAYOUT[m]);
-  }, []);
-
-  // 보기가 바뀌면 위 useEffect가 새 자리로 한 번만 움직여요. 여기서도 움직이면 두 번 시작돼서 끊겨 보여요.
-  // 같은 보기로 돌아올 때(덜 끌었을 때)만 여기서 직접 제자리로 보내요.
-  const handleSnapDay = useCallback(() => {
-    if (layoutMode === 'day') animateSplitTo(0);
-    else setLayoutMode('day');
-    setSplitRatio(null);
-  }, [animateSplitTo, layoutMode]);
-
-  const handleSnapMonth = useCallback(
-    (usable: number) => {
-      if (layoutMode === 'month') animateSplitTo(usable);
-      else setLayoutMode('month');
-      setSplitRatio(null);
-    },
-    [animateSplitTo, layoutMode],
-  );
-
-  const handleSnapDual = useCallback(
-    (targetY: number) => {
-      if (layoutMode === 'dual' && splitRatio === null) animateSplitTo(targetY);
-      else setLayoutMode('dual');
-      setSplitRatio(null);
-    },
-    [animateSplitTo, layoutMode, splitRatio],
-  );
-
-  const handleDragCancel = useCallback(() => {
-    animateSplitTo(restingTopHeight);
-  }, [animateSplitTo, restingTopHeight]);
-
-  // 네이버 캘린더처럼 손잡이가 아니어도 화면 아무 곳에서나 위아래로 끌어 높이를 바꿔요.
-  const splitHandlers = useMemo(
+  const animatedSheetStyle = useMemo(
     () => ({
-      restingTopHeight,
-      dualHeight: defaultDualHeight,
-      usableHeight,
-      splitYAnim,
-      onTapCycle: handleTapCycle,
-      onSnapDay: handleSnapDay,
-      onSnapMonth: handleSnapMonth,
-      onSnapDual: handleSnapDual,
-      onCancel: handleDragCancel,
+      position: 'absolute' as const,
+      top: 0,
+      left: 0,
+      right: 0,
+      zIndex: 10,
+      height: splitHeight > 0 ? splitHeight : ('100%' as const),
+      transform: [{ translateY: splitController.splitYAnim }],
     }),
-    [
-      defaultDualHeight,
-      handleDragCancel,
-      handleSnapDay,
-      handleSnapDual,
-      handleSnapMonth,
-      handleTapCycle,
-      restingTopHeight,
-      splitYAnim,
-      usableHeight,
-    ],
+    [splitController.splitYAnim, splitHeight],
   );
 
-  // 달력 쪽: 반반일 때는 언제나, 달력만 볼 때는 달력이 화면 안에 다 들어올 때만 잡아요(길면 달력 스크롤이 먼저).
-  const monthAreaPan = useMemo(
-    () =>
-      createSplitPanResponder({
-        ...splitHandlers,
-        shouldCapture: (g) => {
-          if (!isVerticalDrag(g)) return false;
-          const mode = layoutModeRef.current;
-          if (mode === 'dual') return true;
-          if (mode === 'month') return monthContentRef.current <= monthViewportRef.current + 1;
-          return false;
-        },
-      }),
-    [splitHandlers],
+  const handleMonthViewportLayout = useCallback(
+    (e: LayoutChangeEvent) => {
+      splitController.setMonthViewport(e.nativeEvent.layout.height);
+    },
+    [splitController],
   );
 
-  // 목록 쪽: 반반일 때는 위로 끌면 목록이 커지고 아래로 끌면 달력이 커져요.
-  // 목록만 볼 때는 목록 스크롤이 먼저이고, 맨 위에서 아래로 끌 때만 달력이 다시 나와요.
-  const listAreaPan = useMemo(
-    () =>
-      createSplitPanResponder({
-        ...splitHandlers,
-        shouldCapture: (g) => {
-          if (!isVerticalDrag(g)) return false;
-          const mode = layoutModeRef.current;
-          if (mode === 'dual') return true;
-          if (mode === 'day') return listScrollYRef.current <= 0 && g.dy > 0;
-          return false;
-        },
-      }),
-    [splitHandlers],
+  const handleMonthContentSizeChange = useCallback(
+    (_: number, h: number) => {
+      splitController.setMonthContent(h);
+    },
+    [splitController],
   );
 
-  const splitPanResponder = useMemo(() => createSplitPanResponder(splitHandlers), [splitHandlers]);
-
-  const handleListScrollY = useCallback((y: number) => {
-    listScrollYRef.current = y;
-  }, []);
+  const handleListScrollY = useCallback(
+    (y: number) => {
+      splitController.setListScrollY(y);
+    },
+    [splitController],
+  );
 
   const monthEventsByDay = useMemo(
     () => groupEventsByDay(events, monthWeeks.flat()),
@@ -460,9 +494,13 @@ export function CalendarScreen() {
     [month, monthEventsByDay, monthWeeks, scheduledTasksByDay],
   );
 
+  const showWeekStrip = contentTab === '시간표' && layoutMode === 'day' && timelineSpan === 'day';
+
   const weekStripDays = useMemo<WeekDay[]>(() => {
+    if (!showWeekStrip) return EMPTY_WEEK_STRIP;
+    const byDay = groupEventsByDay(events, currentWeekDays);
     return currentWeekDays.map((d) => {
-      const evs = eventsOnDay(events, d);
+      const evs = byDay.get(d) ?? EMPTY_EVENTS;
       const dayTasks = scheduledTasksByDay.get(d) ?? EMPTY_TASKS;
       const accounts: Account[] = [];
       if (evs.some((e) => e.calendarId !== '노트 일정')) accounts.push(1);
@@ -479,7 +517,7 @@ export function CalendarScreen() {
         accounts: accounts.length > 0 ? accounts : undefined,
       };
     });
-  }, [currentWeekDays, events, scheduledTasksByDay]);
+  }, [currentWeekDays, events, scheduledTasksByDay, showWeekStrip]);
 
   const selectedDayEvents = useMemo(
     () => monthEventsByDay.get(day) ?? eventsOnDay(events, day),
@@ -495,12 +533,18 @@ export function CalendarScreen() {
   );
 
   const openDaySheet = useCallback(
-    (targetDay: string, initialHour?: number, initialTab?: 'agenda' | 'add') => {
+    (targetDay: string, initialHour?: number, initialTab?: 'agenda' | 'add', notice?: string) => {
       setDay(targetDay);
-      setSheetTarget({ day: targetDay, initialHour, initialTab });
+      setSheetTarget({ day: targetDay, initialHour, initialTab, notice });
     },
     [],
   );
+
+  const openEventEditor = useCallback((ev: CalendarEvent) => {
+    const targetDay = dayKey(ev.startAt);
+    setDay(targetDay);
+    setSheetTarget({ day: targetDay, initialTab: 'add', editEvent: ev });
+  }, []);
 
   const openTagGraph = useCallback((tag?: string) => {
     setCandidateTask(undefined);
@@ -525,21 +569,53 @@ export function CalendarScreen() {
     (dateNum: number) => {
       const nextDay = `${month}-${String(dateNum).padStart(2, '0')}`;
       setDay(nextDay);
-      if (layoutModeRef.current === 'month') {
-        setLayoutMode('dual');
-        setSplitRatio(null);
+      if (splitController.getLayoutMode() === 'month') {
+        splitController.snapToMode('dual');
       }
     },
-    [month],
+    [month, splitController],
   );
 
   const handleLongPressMonthDate = useCallback(
     (dateNum: number) => {
       const nextDay = `${month}-${String(dateNum).padStart(2, '0')}`;
       setDay(nextDay);
-      setQuickMenuDay(nextDay);
+      let weekIndex = -1;
+      let dayIndex = -1;
+      for (let w = 0; w < monthWeeks.length; w += 1) {
+        const idx = monthWeeks[w].indexOf(nextDay);
+        if (idx >= 0) {
+          weekIndex = w;
+          dayIndex = idx;
+          break;
+        }
+      }
+      const gridNode = monthGridRef.current;
+      if (
+        weekIndex >= 0 &&
+        dayIndex >= 0 &&
+        gridNode &&
+        typeof gridNode.measureInWindow === 'function'
+      ) {
+        gridNode.measureInWindow((x, y, width, height) => {
+          if (width > 0 && height > 0) {
+            const anchor = computeMonthCellAnchor(
+              { x, y, width, height },
+              monthWeeks.length,
+              weekIndex,
+              dayIndex,
+              isCompactGrid,
+            );
+            setQuickMenuTarget({ day: nextDay, anchor });
+            return;
+          }
+          setQuickMenuTarget({ day: nextDay });
+        });
+        return;
+      }
+      setQuickMenuTarget({ day: nextDay });
     },
-    [month],
+    [isCompactGrid, month, monthWeeks],
   );
 
   const handleJumpToday = useCallback(() => {
@@ -562,14 +638,16 @@ export function CalendarScreen() {
     [openDaySheet],
   );
 
-  const handleChangeContentTab = useCallback((next: string) => {
-    listScrollYRef.current = 0; // 탭을 바꾸면 목록이 맨 위에서 다시 시작해요
-    setContentTab(next as ContentTab);
-    if (layoutModeRef.current === 'month') {
-      setLayoutMode('dual');
-      setSplitRatio(null);
-    }
-  }, []);
+  const handleChangeContentTab = useCallback(
+    (next: string) => {
+      splitController.setListScrollY(0); // 탭을 바꾸면 목록이 맨 위에서 다시 시작해요
+      setContentTab(next as ContentTab);
+      if (splitController.getLayoutMode() === 'month') {
+        splitController.snapToMode('dual');
+      }
+    },
+    [splitController],
+  );
 
   const handleSplitLayout = useCallback((e: LayoutChangeEvent) => {
     const nextH = Math.round(e.nativeEvent.layout.height);
@@ -583,6 +661,7 @@ export function CalendarScreen() {
   const singleDayList = useMemo(() => [day], [day]);
   const timelineDays = timelineSpan === 'week' ? currentWeekDays : singleDayList;
 
+  const quickMenuDay = quickMenuTarget?.day;
   const quickMenuActions = quickMenuDay
     ? [
         {
@@ -590,7 +669,7 @@ export function CalendarScreen() {
           label: '일정',
           onPress: () => {
             const targetDay = quickMenuDay;
-            setQuickMenuDay(undefined);
+            setQuickMenuTarget(undefined);
             openDaySheet(targetDay, undefined, 'add');
           },
         },
@@ -599,7 +678,7 @@ export function CalendarScreen() {
           label: '할 일',
           onPress: () => {
             const targetDay = quickMenuDay;
-            setQuickMenuDay(undefined);
+            setQuickMenuTarget(undefined);
             openDaySheet(targetDay, undefined, 'agenda');
           },
         },
@@ -607,7 +686,7 @@ export function CalendarScreen() {
           icon: PencilLineIcon,
           label: '메모',
           onPress: () => {
-            setQuickMenuDay(undefined);
+            setQuickMenuTarget(undefined);
             router.push('/notes');
           },
         },
@@ -615,7 +694,7 @@ export function CalendarScreen() {
           icon: MicIcon,
           label: '녹음',
           onPress: () => {
-            setQuickMenuDay(undefined);
+            setQuickMenuTarget(undefined);
             router.push('/stt');
           },
         },
@@ -684,24 +763,6 @@ export function CalendarScreen() {
               >
                 <Icon as={HashIcon} size={19} className="text-foreground" />
               </Pressable>
-              {devMode ? (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={testMode ? '테스트 모드 끄기' : '테스트 모드 켜기'}
-                  onPress={toggleCalendarTestMode}
-                  className={`h-8 items-center justify-center rounded-full border px-2.5 ${
-                    testMode ? 'border-primary bg-primary-soft' : 'border-border bg-background'
-                  }`}
-                >
-                  <Text
-                    className={`text-xs font-semibold ${
-                      testMode ? 'text-primary-soft-foreground' : 'text-muted-foreground'
-                    }`}
-                  >
-                    {testMode ? '테스트 중' : '테스트'}
-                  </Text>
-                </Pressable>
-              ) : null}
             </View>
           </View>
 
@@ -726,26 +787,6 @@ export function CalendarScreen() {
           </View>
         </View>
 
-        {devMode && testMode ? (
-          <View className="flex-row items-center justify-between gap-2 border-b border-border bg-primary-soft/50 px-3 py-1.5">
-            <Text className="flex-1 text-xs font-medium text-primary-soft-foreground">
-              테스트 모드 (임시 예시 데이터, 저장되지 않음)
-            </Text>
-            <View className="flex-row items-center gap-3">
-              <Pressable accessibilityRole="button" onPress={resetCalendarTestMode} hitSlop={6}>
-                <Text className="text-xs font-bold text-primary">초기화</Text>
-              </Pressable>
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => setCalendarTestMode(false)}
-                hitSlop={6}
-              >
-                <Text className="text-xs font-semibold text-muted-foreground">끄기</Text>
-              </Pressable>
-            </View>
-          </View>
-        ) : null}
-
         {loading ? (
           <View className="px-4 pt-2">
             <SyncBanner state="syncing" />
@@ -768,7 +809,7 @@ export function CalendarScreen() {
           onLayout={handleSplitLayout}
         >
           <View
-            {...monthAreaPan.panHandlers}
+            {...splitController.monthAreaPanHandlers}
             className="flex-1 bg-background"
             style={{ paddingBottom: HANDLE_HEIGHT }}
             pointerEvents={layoutMode === 'day' ? 'none' : 'auto'}
@@ -780,40 +821,28 @@ export function CalendarScreen() {
               showsVerticalScrollIndicator={false}
               className="flex-1"
               contentContainerStyle={{ width: '100%' }}
-              onLayout={(e) => {
-                monthViewportRef.current = e.nativeEvent.layout.height;
-              }}
-              onContentSizeChange={(_, h) => {
-                monthContentRef.current = h;
-              }}
+              onLayout={handleMonthViewportLayout}
+              onContentSizeChange={handleMonthContentSizeChange}
             >
               <View className="w-full px-2 pt-2">
-                <MemoMonthGrid
-                  weeks={monthGridWeeks}
-                  selected={selectedMonthDate}
-                  today={todayMonthDate}
-                  compact={isCompactGrid}
-                  onSelect={handleSelectMonthDate}
-                  onLongPress={handleLongPressMonthDate}
-                />
+                <View ref={monthGridRef} collapsable={false}>
+                  <MemoMonthGrid
+                    weeks={monthGridWeeks}
+                    selected={selectedMonthDate}
+                    today={todayMonthDate}
+                    compact={isCompactGrid}
+                    onSelect={handleSelectMonthDate}
+                    onLongPress={handleLongPressMonthDate}
+                  />
+                </View>
               </View>
             </ScrollView>
           </View>
 
-          <Animated.View
-            style={{
-              position: 'absolute',
-              top: 0,
-              left: 0,
-              right: 0,
-              zIndex: 10,
-              height: splitHeight > 0 ? splitHeight : '100%',
-              transform: [{ translateY: splitYAnim }],
-            }}
-          >
+          <Animated.View style={animatedSheetStyle}>
             <View className="flex-1 bg-background">
               <View
-                {...splitPanResponder.panHandlers}
+                {...splitController.splitPanHandlers}
                 hitSlop={{ top: 10, bottom: 10, left: 0, right: 0 }}
                 accessibilityRole="adjustable"
                 accessibilityLabel="달력 높이 조절 손잡이"
@@ -826,7 +855,7 @@ export function CalendarScreen() {
               </View>
 
               <View
-                {...listAreaPan.panHandlers}
+                {...splitController.listAreaPanHandlers}
                 className="flex-1 overflow-hidden bg-background"
                 pointerEvents={layoutMode === 'month' ? 'none' : 'auto'}
               >
@@ -838,11 +867,12 @@ export function CalendarScreen() {
                     dayTasks={selectedDayTasks}
                     unscheduledTasks={unscheduledTasks}
                     checkedTaskIds={checkedTaskIds}
-                    extraBottomPadding={restingTopHeight}
+                    extraBottomPadding={0}
                     scrollEnabled={layoutMode === 'day'}
                     onScrollY={handleListScrollY}
                     onToggleTaskCheck={handleToggleTaskCheck}
                     onOpenDaySheet={openDaySheet}
+                    onSelectEvent={openEventEditor}
                     onSelectTask={setCandidateTask}
                     onPressTag={openTagGraph}
                     onJumpToday={handleJumpToday}
@@ -933,6 +963,7 @@ export function CalendarScreen() {
                       fullDay={fullDay}
                       onSelectDayHeader={handleSelectTimelineDayHeader}
                       onSelectSlot={handleSelectTimelineSlot}
+                      onSelectEvent={openEventEditor}
                       onSelectTask={setCandidateTask}
                     />
                   </ScrollView>
@@ -946,18 +977,19 @@ export function CalendarScreen() {
           accessibilityRole="button"
           accessibilityLabel="새 일정 추가"
           onPress={() => openDaySheet(day, undefined, 'add')}
-          className="absolute right-5"
+          className="absolute right-5 z-20"
           style={{ bottom: insets.bottom + 20 }}
         >
           <Fab icon={PlusIcon} size={52} />
         </Pressable>
       </View>
 
-      {quickMenuDay ? (
+      {quickMenuTarget ? (
         <CalendarQuickMenu
-          dateLabel={String(Number(quickMenuDay.slice(-2)))}
+          dateLabel={String(Number(quickMenuTarget.day.slice(-2)))}
           actions={quickMenuActions}
-          onClose={() => setQuickMenuDay(undefined)}
+          anchor={quickMenuTarget.anchor}
+          onClose={() => setQuickMenuTarget(undefined)}
         />
       ) : null}
 
@@ -970,13 +1002,18 @@ export function CalendarScreen() {
         />
       ) : sheetTarget ? (
         <CalendarDaySheet
-          key={`${sheetTarget.day}:${sheetTarget.initialHour ?? 'd'}:${sheetTarget.initialTab ?? 'auto'}`}
+          key={`${sheetTarget.day}:${sheetTarget.initialHour ?? 'd'}:${sheetTarget.initialTab ?? 'auto'}:${sheetTarget.editEvent?.id ?? 'new'}:${sheetTarget.notice ?? ''}`}
           day={sheetTarget.day}
           initialHour={sheetTarget.initialHour}
           initialTab={sheetTarget.initialTab}
+          initialEditEvent={sheetTarget.editEvent}
+          initialNotice={sheetTarget.notice}
           events={sheetDayEvents}
+          allEvents={events}
           tasks={tasks}
-          onChangeDay={(nextDay) => openDaySheet(nextDay)}
+          onChangeDay={(nextDay, nextNotice) =>
+            openDaySheet(nextDay, undefined, 'agenda', nextNotice)
+          }
           onSelectTask={setCandidateTask}
           onPressTag={openTagGraph}
           onClose={() => setSheetTarget(undefined)}

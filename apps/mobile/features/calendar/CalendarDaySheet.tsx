@@ -17,12 +17,21 @@ import {
   ChevronLeftIcon,
   ChevronRightIcon,
   ClipboardCheckIcon,
+  PencilLineIcon,
   SparklesIcon,
   Trash2Icon,
   XIcon,
 } from 'lucide-react-native';
 import { useMemo, useState } from 'react';
-import { Modal, Pressable, ScrollView, View } from 'react-native';
+import {
+  Keyboard,
+  KeyboardAvoidingView,
+  Modal,
+  Platform,
+  Pressable,
+  ScrollView,
+  View,
+} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { HiddenTagDisclosure } from './HiddenTagDisclosure';
@@ -46,8 +55,11 @@ import {
 import {
   busyHoursOnDay,
   dayKey,
+  hasEventOverlap,
   MAX_EVENT_TITLE_LENGTH,
   overlaps,
+  parseEventFormDefaults,
+  resolveEndDurationMinutes,
   shiftDay,
   splitTitleAndTags,
   suggestSlotsAcrossDays,
@@ -135,7 +147,10 @@ export function CalendarDaySheet({
   day,
   initialHour,
   initialTab,
+  initialEditEvent,
+  initialNotice,
   events,
+  allEvents,
   tasks,
   onChangeDay,
   onSelectTask,
@@ -145,42 +160,67 @@ export function CalendarDaySheet({
   day: string;
   initialHour?: number;
   initialTab?: SheetTab;
+  initialEditEvent?: CalendarEvent;
+  initialNotice?: string;
   events: CalendarEvent[];
+  allEvents?: CalendarEvent[];
   tasks: Card[];
-  onChangeDay: (nextDay: string) => void;
+  onChangeDay: (nextDay: string, nextNotice?: string) => void;
   onSelectTask: (task: Card) => void;
   onPressTag?: (tag: string) => void;
   onClose: () => void;
 }) {
   const dayEvents = events;
-  const { dayTasks, unscheduled, busyItems } = useMemo(() => {
+  const allKnownEvents = allEvents ?? events;
+  const { dayTasks, unscheduled, busyItems, formBusyItems } = useMemo(() => {
     const active = tasks.filter((t) => t.status !== 'dismissed');
     return {
       dayTasks: active.filter((t) => t.startAt && dayKey(t.startAt) === day),
       unscheduled: active.filter((t) => !t.startAt),
       busyItems: [...events, ...active],
+      formBusyItems: [...allKnownEvents, ...active],
     };
-  }, [day, events, tasks]);
+  }, [allKnownEvents, day, events, tasks]);
 
-  const [tab, setTab] = useState<SheetTab>(
-    () => initialTab ?? (initialHour !== undefined && unscheduled.length === 0 ? 'add' : 'agenda'),
+  const initialForm = useMemo(
+    () => (initialEditEvent ? parseEventFormDefaults(initialEditEvent) : null),
+    [initialEditEvent],
   );
-  const [title, setTitle] = useState('');
+  const [editingEvent, setEditingEvent] = useState<CalendarEvent | null>(
+    () => initialEditEvent ?? null,
+  );
+  const [tab, setTab] = useState<SheetTab>(() =>
+    initialEditEvent
+      ? 'add'
+      : (initialTab ?? (initialHour !== undefined && unscheduled.length === 0 ? 'add' : 'agenda')),
+  );
+  const [formDay, setFormDay] = useState(() => initialForm?.day ?? day);
+  const [title, setTitle] = useState(() => initialForm?.title ?? '');
   const [previewTagsOpen, setPreviewTagsOpen] = useState(false);
-  const [allDay, setAllDay] = useState(false);
-  const [selectedHour, setSelectedHour] = useState(() => initialHour ?? 9);
-  const [selectedMinute, setSelectedMinute] = useState(0);
+  const [allDay, setAllDay] = useState(() =>
+    initialEditEvent?.id.startsWith('card-event:') ? false : (initialForm?.allDay ?? false),
+  );
+  const [allDaySpanDays, setAllDaySpanDays] = useState(() => initialForm?.allDaySpanDays ?? 1);
+  const [selectedHour, setSelectedHour] = useState(
+    () => initialForm?.startHour ?? initialHour ?? 9,
+  );
+  const [selectedMinute, setSelectedMinute] = useState(() => initialForm?.startMinute ?? 0);
   // 시작, 종료 중 어느 휠이 열려 있는지
   const [openPicker, setOpenPicker] = useState<'start' | 'end' | null>(null);
   const insets = useSafeAreaInsets();
-  const [durationMinutes, setDurationMinutes] = useState(60);
+  const [durationMinutes, setDurationMinutes] = useState(() => initialForm?.durationMinutes ?? 60);
   const [busyId, setBusyId] = useState('');
   const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
+  const [notice, setNotice] = useState(() => initialNotice ?? '');
   const [openedAt] = useState(() => Date.now());
+
+  const isEditing = editingEvent !== null;
+  const isEditingCardEvent = Boolean(editingEvent?.id.startsWith('card-event:'));
 
   const weekday = WEEKDAY_NAMES[new Date(`${day}T12:00:00+09:00`).getUTCDay()];
   const dayHeading = `${Number(day.slice(5, 7))}월 ${Number(day.slice(8, 10))}일 ${weekday}요일`;
+  const formWeekday = WEEKDAY_NAMES[new Date(`${formDay}T12:00:00+09:00`).getUTCDay()];
+  const formDayLabel = `${Number(formDay.slice(5, 7))}월 ${Number(formDay.slice(8, 10))}일 ${formWeekday}요일`;
 
   const timelineHours = useMemo(
     () => busyHoursOnDay(day, events, tasks, { startHour: 8, endHour: 21 }),
@@ -201,21 +241,23 @@ export function CalendarDaySheet({
   const startMinutes = selectedHour * 60 + selectedMinute;
   const endMinutes = startMinutes + durationMinutes;
 
-  // 고른 시간이 다른 일정이나 시간 잡은 할 일과 겹치는지 (종일 일정은 빼요)
+  // 고른 시간이 다른 일정이나 시간 잡은 할 일과 겹치는지 (종일 일정과 수정 중인 자기 자신은 빼요)
   const overlapsOther = useMemo(() => {
     if (allDay) return false;
-    const startMs = Date.parse(`${day}T${pad2(selectedHour)}:${pad2(selectedMinute)}:00+09:00`);
+    const startMs = Date.parse(`${formDay}T${pad2(selectedHour)}:${pad2(selectedMinute)}:00+09:00`);
     if (!Number.isFinite(startMs)) return false;
     const startAt = new Date(startMs).toISOString();
     const endAt = new Date(startMs + durationMinutes * 60000).toISOString();
-    return busyItems.some(
-      (item) =>
-        !('allDay' in item && item.allDay) &&
-        item.startAt &&
-        item.endAt &&
-        overlaps(startAt, endAt, item.startAt, item.endAt),
-    );
-  }, [allDay, busyItems, day, durationMinutes, selectedHour, selectedMinute]);
+    return hasEventOverlap(startAt, endAt, formBusyItems, editingEvent?.id);
+  }, [
+    allDay,
+    durationMinutes,
+    editingEvent?.id,
+    formBusyItems,
+    formDay,
+    selectedHour,
+    selectedMinute,
+  ]);
 
   // 타임라인 빈 시간 칸을 눌렀을 때 1시간 빠른 배정이 가능한지 미리 계산해요.
   const quickHourSlot = useMemo<TimeSlot | undefined>(() => {
@@ -333,9 +375,12 @@ export function CalendarDaySheet({
 
   const addEventRecommendations = useMemo(() => {
     if (allDay || title.trim().length < 2) return [];
-    const dayStartMs = Date.parse(`${day}T00:00:00+09:00`);
+    const dayStartMs = Date.parse(`${formDay}T00:00:00+09:00`);
     const scanStart = Number.isFinite(dayStartMs) ? Math.min(openedAt, dayStartMs) : openedAt;
-    return suggestSlotsAcrossDays([day], events, tasks, {
+    const otherEvents = editingEvent
+      ? allKnownEvents.filter((item) => item.id !== editingEvent.id)
+      : allKnownEvents;
+    return suggestSlotsAcrossDays([formDay], otherEvents, tasks, {
       targetTitle: title,
       targetTags: autoPreviewTags,
       itemTagsById,
@@ -348,11 +393,12 @@ export function CalendarDaySheet({
     });
   }, [
     allDay,
+    allKnownEvents,
     autoPreviewTags,
     chronotypeProfile,
-    day,
     durationMinutes,
-    events,
+    editingEvent,
+    formDay,
     itemTagsById,
     openedAt,
     preferenceBonus,
@@ -403,12 +449,46 @@ export function CalendarDaySheet({
     }
   }
 
+  function startEditEvent(ev: CalendarEvent) {
+    const defaults = parseEventFormDefaults(ev);
+    setEditingEvent(ev);
+    setFormDay(defaults.day);
+    setTitle(defaults.title);
+    setAllDay(ev.id.startsWith('card-event:') ? false : defaults.allDay);
+    setAllDaySpanDays(defaults.allDaySpanDays);
+    setSelectedHour(defaults.startHour);
+    setSelectedMinute(defaults.startMinute);
+    setDurationMinutes(defaults.durationMinutes);
+    setOpenPicker(null);
+    setPreviewTagsOpen(false);
+    setError('');
+    setNotice('');
+    setTab('add');
+  }
+
+  function resetToNewEvent(targetHour = initialHour ?? 9, targetDuration = 60) {
+    setEditingEvent(null);
+    setFormDay(day);
+    setTitle('');
+    setAllDay(false);
+    setAllDaySpanDays(1);
+    setSelectedHour(targetHour);
+    setSelectedMinute(0);
+    setDurationMinutes(targetDuration);
+    setOpenPicker(null);
+    setPreviewTagsOpen(false);
+  }
+
   async function handleDeleteEvent(eventId: string) {
     setBusyId(eventId);
     setError('');
     setNotice('');
     try {
       await deleteCalendarEvent(eventId);
+      if (editingEvent?.id === eventId) {
+        resetToNewEvent();
+        setTab('agenda');
+      }
       setNotice('일정을 삭제했어요.');
     } catch (err) {
       setError(err instanceof Error ? err.message : '일정을 삭제하지 못했어요.');
@@ -417,7 +497,8 @@ export function CalendarDaySheet({
     }
   }
 
-  async function handleAddEvent() {
+  async function handleSaveEvent() {
+    Keyboard.dismiss();
     const trimmed = title.trim();
     if (!trimmed) {
       setError('일정 제목을 입력해 주세요.');
@@ -427,36 +508,45 @@ export function CalendarDaySheet({
       setError(`일정 제목은 ${MAX_EVENT_TITLE_LENGTH}자 이하로 입력해 주세요.`);
       return;
     }
-    setBusyId('add-event');
+    setBusyId('save-event');
     setError('');
     setNotice('');
     try {
-      const startAt = allDay
-        ? new Date(`${day}T00:00:00+09:00`).toISOString()
-        : new Date(`${day}T${pad2(selectedHour)}:${pad2(selectedMinute)}:00+09:00`).toISOString();
-      const endAt = allDay
-        ? new Date(`${shiftDay(day, 1)}T00:00:00+09:00`).toISOString()
+      const effectiveAllDay = isEditingCardEvent ? false : allDay;
+      const startAt = effectiveAllDay
+        ? new Date(`${formDay}T00:00:00+09:00`).toISOString()
+        : new Date(
+            `${formDay}T${pad2(selectedHour)}:${pad2(selectedMinute)}:00+09:00`,
+          ).toISOString();
+      const endAt = effectiveAllDay
+        ? new Date(`${shiftDay(formDay, allDaySpanDays)}T00:00:00+09:00`).toISOString()
         : new Date(Date.parse(startAt) + durationMinutes * 60000).toISOString();
+      const savedTargetDay = formDay;
+      const wasEditing = editingEvent !== null;
       await saveCalendarEvent({
-        id: `local-${Date.now()}`,
-        calendarId: '내 캘린더',
+        id: editingEvent?.id ?? `local-${Date.now()}`,
+        calendarId: editingEvent?.calendarId ?? '내 캘린더',
         title: trimmed,
         startAt,
         endAt,
-        allDay,
-        timezone: TIMEZONE,
-        source: 'google',
+        allDay: effectiveAllDay,
+        timezone: editingEvent?.timezone ?? TIMEZONE,
+        source: editingEvent?.source ?? 'google',
       });
-      if (!allDay) {
+      if (!effectiveAllDay) {
         void recordSlotChoiceFeedback({
           tags: autoPreviewTags,
           chosenStartAt: startAt,
           topRecommendedStartAt: addEventRecommendations[0]?.startAt,
         });
       }
-      setTitle('');
-      setPreviewTagsOpen(false);
-      setNotice('새 일정을 저장했어요.');
+      resetToNewEvent();
+      const savedMessage = wasEditing ? '일정을 수정했어요.' : '새 일정을 저장했어요.';
+      if (savedTargetDay !== day) {
+        onChangeDay(savedTargetDay, savedMessage);
+        return;
+      }
+      setNotice(savedMessage);
       setTab('agenda');
     } catch (err) {
       setError(err instanceof Error ? err.message : '일정을 저장하지 못했어요.');
@@ -471,11 +561,14 @@ export function CalendarDaySheet({
   }
 
   const agendaTabLabel = `일정 ${dayEvents.length + dayTasks.length}`;
-  const addTabLabel = '새 일정';
+  const addTabLabel = isEditing ? '일정 수정' : '새 일정';
 
   return (
     <Modal visible transparent animationType="slide" onRequestClose={onClose}>
-      <View className="flex-1 justify-end">
+      <KeyboardAvoidingView
+        behavior={Platform.OS === 'web' ? undefined : 'padding'}
+        className="flex-1 justify-end"
+      >
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="날짜 상세 시트 닫기"
@@ -485,7 +578,7 @@ export function CalendarDaySheet({
           <Scrim />
         </Pressable>
 
-        <BottomSheet className="mx-auto max-h-[90%] w-full max-w-[640px]">
+        <BottomSheet className="mx-auto max-h-[90%] w-full max-w-[640px] overflow-hidden">
           <View className="flex-row items-center justify-between gap-2">
             <View className="flex-row items-center gap-1">
               <Pressable
@@ -533,20 +626,30 @@ export function CalendarDaySheet({
             items={[agendaTabLabel, addTabLabel]}
             active={tab === 'agenda' ? agendaTabLabel : addTabLabel}
             onChange={(nextLabel) => {
-              setTab(nextLabel === addTabLabel ? 'add' : 'agenda');
+              if (nextLabel === agendaTabLabel) {
+                resetToNewEvent();
+                setTab('agenda');
+              } else {
+                setTab('add');
+              }
               setError('');
               setNotice('');
             }}
           />
 
-          <ScrollView className="shrink" contentContainerClassName="gap-4 pb-2">
-            {!!error && (
-              <View className="rounded-lg bg-destructive/10 px-3.5 py-2.5">
-                <Text accessibilityRole="alert" className="text-xs font-semibold text-destructive">
-                  {error}
-                </Text>
-              </View>
-            )}
+          {tab === 'agenda' && !!error && (
+            <View className="rounded-lg bg-destructive/10 px-3.5 py-2.5">
+              <Text accessibilityRole="alert" className="text-xs font-semibold text-destructive">
+                {error}
+              </Text>
+            </View>
+          )}
+
+          <ScrollView
+            className="min-h-0 shrink"
+            keyboardShouldPersistTaps="handled"
+            contentContainerClassName="gap-4 pb-2"
+          >
             {!!notice && (
               <View className="rounded-lg bg-task-soft px-3.5 py-2.5">
                 <Text className="text-xs font-semibold text-task">{notice}</Text>
@@ -572,10 +675,7 @@ export function CalendarDaySheet({
                       <Button
                         size="sm"
                         onPress={() => {
-                          setSelectedHour(initialHour);
-                          setSelectedMinute(0);
-                          setAllDay(false);
-                          setOpenPicker(null);
+                          resetToNewEvent(initialHour, 60);
                           setTab('add');
                         }}
                       >
@@ -630,11 +730,10 @@ export function CalendarDaySheet({
                           key={range.start}
                           label={`${range.start}시 ~ ${range.end}시`}
                           onPress={() => {
-                            setSelectedHour(range.start);
-                            setSelectedMinute(0);
-                            setDurationMinutes(Math.min(60, (range.end - range.start) * 60));
-                            setAllDay(false);
-                            setOpenPicker(null);
+                            resetToNewEvent(
+                              range.start,
+                              Math.min(60, (range.end - range.start) * 60),
+                            );
                             setTab('add');
                           }}
                         />
@@ -666,21 +765,41 @@ export function CalendarDaySheet({
                           }, ${calLabel}`;
                           return (
                             <View key={entry.key} className="gap-1.5">
-                              <View className="flex-row items-center gap-2">
-                                <View className="flex-1">
+                              <View className="flex-row items-center gap-1.5">
+                                <Pressable
+                                  accessibilityRole="button"
+                                  accessibilityLabel={`${cleanTitle} 수정`}
+                                  onPress={() => startEditEvent(ev)}
+                                  className="flex-1 active:opacity-80"
+                                >
                                   <EventBlock
                                     account={ev.calendarId === '노트 일정' ? 2 : 1}
                                     title={cleanTitle}
                                     meta={metaText}
                                   />
-                                </View>
+                                </Pressable>
+                                <Pressable
+                                  accessibilityRole="button"
+                                  accessibilityLabel={`${cleanTitle} 편집`}
+                                  disabled={busyId === ev.id}
+                                  onPress={() => startEditEvent(ev)}
+                                  hitSlop={4}
+                                  className="h-10 w-10 items-center justify-center rounded-md active:bg-muted"
+                                >
+                                  <Icon
+                                    as={PencilLineIcon}
+                                    size={16}
+                                    className="text-muted-foreground"
+                                  />
+                                </Pressable>
                                 {canDelete ? (
                                   <Pressable
                                     accessibilityRole="button"
                                     accessibilityLabel={`${cleanTitle} 삭제`}
                                     disabled={busyId === ev.id}
                                     onPress={() => void handleDeleteEvent(ev.id)}
-                                    className="h-9 w-9 items-center justify-center rounded-md active:bg-muted"
+                                    hitSlop={4}
+                                    className="h-10 w-10 items-center justify-center rounded-md active:bg-muted"
                                   >
                                     <Icon as={Trash2Icon} size={16} className="text-destructive" />
                                   </Pressable>
@@ -841,6 +960,8 @@ export function CalendarDaySheet({
                   <Input
                     value={title}
                     maxLength={MAX_EVENT_TITLE_LENGTH}
+                    returnKeyType="done"
+                    onSubmitEditing={() => Keyboard.dismiss()}
                     onChangeText={(text) => {
                       setTitle(text);
                       if (error) setError('');
@@ -878,16 +999,49 @@ export function CalendarDaySheet({
                   )}
                 </View>
 
-                <View className="h-12 flex-row items-center justify-between">
-                  <Text className="text-[15px] text-foreground">종일</Text>
-                  <Switch
-                    checked={allDay}
-                    onCheckedChange={(next) => {
-                      setAllDay(next);
-                      setOpenPicker(null);
-                    }}
-                  />
+                <View className="h-12 flex-row items-center justify-between border-y border-border">
+                  <Text className="text-[15px] text-foreground">날짜</Text>
+                  <View className="flex-row items-center gap-1.5">
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="일정 날짜 하루 전"
+                      onPress={() => setFormDay((prev) => shiftDay(prev, -1))}
+                      hitSlop={6}
+                      className="h-9 w-9 items-center justify-center rounded-md bg-muted active:bg-accent"
+                    >
+                      <Icon as={ChevronLeftIcon} size={16} className="text-foreground" />
+                    </Pressable>
+                    <Text className="min-w-[116px] text-center text-sm font-semibold text-foreground">
+                      {formDayLabel}
+                    </Text>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="일정 날짜 하루 뒤"
+                      onPress={() => setFormDay((prev) => shiftDay(prev, 1))}
+                      hitSlop={6}
+                      className="h-9 w-9 items-center justify-center rounded-md bg-muted active:bg-accent"
+                    >
+                      <Icon as={ChevronRightIcon} size={16} className="text-foreground" />
+                    </Pressable>
+                  </View>
                 </View>
+
+                {isEditingCardEvent ? (
+                  <Text className="text-xs text-muted-foreground">
+                    메모에서 가져온 일정은 시간을 지정해 수정해요.
+                  </Text>
+                ) : (
+                  <View className="h-12 flex-row items-center justify-between">
+                    <Text className="text-[15px] text-foreground">종일</Text>
+                    <Switch
+                      checked={allDay}
+                      onCheckedChange={(next) => {
+                        setAllDay(next);
+                        setOpenPicker(null);
+                      }}
+                    />
+                  </View>
+                )}
 
                 {!allDay && (
                   <>
@@ -955,8 +1109,10 @@ export function CalendarDaySheet({
                       {openPicker === 'end' ? (
                         <View className="pb-3">
                           <TimeWheel
-                            minutes={Math.min(endMinutes, 23 * 60 + 55)}
-                            onChange={(m) => setDurationMinutes(Math.max(5, m - startMinutes))}
+                            minutes={endMinutes % (24 * 60)}
+                            onChange={(m) =>
+                              setDurationMinutes(resolveEndDurationMinutes(startMinutes, m))
+                            }
                           />
                         </View>
                       ) : null}
@@ -990,21 +1146,61 @@ export function CalendarDaySheet({
             )}
           </ScrollView>
 
+          {tab === 'add' && !!error && (
+            <View className="rounded-lg bg-destructive/10 px-3.5 py-2.5">
+              <Text accessibilityRole="alert" className="text-xs font-semibold text-destructive">
+                {error}
+              </Text>
+            </View>
+          )}
+
           {tab === 'add' ? (
-            <View className="border-t border-border pt-3">
-              <Button
-                size="lg"
-                disabled={busyId === 'add-event'}
-                onPress={() => void handleAddEvent()}
-              >
-                <Text>{busyId === 'add-event' ? '저장 중' : '일정 저장'}</Text>
-              </Button>
+            <View className="flex-row items-center gap-2 border-t border-border pt-3">
+              {isEditing ? (
+                <>
+                  {!isEditingCardEvent && editingEvent ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="일정 삭제"
+                      disabled={busyId === editingEvent.id || busyId === 'save-event'}
+                      onPress={() => void handleDeleteEvent(editingEvent.id)}
+                      className="h-11 w-11 items-center justify-center rounded-md border border-border active:bg-muted"
+                    >
+                      <Icon as={Trash2Icon} size={18} className="text-destructive" />
+                    </Pressable>
+                  ) : null}
+                  <Button
+                    size="lg"
+                    variant="outline"
+                    disabled={busyId === 'save-event'}
+                    onPress={() => {
+                      resetToNewEvent();
+                      setTab('agenda');
+                      setError('');
+                      setNotice('');
+                    }}
+                  >
+                    <Text>취소</Text>
+                  </Button>
+                </>
+              ) : null}
+              <View className="flex-1">
+                <Button
+                  size="lg"
+                  disabled={busyId === 'save-event'}
+                  onPress={() => void handleSaveEvent()}
+                >
+                  <Text>
+                    {busyId === 'save-event' ? '저장 중' : isEditing ? '수정 저장' : '일정 저장'}
+                  </Text>
+                </Button>
+              </View>
             </View>
           ) : null}
           {/* 갤럭시 아래 버튼 줄에 저장 버튼이 가려지지 않게 그만큼 띄워요 */}
           <View style={{ height: insets.bottom }} />
         </BottomSheet>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }
