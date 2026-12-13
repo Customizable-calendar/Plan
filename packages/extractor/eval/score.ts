@@ -32,6 +32,8 @@ export interface EvalCase {
   tag: string;
   text: string;
   now?: string;
+  /** 규칙으로는 무리인 예시(뜻을 읽어야 하는 것). 이유를 적으면 점수에서 빼요. */
+  ruleSkip?: string;
   expected: ExpectedItem[];
 }
 
@@ -72,6 +74,8 @@ export interface Score {
   /** 종류(tag)마다 [찾음, 정답 수, 잘못 찾음] */
   byTag: Record<string, [number, number, number]>;
   misses: Miss[];
+  /** ruleSkip으로 뺀 예시 */
+  skipped: { id: string; reason: string }[];
 }
 
 /** 순간 → 그 시간대의 "YYYY-MM-DD"와 "HH:mm" */
@@ -209,8 +213,13 @@ export async function scoreAll(file: EvalFile): Promise<Score> {
     fields,
     byTag: {},
     misses: [],
+    skipped: [],
   };
   for (const c of file.cases) {
+    if (c.ruleSkip) {
+      score.skipped.push({ id: c.id, reason: c.ruleSkip });
+      continue;
+    }
     const now = new Date(c.now ?? file.now);
     const cards = await extractCards(
       { id: c.id, text: c.text, createdAt: now.toISOString() },
@@ -259,6 +268,10 @@ const pct = (a: number, b: number) => (b ? `${Math.round((a / b) * 100)}%` : '-'
 export function formatScore(score: Score, file: EvalFile): string {
   const lines: string[] = [];
   lines.push(`규칙 점수판: 예시 ${score.cases}개, 기준 시각 ${file.now}`);
+  if (score.skipped.length) {
+    lines.push(`규칙으로 무리라 뺀 예시 ${score.skipped.length}개`);
+    for (const s of score.skipped) lines.push(`  ${s.id}: ${s.reason}`);
+  }
   lines.push('');
   lines.push(
     `일정 찾기   ${score.matched}/${score.expected}  ${pct(score.matched, score.expected)}`,
