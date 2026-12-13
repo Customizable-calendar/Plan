@@ -107,6 +107,77 @@ describe('splitPieces', () => {
   });
 });
 
+describe('점수판을 보며 고친 것', () => {
+  // 2026-10-26 (월) 10:00 KST
+  const brief = async (text: string) =>
+    (await extractCards({ id: 'b', text, createdAt: '' }, options))
+      .filter((c) => c.type === 'event' || c.type === 'task')
+      .map((c) => [c.type, c.title, c.startAt ?? c.dueAt ?? null]);
+  const kst = (s: string) => new Date(`${s}+09:00`).toISOString();
+
+  it('"사기", "쓰기"로 끝나면 할 일, 시계 시각이 있으면 일정', async () => {
+    expect(await brief('우유 사기')).toEqual([['task', '우유 사기', null]]);
+    expect(await brief('까먹지 말고 약 먹기')).toEqual([['task', '약 먹기', null]]);
+    expect(await brief('내일 3시 강남역에서 민수 만나기')).toEqual([
+      ['event', '민수 만나기', kst('2026-10-27T15:00:00')],
+    ]);
+    // "비행기"는 움직씨가 아니에요.
+    expect(await brief('내일 아침 7시 비행기')).toEqual([
+      ['event', '비행기', kst('2026-10-27T07:00:00')],
+    ]);
+  });
+
+  it('"이번 주 안에"는 그 주 일요일까지', async () => {
+    expect(await brief('이번 주 안에 세금 내기')).toEqual([
+      ['task', '세금 내기', kst('2026-11-01T23:59:00')],
+    ]);
+  });
+
+  it('쉼표나 "가고"로 이은 일정을 나누고, 날짜가 없으면 앞 날짜를 따라간다', async () => {
+    expect(await brief('수요일 2시 디자인 리뷰, 목요일 4시 개발 회의')).toEqual([
+      ['event', '디자인 리뷰', kst('2026-10-28T14:00:00')],
+      ['event', '개발 회의', kst('2026-10-29T16:00:00')],
+    ]);
+    expect(await brief('내일 오전 9시 병원 가고 오후 2시 은행')).toEqual([
+      ['event', '병원', kst('2026-10-27T09:00:00')],
+      ['event', '은행', kst('2026-10-27T14:00:00')],
+    ]);
+  });
+
+  it('"그 전에", "끝나고", "전날", "다음 날"은 앞 일정 날짜를 따라간다', async () => {
+    const cards = await brief(
+      '모레 오전 10시 치과. 끝나고 약국 들르기. 전날에 서류 챙기기. 다음 날 결과 확인하기. 우산 사기',
+    );
+    expect(cards).toEqual([
+      ['event', '치과', kst('2026-10-28T10:00:00')],
+      ['task', '약국 들르기', kst('2026-10-28T23:59:00')],
+      ['task', '서류 챙기기', kst('2026-10-27T23:59:00')],
+      ['task', '결과 확인하기', kst('2026-10-29T23:59:00')],
+      // 이어 주는 말이 없으면 따라가지 않아요.
+      ['task', '우산 사기', null],
+    ]);
+  });
+
+  it('제목 줄에 붙은 목록, 번호 목록', async () => {
+    expect(await brief('오늘 할 일: 은행 가기, 저녁 장보기')).toEqual([
+      ['task', '은행 가기', kst('2026-10-26T23:59:00')],
+      ['task', '저녁 장보기', kst('2026-10-26T23:59:00')],
+    ]);
+    expect(await brief('할 일\n1. 보고서 초안\n2. 예산안 검토')).toEqual([
+      ['task', '보고서 초안', null],
+      ['task', '예산안 검토', null],
+    ]);
+  });
+
+  it('지난 날짜나 상태를 말하는 문장은 일정이 아니다', async () => {
+    expect(await brief('오늘 날씨 진짜 좋다')).toEqual([]);
+    expect(await brief('지난주 버그 다 고침')).toEqual([]);
+    // "간다", "있다"는 계획일 수 있어요.
+    expect(await brief('내일 부산 간다')).toHaveLength(1);
+    expect(await brief('내일 회의 있다')).toHaveLength(1);
+  });
+});
+
 describe('taskTitle', () => {
   it.each([
     ['견적서 보내야 함', '견적서 보내기'],
