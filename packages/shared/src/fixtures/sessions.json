@@ -4,6 +4,7 @@
     "templateId": "work-log",
     "title": "업무일지",
     "lastDocumentId": "doc-work-log-1024",
+    "tags": ["#업무일지"],
     "createdAt": "2026-10-01T00:00:00.000Z",
     "updatedAt": "2026-10-24T09:10:00.000Z"
   },

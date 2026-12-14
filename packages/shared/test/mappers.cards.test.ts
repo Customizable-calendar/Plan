@@ -12,6 +12,7 @@ function asRow(insert: ReturnType<typeof toCardInsert>): CardRow {
     end_at: null,
     due_at: null,
     person_name: null,
+    tags: [],
     ...insert,
     // DB는 시각을 +00:00 형태로 돌려줘요.
     created_at: insert.created_at!.replace('Z', '+00:00'),
@@ -24,6 +25,16 @@ describe('cards mapper', () => {
       const back = toCard(asRow(toCardInsert(card)));
       expect(JSON.parse(JSON.stringify(back))).toEqual(card);
     }
+  });
+
+  it('카드 해시태그는 # 규격으로 정리되어 오가고 비어 있으면 필드를 생략한다', () => {
+    const base = fixtures.cards[0];
+    const insert = toCardInsert({ ...base, tags: ['개발', '#개발', '중간 발표'] });
+    expect(insert.tags).toEqual(['#개발', '#중간_발표']);
+    expect(toCard(asRow(insert)).tags).toEqual(['#개발', '#중간_발표']);
+
+    const empty = toCard(asRow(toCardInsert({ ...base, tags: [] })));
+    expect(empty).not.toHaveProperty('tags');
   });
 
   it('없는 값은 null로 보내고 undefined로 받는다', () => {

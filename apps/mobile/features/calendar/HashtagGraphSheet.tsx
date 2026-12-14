@@ -30,7 +30,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { listAllDocuments } from '@/lib/documents';
 
-import { extractAutoHashtags, normalizeHashtag } from './autoTags';
+import { buildCorpusFrequency, extractAutoHashtags, normalizeHashtag } from './autoTags';
 import { useCalendar } from './data';
 import { useCalendarTagSimilarity } from './embeddingEngine';
 import { computeSemanticLinks } from './embeddingMath';
@@ -120,8 +120,25 @@ const CLUSTER_STYLES = [
 
 const TEMPLATE_BY_ID = new Map(sharedTemplates.map((t) => [t.id, t]));
 
+/** 마크다운 기호와 파일 참조를 걷어내고 본문에서 자동 해시태그 추출용 텍스트를 정리해요. */
+function cleanDocumentBodyExcerpt(body: string, limit = 480): string {
+  return body
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/^\s*#{1,6}\s+/gm, '')
+    .replace(/^\s*[-*+]\s+(?:\[[ xX]\]\s+)?/gm, '')
+    .replace(/[*_`>~|]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, limit);
+}
+
 /** DB의 Document.tags(있을 때)와 본문·제목·양식 태그를 합쳐 세션 문서 해시태그를 뽑아요. */
-function resolveSessionDocumentTags(doc: Document): string[] {
+function resolveSessionDocumentTags(
+  doc: Document,
+  corpusFreq?: ReadonlyMap<string, number>,
+): string[] {
   const rawField = 'tags' in doc ? (doc as { tags?: unknown }).tags : undefined;
   const storedTags = Array.isArray(rawField)
     ? rawField.filter((item): item is string => typeof item === 'string')
@@ -135,8 +152,14 @@ function resolveSessionDocumentTags(doc: Document): string[] {
   const templateTags = (TEMPLATE_BY_ID.get(doc.templateId)?.tags ?? [])
     .map((tag) => normalizeHashtag(tag))
     .filter(Boolean);
-  const autoTitleTags = extractAutoHashtags(doc.title, { level: 2, maxTags: 2 });
-  return [...new Set([...templateTags, ...autoTitleTags])];
+  const bodyExcerpt = cleanDocumentBodyExcerpt(doc.body);
+  const combinedSource = bodyExcerpt ? `${doc.title} ${bodyExcerpt}` : doc.title;
+  const autoTags = extractAutoHashtags(combinedSource, {
+    level: 2,
+    maxTags: 3,
+    corpusFreq,
+  });
+  return [...new Set([...templateTags, ...autoTags])];
 }
 
 function tierRank(tier: GraphZoomTier): number {
@@ -572,23 +595,41 @@ export function HashtagGraphSheet({
 
   const { itemsWithTags: calendarTagItems, corpusFreq } = useResolvedCalendarTags(calendarRawItems);
 
-  const documentTagItems = useMemo<TagGraphItem[]>(
-    () =>
+  const combinedCorpusFreq = useMemo(() => {
+    const merged = new Map<string, number>(corpusFreq);
+    const docFreq = buildCorpusFrequency(
       effectiveDocuments.map((doc) => ({
-        id: doc.id,
-        title: doc.title,
-        kind: 'document' as const,
-        updatedAt: doc.updatedAt,
-        subtitle:
-          TEMPLATE_BY_ID.get(doc.templateId)?.name ??
-          (doc.templateId === 'markdown' ? '마크다운 문서' : '세션 문서'),
-        tags: resolveSessionDocumentTags(doc),
+        title: `${doc.title} ${cleanDocumentBodyExcerpt(doc.body, 320)}`,
+        tags: doc.tags,
       })),
-    [effectiveDocuments],
+    );
+    for (const [token, count] of docFreq.entries()) {
+      merged.set(token, (merged.get(token) ?? 0) + count);
+    }
+    return merged;
+  }, [corpusFreq, effectiveDocuments]);
+
+  const documentTagItems = useMemo<(TagGraphItem & { contextText?: string })[]>(
+    () =>
+      effectiveDocuments.map((doc) => {
+        const excerpt = cleanDocumentBodyExcerpt(doc.body, 140);
+        return {
+          id: doc.id,
+          title: doc.title,
+          contextText: excerpt ? `${doc.title} ${excerpt}` : doc.title,
+          kind: 'document' as const,
+          updatedAt: doc.updatedAt,
+          subtitle:
+            TEMPLATE_BY_ID.get(doc.templateId)?.name ??
+            (doc.templateId === 'markdown' ? '마크다운 문서' : '세션 문서'),
+          tags: resolveSessionDocumentTags(doc, combinedCorpusFreq),
+        };
+      }),
+    [combinedCorpusFreq, effectiveDocuments],
   );
 
-  const items = useMemo<TagGraphItem[]>(() => {
-    const calList: TagGraphItem[] = calendarTagItems.map((item) => ({
+  const items = useMemo<(TagGraphItem & { contextText?: string })[]>(() => {
+    const calList: (TagGraphItem & { contextText?: string })[] = calendarTagItems.map((item) => ({
       id: item.id,
       title: item.cleanTitle,
       kind: item.kind,

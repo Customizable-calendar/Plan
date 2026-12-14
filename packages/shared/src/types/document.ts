@@ -6,6 +6,8 @@ export interface Document {
   body: string;
   /** 초안을 만들 때 쓴 카드 */
   cardIds: string[];
+  /** 사용자가 붙인 해시태그. '#'을 붙인 그대로예요. 예: ['#업무일지', '#회의'] */
+  tags?: string[];
   createdAt: string;
   updatedAt: string;
 }

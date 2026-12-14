@@ -1,7 +1,7 @@
 export * from './types';
 export { fixtures } from './fixtures';
 export { templates } from './templates';
-export { cleanTagSuggestions } from './tags';
+export { cleanTagSuggestions, normalizeHashtagList, normalizeHashtagValue } from './tags';
 export {
   containsBinaryContent,
   DEFAULT_MARKDOWN_TEMPLATE_ID,

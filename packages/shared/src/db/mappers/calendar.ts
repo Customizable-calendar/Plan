@@ -1,4 +1,5 @@
 // calendar_events 행(snake_case) ↔ 앱 CalendarEvent(camelCase). (담당: C)
+import { normalizeHashtagList } from '../../tags';
 import type { CalendarEvent } from '../../types';
 import type { Tables, TablesInsert } from '../database.types';
 
@@ -9,7 +10,7 @@ export type CalendarEventInsert = TablesInsert<'calendar_events'>;
 const iso = (value: string) => new Date(value).toISOString();
 
 export function toCalendarEvent(row: CalendarEventRow): CalendarEvent {
-  return {
+  const event: CalendarEvent = {
     id: row.id,
     calendarId: row.calendar_id,
     title: row.title,
@@ -19,6 +20,8 @@ export function toCalendarEvent(row: CalendarEventRow): CalendarEvent {
     timezone: row.timezone,
     source: row.source,
   };
+  if (row.tags.length > 0) event.tags = row.tags;
+  return event;
 }
 
 /** user_id는 DB가 auth.uid()로 채워요. RLS가 본인 것만 넣게 막아요. */
@@ -32,5 +35,6 @@ export function toCalendarEventInsert(event: CalendarEvent): CalendarEventInsert
     all_day: event.allDay,
     timezone: event.timezone,
     source: event.source,
+    tags: normalizeHashtagList(event.tags),
   };
 }

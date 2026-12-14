@@ -3,6 +3,7 @@ import {
   type Document,
   isSupportedMarkdownFile,
   MARKDOWN_MAX_BYTES,
+  normalizeHashtagList,
   parseMarkdownFile,
   sanitizeMarkdownFilename,
   serializeMarkdownDocument,
@@ -48,7 +49,10 @@ export interface ImportMarkdownResult {
   skipped: SkippedImport[];
 }
 
-type ExportableDoc = Pick<Document, 'title' | 'body' | 'templateId' | 'createdAt' | 'updatedAt'>;
+type ExportableDoc = Pick<
+  Document,
+  'title' | 'body' | 'templateId' | 'createdAt' | 'updatedAt' | 'tags'
+>;
 
 /** 웹 브라우저에서 .md 파일을 바로 내려받아요. */
 function downloadMarkdownWeb(filename: string, content: string): void {
@@ -287,6 +291,7 @@ export async function importMarkdownFiles(
     }
 
     const parsed = parseMarkdownFile(raw, name, { knownTemplateIds });
+    const importedTags = normalizeHashtagList(parsed.tags);
     const now = new Date(baseTime + i).toISOString();
     const saved = await putDocument({
       id: `doc-md-${baseTime}-${i}-${Math.random().toString(36).slice(2, 6)}`,
@@ -294,6 +299,7 @@ export async function importMarkdownFiles(
       title: parsed.title,
       body: parsed.body,
       cardIds: [],
+      ...(importedTags.length > 0 ? { tags: importedTags } : {}),
       createdAt: parsed.createdAt ?? now,
       updatedAt: parsed.updatedAt ?? now,
     });

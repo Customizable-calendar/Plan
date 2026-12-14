@@ -142,7 +142,7 @@ function startsWithMatchingHeading(body: string, title: string): boolean {
  * includeFrontmatter가 true(기본)면 Obsidian 호환 YAML frontmatter를 맨 위에 넣어요.
  */
 export function serializeMarkdownDocument(
-  doc: Pick<Document, 'title' | 'body' | 'templateId' | 'createdAt' | 'updatedAt'>,
+  doc: Pick<Document, 'title' | 'body' | 'templateId' | 'createdAt' | 'updatedAt' | 'tags'>,
   options: SerializeMarkdownOptions = {},
 ): string {
   const { includeFrontmatter = true, templateName } = options;
@@ -156,6 +156,15 @@ export function serializeMarkdownDocument(
     if (title) fm.push(`title: ${formatYamlScalar(title)}`);
     if (doc.templateId) fm.push(`template: ${formatYamlScalar(doc.templateId)}`);
     if (templateName?.trim()) fm.push(`template_name: ${formatYamlScalar(templateName.trim())}`);
+    if (doc.tags && doc.tags.length > 0) {
+      const cleanedTags = doc.tags
+        .map((tag) => tag.trim().replace(/^#+/, ''))
+        .filter((tag) => tag.length > 0);
+      if (cleanedTags.length > 0) {
+        fm.push('tags:');
+        for (const tag of cleanedTags) fm.push(`  - ${formatYamlScalar(tag)}`);
+      }
+    }
     if (doc.createdAt) fm.push(`created: ${formatYamlScalar(doc.createdAt)}`);
     if (doc.updatedAt) fm.push(`updated: ${formatYamlScalar(doc.updatedAt)}`);
     fm.push('---');

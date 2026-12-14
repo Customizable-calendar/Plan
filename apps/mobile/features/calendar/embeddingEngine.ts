@@ -206,7 +206,7 @@ export async function embedTagsWithLocalModel(
  * 캘린더와 수행 확인 화면 전체에서 공용으로 쓸 수 있는 하이브리드 태그 유사도 함수를 제공해요.
  */
 export function useCalendarTagSimilarity(
-  items: readonly { id: string; title: string; tags?: readonly string[] }[],
+  items: readonly { id: string; title: string; contextText?: string; tags?: readonly string[] }[],
   categoryVersion = 0,
 ): {
   tagSimilarity: (tagA: string, tagB: string) => number;
@@ -232,21 +232,22 @@ export function useCalendarTagSimilarity(
   }, [categoryVersion]);
 
   const { tagContextInputs, contextSignature } = useMemo(() => {
-    const titlesByTag = new Map<string, string[]>();
+    const contextsByTag = new Map<string, string[]>();
     for (const item of items) {
+      const ctx = (item.contextText ?? item.title).trim();
       for (const tag of item.tags ?? []) {
-        const list = titlesByTag.get(tag) ?? [];
-        if (list.length < 3) {
-          list.push(item.title);
-          titlesByTag.set(tag, list);
+        const list = contextsByTag.get(tag) ?? [];
+        if (list.length < 3 && ctx) {
+          list.push(ctx);
+          contextsByTag.set(tag, list);
         }
       }
     }
-    const entries = [...titlesByTag.entries()]
+    const entries = [...contextsByTag.entries()]
       .sort(([a], [b]) => a.localeCompare(b, 'ko'))
-      .map(([tag, titles]) => ({
+      .map(([tag, texts]) => ({
         tag,
-        contextText: titles.join(' '),
+        contextText: texts.join(' '),
       }));
     const sig = entries.map((e) => `${e.tag}:${e.contextText}`).join('|');
     return { tagContextInputs: entries, contextSignature: sig };

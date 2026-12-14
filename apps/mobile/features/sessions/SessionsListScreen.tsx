@@ -7,6 +7,7 @@ import {
   FileUpIcon,
   FolderIcon,
   FolderOpenIcon,
+  HashIcon,
   PlusIcon,
   SearchIcon,
   Trash2Icon,
@@ -16,6 +17,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Pressable, ScrollView, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { HashtagGraphSheet, useCalendar } from '@/features/calendar';
 import { useDataContextVersion } from '@/lib/local-first';
 import { importMarkdownFiles } from '@/lib/markdown-io';
 
@@ -46,6 +48,7 @@ const CATEGORIES: { key: string; value: TemplateCategory | undefined; label: str
 export function SessionsListScreen() {
   const insets = useSafeAreaInsets();
   const [category, setCategory] = useState<TemplateCategory>();
+  const [selectedTag, setSelectedTag] = useState<string>();
   const [query, setQuery] = useState('');
   const [items, setItems] = useState<DocumentItem[] | null>(null);
   const [templates, setTemplates] = useState<Template[]>([]);
@@ -60,9 +63,11 @@ export function SessionsListScreen() {
   const [deleting, setDeleting] = useState<DocumentItem | null>(null);
   const [importing, setImporting] = useState(false);
   const [batchExporting, setBatchExporting] = useState(false);
+  const [showHashtags, setShowHashtags] = useState(false);
   const [mdNotice, setMdNotice] = useState<{ text: string; tone: 'ok' | 'error' } | null>(null);
   const [reload, setReload] = useState(0);
   const dataVersion = useDataContextVersion();
+  const calendar = useCalendar();
 
   useFocusEffect(useCallback(() => setReload((n) => n + 1), []));
 
@@ -86,12 +91,33 @@ export function SessionsListScreen() {
     };
   }, [category, query, reload, dataVersion]);
 
+  const availableTags = useMemo(() => {
+    if (!items) return [];
+    const counts = new Map<string, number>();
+    for (const item of items) {
+      for (const tag of item.document.tags ?? []) {
+        counts.set(tag, (counts.get(tag) ?? 0) + 1);
+      }
+    }
+    return [...counts.entries()]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'ko'))
+      .map(([tag]) => tag);
+  }, [items]);
+
+  const effectiveTag = selectedTag && availableTags.includes(selectedTag) ? selectedTag : undefined;
+
+  const visibleItems = useMemo(() => {
+    if (!items) return null;
+    if (!effectiveTag) return items;
+    return items.filter((item) => item.document.tags?.includes(effectiveTag));
+  }, [effectiveTag, items]);
+
   // 양식별로 문서를 묶어 폴더 트리로 보여 줘요.
   // 블로그처럼 형식이 여러 개인 분류는 '블로그' 폴더 하나 아래에 형식별 폴더(블로그 글, 사진 포스트)로 넣어요.
   const groups = useMemo(() => {
-    if (!items) return [];
+    if (!visibleItems) return [];
     const map = new Map<string, Folder>();
-    for (const item of items) {
+    for (const item of visibleItems) {
       const template = item.template;
       const isMarkdown = item.document.templateId === 'markdown';
       const id = template?.id ?? (isMarkdown ? 'markdown' : 'other');
@@ -118,7 +144,7 @@ export function SessionsListScreen() {
       map.set(id, group);
     }
     return [...map.values()];
-  }, [items]);
+  }, [visibleItems]);
 
   const confirmDelete = async () => {
     if (!deleting) return;
@@ -203,6 +229,15 @@ export function SessionsListScreen() {
             <View className="mr-2 flex-row items-center gap-2">
               <Pressable
                 accessibilityRole="button"
+                accessibilityLabel="해시태그 연결망 열기"
+                onPress={() => setShowHashtags(true)}
+                hitSlop={8}
+                className="h-8 w-8 items-center justify-center rounded-full border border-border bg-card active:bg-muted"
+              >
+                <Icon as={HashIcon} size={15} className="text-primary" />
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
                 accessibilityLabel="마크다운 파일 가져오기"
                 accessibilityState={{ disabled: importing }}
                 disabled={importing}
@@ -255,6 +290,16 @@ export function SessionsListScreen() {
           active={category ?? 'all'}
           onChange={(k) => setCategory(CATEGORIES.find((c) => c.key === k)?.value)}
         />
+        {availableTags.length > 0 ? (
+          <ScrollChips
+            items={[
+              { key: 'all-tags', label: '전체 태그' },
+              ...availableTags.map((tag) => ({ key: tag, label: tag })),
+            ]}
+            active={effectiveTag ?? 'all-tags'}
+            onChange={(key) => setSelectedTag(key === 'all-tags' ? undefined : key)}
+          />
+        ) : null}
       </View>
 
       {mdNotice ? (
@@ -297,15 +342,17 @@ export function SessionsListScreen() {
           </View>
         ) : null}
 
-        {items === null ? (
+        {visibleItems === null ? (
           <Text className="py-6 text-center text-sm text-muted-foreground">불러오는 중</Text>
         ) : groups.length === 0 ? (
           <Text className="py-6 text-center text-sm text-muted-foreground">
-            {query || category ? '조건에 맞는 문서가 없어요.' : '아직 쓴 문서가 없어요.'}
+            {query || category || effectiveTag
+              ? '조건에 맞는 문서가 없어요.'
+              : '아직 쓴 문서가 없어요.'}
           </Text>
         ) : (
           <View>
-            <DaySectionTitle label="자료함" count={items.length} />
+            <DaySectionTitle label="자료함" count={visibleItems.length} />
             {groups.map((group) => (
               <FolderTree
                 key={group.id}
@@ -362,6 +409,14 @@ export function SessionsListScreen() {
         items={items ?? []}
         onClose={() => setBatchExporting(false)}
       />
+      {showHashtags ? (
+        <HashtagGraphSheet
+          events={calendar.events}
+          tasks={calendar.tasks}
+          initialTag={effectiveTag}
+          onClose={() => setShowHashtags(false)}
+        />
+      ) : null}
 
       <ConfirmDialog
         visible={deleting !== null}
@@ -425,17 +480,23 @@ function FolderTree(props: {
           {folder.subs?.map((sub) => (
             <FolderTree key={sub.id} {...props} folder={sub} depth={depth + 1} />
           ))}
-          {folder.docs.map((item) => (
-            <TreeRow
-              key={item.document.id}
-              icon={FileTextIcon}
-              label={item.document.title}
-              depth={depth + 1}
-              meta={shortDate(item.document.updatedAt)}
-              onPress={() => props.onOpen(item)}
-              onLongPress={() => props.onLongPress(item)}
-            />
-          ))}
+          {folder.docs.map((item) => {
+            const firstTags = item.document.tags?.slice(0, 2).join(' ');
+            const meta = firstTags
+              ? `${firstTags} ${shortDate(item.document.updatedAt)}`
+              : shortDate(item.document.updatedAt);
+            return (
+              <TreeRow
+                key={item.document.id}
+                icon={FileTextIcon}
+                label={item.document.title}
+                depth={depth + 1}
+                meta={meta}
+                onPress={() => props.onOpen(item)}
+                onLongPress={() => props.onLongPress(item)}
+              />
+            );
+          })}
         </>
       ) : null}
     </View>
