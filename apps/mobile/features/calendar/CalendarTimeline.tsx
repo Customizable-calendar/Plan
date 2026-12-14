@@ -1,10 +1,10 @@
 import type { CalendarEvent, Card } from '@noteapp/shared';
 import { Icon, Text, useHourHeight } from '@noteapp/ui';
 import { SparklesIcon } from 'lucide-react-native';
-import { memo, useMemo } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import { Pressable, View } from 'react-native';
 
-import { dayKey, shiftDay, splitTitleAndTags, timeLabel, TIMEZONE } from './model';
+import { dayKey, formatTimeRangeLabel, shiftDay, splitTitleAndTags, TIMEZONE } from './model';
 
 const WEEKDAY_KO = ['일', '월', '화', '수', '목', '금', '토'] as const;
 
@@ -15,8 +15,8 @@ const HOUR_MINUTE_FORMATTER = new Intl.DateTimeFormat('en-US', {
   hourCycle: 'h23',
 });
 
-function currentSeoulHour(): number {
-  const parts = HOUR_MINUTE_FORMATTER.formatToParts(new Date());
+function currentSeoulHour(now: Date = new Date()): number {
+  const parts = HOUR_MINUTE_FORMATTER.formatToParts(now);
   const hour = Number(parts.find((p) => p.type === 'hour')?.value ?? '0');
   const minute = Number(parts.find((p) => p.type === 'minute')?.value ?? '0');
   return hour + minute / 60;
@@ -43,8 +43,16 @@ export const CalendarTimeline = memo(function CalendarTimeline({
   onSelectEvent?: (event: CalendarEvent) => void;
   onSelectTask?: (task: Card) => void;
 }) {
-  const today = useMemo(() => dayKey(new Date()), []);
-  const nowHour = useMemo(() => currentSeoulHour(), []);
+  const [nowTick, setNowTick] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setNowTick(Date.now());
+    }, 60000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const today = useMemo(() => dayKey(new Date(nowTick)), [nowTick]);
+  const nowHour = useMemo(() => currentSeoulHour(new Date(nowTick)), [nowTick]);
   const baseHourHeight = useHourHeight();
 
   const { allDayColumns, hasAllDay, columns, earliest, latest } = useMemo(() => {
@@ -72,26 +80,34 @@ export const CalendarTimeline = memo(function CalendarTimeline({
 
     const parsedTimed = [
       ...events
-        .filter((e) => !e.allDay)
+        .filter(
+          (e) =>
+            !e.allDay &&
+            Number.isFinite(Date.parse(e.startAt)) &&
+            Number.isFinite(Date.parse(e.endAt)),
+        )
         .map((e) => ({
           id: e.id,
           kind: e.calendarId === '노트 일정' ? ('event2' as const) : ('event1' as const),
           cleanTitle: splitTitleAndTags(e.title).cleanTitle,
-          range: `${timeLabel(e.startAt)} ~ ${timeLabel(e.endAt)}`,
+          range: formatTimeRangeLabel(e.startAt, e.endAt),
           startMs: Date.parse(e.startAt),
           endMs: Date.parse(e.endAt),
           eventRef: e as CalendarEvent | undefined,
           taskRef: undefined as Card | undefined,
         })),
       ...(tasks ?? [])
-        .filter((t): t is Card & { startAt: string; endAt: string } =>
-          Boolean(t.status !== 'dismissed' && t.startAt && t.endAt),
+        .filter(
+          (t): t is Card & { startAt: string; endAt: string } =>
+            Boolean(t.status !== 'dismissed' && t.startAt && t.endAt) &&
+            Number.isFinite(Date.parse(t.startAt!)) &&
+            Number.isFinite(Date.parse(t.endAt!)),
         )
         .map((t) => ({
           id: `task:${t.id}`,
           kind: t.status === 'suggested' ? ('ai' as const) : ('task' as const),
           cleanTitle: splitTitleAndTags(t.title).cleanTitle,
-          range: `${timeLabel(t.startAt)} ~ ${timeLabel(t.endAt)}`,
+          range: formatTimeRangeLabel(t.startAt, t.endAt),
           startMs: Date.parse(t.startAt),
           endMs: Date.parse(t.endAt),
           eventRef: undefined as CalendarEvent | undefined,

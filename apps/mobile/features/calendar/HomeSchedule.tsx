@@ -58,27 +58,31 @@ export function HomeSchedule() {
               : isNoteEvent
                 ? '노트 일정'
                 : e.calendarId;
+          const endMs = Date.parse(e.endAt);
           return {
             id: e.id,
-            start: e.allDay ? '종일' : timeLabel(e.startAt),
-            end: e.allDay ? undefined : timeLabel(e.endAt),
+            start: e.allDay ? '종일' : timeLabel(e.startAt) || '시간 미정',
+            end: e.allDay ? undefined : timeLabel(e.endAt) || undefined,
             title: splitTitleAndTags(e.title).cleanTitle,
             meta,
             tone: (isNoteEvent ? 'cal-2' : 'cal-1') as 'cal-1' | 'cal-2',
-            past: !e.allDay && new Date(e.endAt).getTime() < nowMs,
+            past: !e.allDay && Number.isFinite(endMs) && endMs < nowMs,
           };
         }),
         ...tasks
-          .filter((t) => t.status !== 'dismissed' && t.startAt && dayKey(t.startAt) === today)
-          .map((t) => ({
-            id: t.id,
-            start: timeLabel(t.startAt!),
-            end: t.endAt ? timeLabel(t.endAt) : undefined,
-            title: splitTitleAndTags(t.title).cleanTitle,
-            meta: t.status === 'suggested' ? '아직 저장 안 됨' : '노트에서 찾은 일정',
-            tone: (t.status === 'suggested' ? 'ai' : 'cal-2') as 'ai' | 'cal-2',
-            past: t.endAt ? new Date(t.endAt).getTime() < nowMs : false,
-          })),
+          .filter((t) => t.status !== 'dismissed' && Boolean(t.startAt && dayKey(t.startAt) === today))
+          .map((t) => {
+            const endMs = t.endAt ? Date.parse(t.endAt) : NaN;
+            return {
+              id: t.id,
+              start: timeLabel(t.startAt!) || '시간 미정',
+              end: t.endAt ? timeLabel(t.endAt) || undefined : undefined,
+              title: splitTitleAndTags(t.title).cleanTitle,
+              meta: t.status === 'suggested' ? '아직 저장 안 됨' : '노트에서 찾은 일정',
+              tone: (t.status === 'suggested' ? 'ai' : 'cal-2') as 'ai' | 'cal-2',
+              past: Number.isFinite(endMs) && endMs < nowMs,
+            };
+          }),
       ].sort((a, b) =>
         (a.start === '종일' ? '' : a.start).localeCompare(b.start === '종일' ? '' : b.start),
       ),

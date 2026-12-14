@@ -22,7 +22,7 @@ import {
   Trash2Icon,
   XIcon,
 } from 'lucide-react-native';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Keyboard,
   KeyboardAvoidingView,
@@ -30,6 +30,7 @@ import {
   Platform,
   Pressable,
   ScrollView,
+  type ScrollViewInstance,
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -55,6 +56,8 @@ import {
 import {
   busyHoursOnDay,
   dayKey,
+  eventsOnDay,
+  formatTimeRangeLabel,
   hasEventOverlap,
   MAX_EVENT_TITLE_LENGTH,
   overlaps,
@@ -175,7 +178,7 @@ export function CalendarDaySheet({
   const { dayTasks, unscheduled, busyItems, formBusyItems } = useMemo(() => {
     const active = tasks.filter((t) => t.status !== 'dismissed');
     return {
-      dayTasks: active.filter((t) => t.startAt && dayKey(t.startAt) === day),
+      dayTasks: active.filter((t) => Boolean(t.startAt && dayKey(t.startAt) === day)),
       unscheduled: active.filter((t) => !t.startAt),
       busyItems: [...events, ...active],
       formBusyItems: [...allKnownEvents, ...active],
@@ -212,7 +215,47 @@ export function CalendarDaySheet({
   const [busyId, setBusyId] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState(() => initialNotice ?? '');
-  const [openedAt] = useState(() => Date.now());
+  const [openedAt, setOpenedAt] = useState(() => Date.now());
+  const [pendingDeleteEvent, setPendingDeleteEvent] = useState<CalendarEvent | null>(null);
+  const scrollRef = useRef<ScrollViewInstance>(null);
+  const didMountRef = useRef(false);
+  const unscheduledCountRef = useRef(unscheduled.length);
+
+  useEffect(() => {
+    unscheduledCountRef.current = unscheduled.length;
+  }, [unscheduled.length]);
+
+  // 모달을 언마운트하지 않고 날짜·수정 대상·안내 문구 prop 변화만 동기화해요.
+  useEffect(() => {
+    if (!didMountRef.current) {
+      didMountRef.current = true;
+      return;
+    }
+    const nextDefaults = initialEditEvent ? parseEventFormDefaults(initialEditEvent) : null;
+    setEditingEvent(initialEditEvent ?? null);
+    setTab(
+      initialEditEvent
+        ? 'add'
+        : (initialTab ??
+            (initialHour !== undefined && unscheduledCountRef.current === 0 ? 'add' : 'agenda')),
+    );
+    setFormDay(nextDefaults?.day ?? day);
+    setTitle(nextDefaults?.title ?? '');
+    setPreviewTagsOpen(false);
+    setAllDay(
+      initialEditEvent?.id.startsWith('card-event:') ? false : (nextDefaults?.allDay ?? false),
+    );
+    setAllDaySpanDays(nextDefaults?.allDaySpanDays ?? 1);
+    setSelectedHour(nextDefaults?.startHour ?? initialHour ?? 9);
+    setSelectedMinute(nextDefaults?.startMinute ?? 0);
+    setDurationMinutes(nextDefaults?.durationMinutes ?? 60);
+    setOpenPicker(null);
+    setPendingDeleteEvent(null);
+    setError('');
+    setNotice(initialNotice ?? '');
+    setOpenedAt(Date.now());
+    scrollRef.current?.scrollTo({ y: 0, animated: false });
+  }, [day, initialEditEvent, initialHour, initialNotice, initialTab]);
 
   const isEditing = editingEvent !== null;
   const isEditingCardEvent = Boolean(editingEvent?.id.startsWith('card-event:'));
@@ -221,6 +264,24 @@ export function CalendarDaySheet({
   const dayHeading = `${Number(day.slice(5, 7))}월 ${Number(day.slice(8, 10))}일 ${weekday}요일`;
   const formWeekday = WEEKDAY_NAMES[new Date(`${formDay}T12:00:00+09:00`).getUTCDay()];
   const formDayLabel = `${Number(formDay.slice(5, 7))}월 ${Number(formDay.slice(8, 10))}일 ${formWeekday}요일`;
+  const formDayEvents = useMemo(
+    () => (formDay === day ? dayEvents : eventsOnDay(allKnownEvents, formDay)),
+    [allKnownEvents, day, dayEvents, formDay],
+  );
+  const formDayTasks = useMemo(
+    () =>
+      formDay === day
+        ? dayTasks
+        : tasks.filter(
+            (t) =>
+              t.status !== 'dismissed' && Boolean(t.startAt && dayKey(t.startAt) === formDay),
+          ),
+    [day, dayTasks, formDay, tasks],
+  );
+  const headerDayHeading = tab === 'add' ? formDayLabel : dayHeading;
+  const headerEventCount = tab === 'add' ? formDayEvents.length : dayEvents.length;
+  const headerTaskCount = tab === 'add' ? formDayTasks.length : dayTasks.length;
+  const showInitialHourHint = initialHour !== undefined && (tab === 'agenda' || formDay === day);
 
   const timelineHours = useMemo(
     () => busyHoursOnDay(day, events, tasks, { startHour: 8, endHour: 21 }),
@@ -302,12 +363,16 @@ export function CalendarDaySheet({
   const executionRecords = useExecutionRecords();
   const rawTagItems = useMemo(
     () => [
-      ...events.map((item) => ({ id: item.id, title: item.title })),
+      ...allKnownEvents.map((item) => ({ id: item.id, title: item.title })),
       ...tasks.map((item) => ({ id: item.id, title: item.title })),
     ],
-    [events, tasks],
+    [allKnownEvents, tasks],
   );
-  const { byId: resolvedTagById, itemsWithTags } = useResolvedCalendarTags(rawTagItems);
+  const {
+    corpusFreq: resolvedCorpusFreq,
+    byId: resolvedTagById,
+    itemsWithTags,
+  } = useResolvedCalendarTags(rawTagItems);
   const itemsForSimilarity = useMemo(
     () => itemsWithTags.map((item) => ({ id: item.id, title: item.cleanTitle, tags: item.tags })),
     [itemsWithTags],
@@ -323,12 +388,17 @@ export function CalendarDaySheet({
     return map;
   }, [resolvedTagById]);
 
+  const effectiveCorpusFreq = resolvedCorpusFreq.size > 0 ? resolvedCorpusFreq : corpusFreq;
   const autoPreviewTags = useMemo(
     () =>
       title.trim().length > 0
-        ? extractAutoHashtags(title, { level: tagLevel, corpusFreq, preferredTags })
+        ? extractAutoHashtags(title, {
+            level: tagLevel,
+            corpusFreq: effectiveCorpusFreq,
+            preferredTags,
+          })
         : [],
-    [corpusFreq, preferredTags, tagLevel, title],
+    [effectiveCorpusFreq, preferredTags, tagLevel, title],
   );
 
   const chronotypeProfile = useMemo(
@@ -461,6 +531,7 @@ export function CalendarDaySheet({
     setDurationMinutes(defaults.durationMinutes);
     setOpenPicker(null);
     setPreviewTagsOpen(false);
+    setPendingDeleteEvent(null);
     setError('');
     setNotice('');
     setTab('add');
@@ -477,6 +548,7 @@ export function CalendarDaySheet({
     setDurationMinutes(targetDuration);
     setOpenPicker(null);
     setPreviewTagsOpen(false);
+    setPendingDeleteEvent(null);
   }
 
   async function handleDeleteEvent(eventId: string) {
@@ -485,6 +557,7 @@ export function CalendarDaySheet({
     setNotice('');
     try {
       await deleteCalendarEvent(eventId);
+      setPendingDeleteEvent(null);
       if (editingEvent?.id === eventId) {
         resetToNewEvent();
         setTab('agenda');
@@ -584,7 +657,16 @@ export function CalendarDaySheet({
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="이전 날"
-                onPress={() => onChangeDay(shiftDay(day, -1))}
+                onPress={() => {
+                  setPendingDeleteEvent(null);
+                  setError('');
+                  setNotice('');
+                  if (tab === 'add') {
+                    setFormDay((prev) => shiftDay(prev, -1));
+                  } else {
+                    onChangeDay(shiftDay(day, -1));
+                  }
+                }}
                 className="h-9 w-9 items-center justify-center rounded-full bg-muted active:bg-accent"
               >
                 <Icon as={ChevronLeftIcon} size={18} className="text-foreground" />
@@ -594,18 +676,27 @@ export function CalendarDaySheet({
                   accessibilityRole="header"
                   className="text-lg font-bold text-popover-foreground"
                 >
-                  {dayHeading}
+                  {headerDayHeading}
                 </Text>
                 <Text className="text-xs text-muted-foreground">
-                  {initialHour !== undefined
+                  {showInitialHourHint
                     ? `선택한 시간 ${pad2(initialHour)}:00`
-                    : `일정 ${dayEvents.length}개, 할 일 ${dayTasks.length}개`}
+                    : `일정 ${headerEventCount}개, 할 일 ${headerTaskCount}개`}
                 </Text>
               </View>
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="다음 날"
-                onPress={() => onChangeDay(shiftDay(day, 1))}
+                onPress={() => {
+                  setPendingDeleteEvent(null);
+                  setError('');
+                  setNotice('');
+                  if (tab === 'add') {
+                    setFormDay((prev) => shiftDay(prev, 1));
+                  } else {
+                    onChangeDay(shiftDay(day, 1));
+                  }
+                }}
                 className="h-9 w-9 items-center justify-center rounded-full bg-muted active:bg-accent"
               >
                 <Icon as={ChevronRightIcon} size={18} className="text-foreground" />
@@ -630,6 +721,7 @@ export function CalendarDaySheet({
                 resetToNewEvent();
                 setTab('agenda');
               } else {
+                setPendingDeleteEvent(null);
                 setTab('add');
               }
               setError('');
@@ -645,7 +737,40 @@ export function CalendarDaySheet({
             </View>
           )}
 
+          {pendingDeleteEvent ? (
+            <View
+              accessibilityRole="alert"
+              className="gap-2.5 rounded-lg border border-destructive/30 bg-destructive/10 p-3"
+            >
+              <View className="gap-0.5">
+                <Text className="text-sm font-bold text-destructive">이 일정을 삭제할까요?</Text>
+                <Text numberOfLines={1} className="text-xs text-foreground">
+                  {splitTitleAndTags(pendingDeleteEvent.title).cleanTitle}
+                </Text>
+              </View>
+              <View className="flex-row justify-end gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={busyId === pendingDeleteEvent.id}
+                  onPress={() => setPendingDeleteEvent(null)}
+                >
+                  <Text>취소</Text>
+                </Button>
+                <Button
+                  size="sm"
+                  variant="destructive"
+                  disabled={busyId === pendingDeleteEvent.id}
+                  onPress={() => void handleDeleteEvent(pendingDeleteEvent.id)}
+                >
+                  <Text>{busyId === pendingDeleteEvent.id ? '삭제 중' : '삭제'}</Text>
+                </Button>
+              </View>
+            </View>
+          ) : null}
+
           <ScrollView
+            ref={scrollRef}
             className="min-h-0 shrink"
             keyboardShouldPersistTaps="handled"
             contentContainerClassName="gap-4 pb-2"
@@ -760,9 +885,10 @@ export function CalendarDaySheet({
                               : ev.calendarId === '노트 일정'
                                 ? '개인'
                                 : '회사';
-                          const metaText = `${
-                            ev.allDay ? '종일' : `${timeLabel(ev.startAt)} ~ ${timeLabel(ev.endAt)}`
-                          }, ${calLabel}`;
+                          const timeText = ev.allDay
+                            ? '종일'
+                            : formatTimeRangeLabel(ev.startAt, ev.endAt) || '시간 미정';
+                          const metaText = `${timeText}, ${calLabel}`;
                           return (
                             <View key={entry.key} className="gap-1.5">
                               <View className="flex-row items-center gap-1.5">
@@ -797,7 +923,11 @@ export function CalendarDaySheet({
                                     accessibilityRole="button"
                                     accessibilityLabel={`${cleanTitle} 삭제`}
                                     disabled={busyId === ev.id}
-                                    onPress={() => void handleDeleteEvent(ev.id)}
+                                    onPress={() => {
+                                      setError('');
+                                      setNotice('');
+                                      setPendingDeleteEvent(ev);
+                                    }}
                                     hitSlop={4}
                                     className="h-10 w-10 items-center justify-center rounded-md active:bg-muted"
                                   >
@@ -820,9 +950,7 @@ export function CalendarDaySheet({
                         const { cleanTitle } = splitTitleAndTags(task.title);
                         const isBusy = busyId === task.id;
                         const timeText =
-                          task.startAt && task.endAt
-                            ? `${timeLabel(task.startAt)} ~ ${timeLabel(task.endAt)}`
-                            : '시간 미정';
+                          formatTimeRangeLabel(task.startAt, task.endAt) || '시간 미정';
                         return (
                           <View key={entry.key}>
                             {idx > 0 ? <View className="h-px bg-border" /> : null}
@@ -882,8 +1010,10 @@ export function CalendarDaySheet({
                     unscheduled.map((task, idx) => {
                       const { cleanTitle } = splitTitleAndTags(task.title);
                       const isBusy = busyId === task.id;
-                      const dueText = task.dueAt
-                        ? `마감 ${dayKey(task.dueAt).slice(5)} ${timeLabel(task.dueAt)}`
+                      const dueDay = task.dueAt ? dayKey(task.dueAt) : '';
+                      const dueTime = task.dueAt ? timeLabel(task.dueAt) : '';
+                      const dueText = dueDay
+                        ? `마감 ${dueDay.slice(5)}${dueTime ? ` ${dueTime}` : ''}`
                         : task.status === 'confirmed'
                           ? '미배정'
                           : '확인 대기';
@@ -1049,13 +1179,16 @@ export function CalendarDaySheet({
                       <View className="gap-1.5">
                         <View className="flex-row items-center gap-1.5">
                           <Icon as={SparklesIcon} size={13} className="text-ai" />
-                          <Text className="text-xs font-bold text-ai">맞춤 시간 추천</Text>
+                          <Text className="text-xs font-bold text-ai">
+                            {formDay !== day ? `맞춤 시간 추천 (${formDayLabel})` : '맞춤 시간 추천'}
+                          </Text>
                         </View>
                         <View className="flex-row flex-wrap gap-1.5">
                           {addEventRecommendations.map((slot) => {
                             const startLabel = timeLabel(slot.startAt);
-                            const recHour = Number(startLabel.slice(0, 2));
-                            const recMin = Number(startLabel.slice(3, 5));
+                            const timeMatch = /^(\d{2}):(\d{2})$/.exec(startLabel);
+                            const recHour = timeMatch ? Number(timeMatch[1]) : NaN;
+                            const recMin = timeMatch ? Number(timeMatch[2]) : NaN;
                             const selected =
                               Number.isFinite(recHour) &&
                               selectedHour === recHour &&
@@ -1076,7 +1209,16 @@ export function CalendarDaySheet({
                           })}
                         </View>
                         <Text className="text-[11px] text-muted-foreground">
-                          {addEventRecommendations[0].reason}
+                          {(
+                            addEventRecommendations.find((slot) => {
+                              const match = /^(\d{2}):(\d{2})$/.exec(timeLabel(slot.startAt));
+                              return (
+                                Boolean(match) &&
+                                selectedHour === Number(match![1]) &&
+                                selectedMinute === Number(match![2])
+                              );
+                            }) ?? addEventRecommendations[0]
+                          ).reason}
                         </Text>
                       </View>
                     )}
@@ -1163,7 +1305,12 @@ export function CalendarDaySheet({
                       accessibilityRole="button"
                       accessibilityLabel="일정 삭제"
                       disabled={busyId === editingEvent.id || busyId === 'save-event'}
-                      onPress={() => void handleDeleteEvent(editingEvent.id)}
+                      onPress={() => {
+                        Keyboard.dismiss();
+                        setError('');
+                        setNotice('');
+                        setPendingDeleteEvent(editingEvent);
+                      }}
                       className="h-11 w-11 items-center justify-center rounded-md border border-border active:bg-muted"
                     >
                       <Icon as={Trash2Icon} size={18} className="text-destructive" />

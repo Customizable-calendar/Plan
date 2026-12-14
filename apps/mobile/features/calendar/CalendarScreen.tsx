@@ -456,6 +456,7 @@ export function CalendarScreen() {
     for (const task of tasks) {
       if (task.status === 'dismissed' || !task.startAt) continue;
       const d = dayKey(task.startAt);
+      if (!d) continue;
       const list = map.get(d);
       if (list) list.push(task);
       else map.set(d, [task]);
@@ -540,10 +541,19 @@ export function CalendarScreen() {
     [],
   );
 
-  const openEventEditor = useCallback((ev: CalendarEvent) => {
-    const targetDay = dayKey(ev.startAt);
-    setDay(targetDay);
-    setSheetTarget({ day: targetDay, initialTab: 'add', editEvent: ev });
+  const openEventEditor = useCallback(
+    (ev: CalendarEvent) => {
+      const targetDay = dayKey(ev.startAt) || day;
+      setDay(targetDay);
+      setSheetTarget({ day: targetDay, initialTab: 'add', editEvent: ev });
+    },
+    [day],
+  );
+
+  const handleSelectTaskFromGraph = useCallback((task: Card) => {
+    const taskDay = task.startAt ? dayKey(task.startAt) : '';
+    if (taskDay) setDay(taskDay);
+    setCandidateTask(task);
   }, []);
 
   const openTagGraph = useCallback((tag?: string) => {
@@ -1002,7 +1012,6 @@ export function CalendarScreen() {
         />
       ) : sheetTarget ? (
         <CalendarDaySheet
-          key={`${sheetTarget.day}:${sheetTarget.initialHour ?? 'd'}:${sheetTarget.initialTab ?? 'auto'}:${sheetTarget.editEvent?.id ?? 'new'}:${sheetTarget.notice ?? ''}`}
           day={sheetTarget.day}
           initialHour={sheetTarget.initialHour}
           initialTab={sheetTarget.initialTab}
@@ -1023,6 +1032,8 @@ export function CalendarScreen() {
           events={events}
           tasks={tasks}
           initialTag={graphFocusTag}
+          onSelectEvent={openEventEditor}
+          onSelectTask={handleSelectTaskFromGraph}
           onClose={() => {
             setShowHashtags(false);
             setGraphFocusTag(undefined);

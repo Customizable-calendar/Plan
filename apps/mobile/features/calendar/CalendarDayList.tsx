@@ -11,7 +11,7 @@ import { memo, useMemo, useState } from 'react';
 import { Pressable, ScrollView, View } from 'react-native';
 
 import { HiddenTagDisclosure } from './HiddenTagDisclosure';
-import { dayKey, splitTitleAndTags, timeLabel } from './model';
+import { dayKey, formatTimeRangeLabel, splitTitleAndTags, timeLabel } from './model';
 
 const WEEKDAY_NAMES = ['일', '월', '화', '수', '목', '금', '토'] as const;
 
@@ -23,6 +23,13 @@ function resolveCalendarLabel(calendarId?: string): string {
   if (!calendarId || calendarId === 'demo') return '회사';
   if (calendarId === '노트 일정') return '개인';
   return calendarId;
+}
+
+function resolveTaskTimeMeta(task: Card): string {
+  const startLabel = task.startAt ? timeLabel(task.startAt) : '';
+  if (!startLabel) return '메모에서 만든 카드';
+  const endLabel = task.endAt ? timeLabel(task.endAt) : '';
+  return endLabel ? `${startLabel} ~ ${endLabel}` : `${startLabel} 로 잡음`;
 }
 
 /** 달력 아래 그날 목록(일정, 할 일, 끝낸 일, 미배정 할 일). 상자 대신 구분선과 색 블록을 써요. */
@@ -136,7 +143,7 @@ export const CalendarDayList = memo(function CalendarDayList({
             const { cleanTitle } = splitTitleAndTags(ev.title);
             const timeRange = ev.allDay
               ? '종일'
-              : `${timeLabel(ev.startAt)} ~ ${timeLabel(ev.endAt)}`;
+              : formatTimeRangeLabel(ev.startAt, ev.endAt) || '시간 미정';
             const metaText = `${timeRange}, ${resolveCalendarLabel(ev.calendarId)}`;
             return (
               <View key={ev.id}>
@@ -163,9 +170,7 @@ export const CalendarDayList = memo(function CalendarDayList({
           {suggestedDayTasks.map((task) => {
             const { cleanTitle } = splitTitleAndTags(task.title);
             const timeRange = task.startAt
-              ? task.endAt
-                ? `${timeLabel(task.startAt)} ~ ${timeLabel(task.endAt)}`
-                : timeLabel(task.startAt)
+              ? formatTimeRangeLabel(task.startAt, task.endAt) || '시간 미정'
               : '시간 미정';
             return (
               <View key={task.id}>
@@ -199,11 +204,7 @@ export const CalendarDayList = memo(function CalendarDayList({
         <View className="gap-2">
           {openTasks.map((task) => {
             const { cleanTitle } = splitTitleAndTags(task.title);
-            const metaText = task.startAt
-              ? task.endAt
-                ? `${timeLabel(task.startAt)} ~ ${timeLabel(task.endAt)}`
-                : `${timeLabel(task.startAt)} 로 잡음`
-              : '메모에서 만든 카드';
+            const metaText = resolveTaskTimeMeta(task);
             return (
               <View key={task.id}>
                 <TaskCheckRow
@@ -231,11 +232,7 @@ export const CalendarDayList = memo(function CalendarDayList({
           <View className="gap-2">
             {doneTasks.map((task) => {
               const { cleanTitle } = splitTitleAndTags(task.title);
-              const metaText = task.startAt
-                ? task.endAt
-                  ? `${timeLabel(task.startAt)} ~ ${timeLabel(task.endAt)}`
-                  : `${timeLabel(task.startAt)} 로 잡음`
-                : '메모에서 만든 카드';
+              const metaText = resolveTaskTimeMeta(task);
               return (
                 <TaskCheckRow
                   key={task.id}
@@ -263,8 +260,10 @@ export const CalendarDayList = memo(function CalendarDayList({
             <View className="mt-1">
               {unscheduledTasks.map((task, index) => {
                 const { cleanTitle } = splitTitleAndTags(task.title);
-                const dueText = task.dueAt
-                  ? `마감 ${dayKey(task.dueAt).slice(5)} ${timeLabel(task.dueAt)}`
+                const dueDay = task.dueAt ? dayKey(task.dueAt) : '';
+                const dueTime = task.dueAt ? timeLabel(task.dueAt) : '';
+                const dueText = dueDay
+                  ? `마감 ${dueDay.slice(5)}${dueTime ? ` ${dueTime}` : ''}`
                   : task.status === 'suggested'
                     ? '확인 대기'
                     : '시간 미정';

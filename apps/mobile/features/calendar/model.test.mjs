@@ -53,6 +53,7 @@ import {
   dayKey,
   eventsOnDay,
   filterExecutionTasksForDay,
+  formatTimeRangeLabel,
   groupEventsByDay,
   hasEventOverlap,
   interpolateSplitSlideY,
@@ -64,6 +65,7 @@ import {
   splitTitleAndTags,
   suggestSlots as calculateSlots,
   suggestSlotsAcrossDays,
+  timeLabel,
   toCalendarEventFromCard,
   validateCalendarEventInput,
   weekDays,
@@ -1712,4 +1714,72 @@ test('핀치 줌 카메라와 자동 시맨틱 줌(LOD)·연결 깊이 판정이
   assert.equal(resolveEdgeFocusDepth(1, 2, true), 2);
   assert.equal(resolveEdgeFocusDepth(2, 3, true), 3);
   assert.equal(resolveEdgeFocusDepth(Infinity, Infinity, false), 0);
+});
+
+test('dayKey, timeLabel, formatTimeRangeLabel, parseEventFormDefaults는 비정상 날짜에도 예외를 던지지 않아요', () => {
+  assert.equal(dayKey('invalid-date'), '');
+  assert.equal(dayKey(''), '');
+  assert.equal(dayKey(new Date('invalid')), '');
+  assert.equal(timeLabel('not-a-date'), '');
+  assert.equal(formatTimeRangeLabel('invalid', '2026-12-14T10:00:00Z'), '');
+  assert.equal(
+    formatTimeRangeLabel('2026-12-14T01:00:00Z', '2026-12-14T02:00:00Z'),
+    '10:00 ~ 11:00',
+  );
+
+  const fallbackDefaults = parseEventFormDefaults({
+    id: 'bad-1',
+    calendarId: 'demo',
+    title: '손상된 일정',
+    startAt: 'invalid',
+    endAt: 'invalid',
+    allDay: false,
+    timezone: 'Asia/Seoul',
+    source: 'google',
+  });
+  assert.match(fallbackDefaults.day, /^\d{4}-\d{2}-\d{2}$/);
+  assert.equal(fallbackDefaults.startHour, 9);
+  assert.equal(fallbackDefaults.startMinute, 0);
+  assert.equal(fallbackDefaults.durationMinutes, 60);
+});
+
+test('suggestSlotsAcrossDays는 다른 날짜의 전체 일정 태그 코퍼스를 반영해 시간대를 추천해요', () => {
+  const pastEvents = [
+    {
+      id: 'past-1',
+      calendarId: 'demo',
+      title: '백엔드 설계 스터디',
+      startAt: '2026-12-10T10:00:00+09:00',
+      endAt: '2026-12-10T11:30:00+09:00',
+      allDay: false,
+      timezone: 'Asia/Seoul',
+      source: 'google',
+    },
+    {
+      id: 'past-2',
+      calendarId: 'demo',
+      title: '팀 주간 회의',
+      startAt: '2026-12-10T15:00:00+09:00',
+      endAt: '2026-12-10T16:00:00+09:00',
+      allDay: false,
+      timezone: 'Asia/Seoul',
+      source: 'google',
+    },
+  ];
+  const itemTagsById = new Map([
+    ['past-1', ['#백엔드', '#아키텍처']],
+    ['past-2', ['#회의']],
+  ]);
+  const slots = suggestSlotsAcrossDays(['2026-12-15'], pastEvents, [], {
+    targetTitle: '신규 API 구조 초안',
+    targetTags: ['#백엔드', '#아키텍처'],
+    itemTagsById,
+    durationMinutes: 60,
+    limit: 3,
+    now: Date.parse('2026-12-15T00:00:00+09:00'),
+  });
+  assert(slots.length > 0);
+  const topHour = Number(timeLabel(slots[0].startAt).slice(0, 2));
+  assert(topHour >= 9 && topHour <= 12);
+  assert(slots[0].matchedTags?.includes('#백엔드'));
 });
