@@ -10,10 +10,11 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { loadCalendar } from '@/features/calendar';
 import { putCards } from '@/features/cards';
 import { listEditedDocuments } from '@/features/editor';
-import { listNotes } from '@/features/notes';
+import { listNotes, splitMemoPhotos } from '@/features/notes';
 import { useThemeColors } from '@/lib/theme';
 
 import { resolveProvider } from './data';
+import { mergeWithAi, needsAi } from './five-w';
 import { saveScheduleKeywords } from './keywords';
 import {
   buildOrganizeRequest,
@@ -73,6 +74,8 @@ export function MemoScheduleScreen({ noteId, documentId }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [sent, setSent] = useState<{ request: AiRequest; sourceLabel: string } | null>(null);
   const [showRequest, setShowRequest] = useState(false);
+  // 지금 보이는 결과를 규칙만으로 만들었으면 true(AI를 부르지 않았어요).
+  const [byRules, setByRules] = useState(false);
   const [reviseInput, setReviseInput] = useState('');
   const started = useRef(false);
 
@@ -92,6 +95,8 @@ export function MemoScheduleScreen({ noteId, documentId }: Props) {
       } else {
         note = (await listNotes()).find((n) => n.id === noteId);
       }
+      // 사진 줄(메모에 붙인 사진, 문서의 사진)은 빼고 글만 정리해요.
+      if (note) note = { ...note, text: splitMemoPhotos(note.text).text };
       const found = note ? await findSchedulesInMemo(note) : [];
       if (alive) setMemo(note ? { id: note.id, text: note.text, found } : null);
     })();
@@ -100,9 +105,22 @@ export function MemoScheduleScreen({ noteId, documentId }: Props) {
     };
   }, [noteId, documentId]);
 
-  /** 정리하거나(처음, 다시 정리) 고쳐요(대화형 다시 쓰기). 고칠 때만 instruction이 있어요. */
-  const run = async (instruction?: string) => {
+  /**
+   * 정리하거나(처음, AI로 다듬기, 다시 정리) 고쳐요(대화형 다시 쓰기). 고칠 때만 instruction이 있어요.
+   * 처음 정리는 규칙 먼저: 메모 문장이 전부 일정·할 일로 바뀌었으면 AI를 부르지 않아요(./five-w.ts).
+   * forceAi면 규칙으로 충분해도 AI를 불러요(「AI로 다듬기」).
+   */
+  const run = async (instruction?: string, forceAi = false) => {
     if (!memo || working) return;
+    const rules = fromRules(memo.found, memo.text);
+    if (!instruction && !forceAi && !needsAi(memo.text, memo.found)) {
+      setHistory([rules]);
+      setByRules(true);
+      setSent(null);
+      setOff(new Set());
+      setAdded(0);
+      return;
+    }
     const request = instruction
       ? buildReviseScheduleRequest(memo.text, schedules, instruction)
       : buildOrganizeRequest(memo.text, memo.found, Boolean(documentId));
@@ -114,8 +132,10 @@ export function MemoScheduleScreen({ noteId, documentId }: Props) {
       const parsed = parseOrganized(await provider.complete(request));
       if (instruction && !parsed) throw new Error('고친 일정을 읽지 못했어요. 다시 말해 주세요.');
       // AI 답을 못 읽으면 규칙으로 찾은 것을 보여줘요.
-      const next = parsed ?? fromRules(memo.found, memo.text);
+      // 처음 정리는 규칙이 채운 칸을 먼저 두고 빈칸만 AI 값으로 채워요. 고칠 때는 사용자가 말한 대로 AI 값을 써요.
+      const next = parsed ? (instruction ? parsed : mergeWithAi(parsed, rules)) : rules;
       setHistory((prev) => (instruction ? [...prev, next] : [next]));
+      setByRules(!parsed);
       setSent({ request, sourceLabel });
       setOff(new Set());
       setAdded(0);
@@ -333,6 +353,12 @@ export function MemoScheduleScreen({ noteId, documentId }: Props) {
 
         {error ? <Text className="text-sm text-destructive">{error}</Text> : null}
 
+        {byRules && !sent ? (
+          <Text className="text-xs text-muted-foreground">
+            규칙으로 정리했어요. AI는 쓰지 않았어요. 더 다듬고 싶으면 「AI로 다듬기」를 눌러 주세요.
+          </Text>
+        ) : null}
+
         {sent ? (
           <View className="gap-2">
             <AiNotice />
@@ -356,8 +382,13 @@ export function MemoScheduleScreen({ noteId, documentId }: Props) {
         className="absolute bottom-0 left-0 right-0 flex-row gap-2 border-t border-border bg-background px-5 pt-3"
         style={{ paddingBottom: insets.bottom + 12 }}
       >
-        <Button size="lg" variant="outline" disabled={!memo || working} onPress={() => void run()}>
-          <Text>다시 정리</Text>
+        <Button
+          size="lg"
+          variant="outline"
+          disabled={!memo || working}
+          onPress={() => void run(undefined, true)}
+        >
+          <Text>{byRules ? 'AI로 다듬기' : '다시 정리'}</Text>
         </Button>
         {added ? (
           <Button size="lg" className="flex-1" onPress={() => router.push('/calendar')}>

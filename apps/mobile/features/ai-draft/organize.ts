@@ -1,6 +1,7 @@
 import type { AiRequest } from '@noteapp/ai-client';
 import type { Card } from '@noteapp/shared';
 
+import { keywordsFromRules } from './five-w';
 import { type DraftSchedule, scheduleFromCard, todayInSeoul } from './schedule';
 
 // 막 쓴 메모를 일정으로 정리해요. 메모 기록에서 오른쪽으로 넘기면 여기로 와요.
@@ -39,15 +40,6 @@ export const KEYWORD_LABELS: { key: keyof ScheduleKeywords; label: string }[] = 
   { key: 'how', label: '어떻게' },
   { key: 'why', label: '왜' },
 ];
-
-const EMPTY_KEYWORDS: ScheduleKeywords = {
-  when: '',
-  where: '',
-  who: '',
-  what: '',
-  how: '',
-  why: '',
-};
 
 const keywordSchema = {
   type: 'object',
@@ -208,7 +200,8 @@ export function fromRules(found: Card[], memo: string): OrganizedSchedule[] {
   return found.map((c) => ({
     ...scheduleFromCard(c),
     topic,
-    keywords: { ...EMPTY_KEYWORDS, what: c.title },
+    // 육하원칙은 규칙으로 뽑아요(./five-w.ts). 못 찾은 칸은 비워요.
+    keywords: keywordsFromRules(memo, c),
   }));
 }
 
