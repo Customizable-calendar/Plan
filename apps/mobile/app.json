@@ -52,7 +52,8 @@
           "cameraPermission": "메모에 바로 찍은 사진을 붙이려고 카메라를 써요."
         }
       ],
-      "./plugins/with-app-shortcuts"
+      "./plugins/with-app-shortcuts",
+      "./plugins/with-abi-filters"
     ],
     "experiments": {
       "typedRoutes": true
