@@ -70,13 +70,19 @@ function CardEditSheetBody({ card, onClose }: { card: Card; onClose: () => void 
     };
   }, [card.source.noteId]);
 
+  // 할 일의 startAt·endAt은 캘린더에서 배정한 시각이에요. 이 시트에서는 고치지 않고 그대로 둬요.
+  const keepsSlot = type === 'task' && card.type === 'task';
+  const dates = {
+    startAt: type === 'event' ? startAt : keepsSlot ? card.startAt : undefined,
+    endAt: type === 'event' ? endAt : keepsSlot ? card.endAt : undefined,
+    dueAt: type === 'task' ? dueAt : undefined,
+  };
+
   const previewCard: Card = {
     ...card,
     title: title.trim() || card.title,
     type,
-    startAt: type === 'event' ? startAt : undefined,
-    endAt: type === 'event' ? endAt : undefined,
-    dueAt: type === 'task' ? dueAt : undefined,
+    ...dates,
   };
   const formattedDate = cardDetail(previewCard);
 
@@ -104,9 +110,7 @@ function CardEditSheetBody({ card, onClose }: { card: Card; onClose: () => void 
       await updateCard(card.id, {
         title: nextTitle,
         type,
-        startAt: type === 'event' ? startAt : undefined,
-        endAt: type === 'event' ? endAt : undefined,
-        dueAt: type === 'task' ? dueAt : undefined,
+        ...dates,
       });
       onClose();
     } finally {
