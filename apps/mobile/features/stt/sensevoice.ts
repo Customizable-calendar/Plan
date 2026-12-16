@@ -5,7 +5,7 @@ import { packDir, type SttModel } from './models';
 import { wavHeader } from './recordings';
 import { sherpa } from './sherpa';
 
-// sherpa-onnx 받아쓰기(@siteed/sherpa-onnx.rn): SenseVoice int8 · Qwen3-ASR 0.6B. (담당: B)
+// sherpa-onnx 받아쓰기(@siteed/sherpa-onnx.rn): SenseVoice int8. (담당: B)
 // 엔진(engine.ts)이 whisper와 똑같이 쓰게, whisper.rn 컨텍스트와 같은 모양(transcribeData, release)으로 감쌌어요.
 // - SenseVoice int8: 비자기회귀(CTC) 방식이라 CPU에서도 실시간에 가깝게 빨라요.
 // - 문장마다 시각을 안 줘서, 조각(또는 나눈 조각) 하나를 한 덩어리로 돌려줘요.
@@ -165,34 +165,5 @@ export function openSenseVoice(model: SttModel): Promise<SherpaContext> {
     },
     'SenseVoice',
     SENSE_VOICE_MAX_SECONDS,
-  );
-}
-
-/** Qwen3-ASR 한 번에 넣는 소리 길이(초). LocalSTT도 28초까지 넣어요. */
-const QWEN3_MAX_SECONDS = 28;
-
-/** Qwen3-ASR 0.6B. words: 내 단어(해시태그 등)를 hotwords로 줘요. */
-export function openQwen3(model: SttModel, words: string[] = []): Promise<SherpaContext> {
-  const hotwords = [...new Set(words.map((w) => w.replace(/^#/, '').trim()))]
-    .filter((w) => w.length >= 2 && w.length <= 15)
-    .slice(0, 30)
-    .join(',');
-  return openSherpa(
-    {
-      modelDir: packDir(model).uri,
-      modelType: 'qwen3',
-      modelFiles: {
-        convFrontend: 'conv_frontend.onnx',
-        encoder: 'encoder.int8.onnx',
-        decoder: 'decoder.int8.onnx',
-        tokenizer: 'tokenizer',
-      },
-      numThreads: 4,
-      // 기본값(새 토큰 128)이면 28초 한국어가 잘려요.
-      qwen3: { maxNewTokens: 512, maxTotalLen: 2048 },
-      ...(hotwords ? { hotwords } : {}),
-    },
-    'Qwen3-ASR',
-    QWEN3_MAX_SECONDS,
   );
 }
