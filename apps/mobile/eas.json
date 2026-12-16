@@ -6,7 +6,10 @@
   "build": {
     "stage": {
       "distribution": "internal",
-      "channel": "stage"
+      "channel": "stage",
+      "env": {
+        "EXPO_ANDROID_ABIS": "arm64-v8a"
+      }
     },
     "production": {
       "channel": "production",
