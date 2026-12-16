@@ -155,7 +155,7 @@ function SttMain() {
     </View>
   );
 
-  // 2단계 정밀 보정 모델: 받아 둔 모델 중 BuzzASR 한국어를 우선 쓰고, 없으면 whisper turbo 한국어를 써요.
+  // 2단계 정밀 보정 모델: whisper turbo 한국어를 써요.
   const refineRow = useMemo(() => {
     const byPriority = REFINE_MODEL_IDS.map((id) => rows.find((r) => r.model.id === id)).filter(
       (r): r is ModelRow => Boolean(r),
@@ -533,10 +533,9 @@ function Recorder({
   }, []);
 
   // 고른 모델을 미리 띄워 둬요. 녹음 버튼을 누르면 바로 받아써요(안 쓰면 몇 분 뒤 닫아요).
-  // Qwen3는 내 단어를 열 때 넣어서 단어를 불러온 뒤에 띄워요.
   useEffect(() => {
-    prewarmStt(model, words);
-  }, [model, words]);
+    prewarmStt(model);
+  }, [model]);
 
   // 녹음 원본 남기기(이 기기 설정). 기본은 꺼져 있어요.
   const [keepAudio, setKeepAudioState] = useState(false);

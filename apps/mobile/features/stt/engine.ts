@@ -27,7 +27,7 @@ import { clearSession, leftover, type SavedChunk, saveChunk, saveSegments } from
 import { cutAtGap, keepSpeech } from './speech';
 import { cleanSegment, type PreviewSegment, promptFor, settledCount, UNCLEAR } from './text';
 import { denoiseRecordingToTempFile, type DenoisedTemp } from './denoiser';
-import { openQwen3, openSenseVoice } from './sensevoice';
+import { openSenseVoice } from './sensevoice';
 import { prepareVad, releaseVad, speechIn } from './vad';
 import { startKeepAlive, stopKeepAlive, updateKeepAlive } from '@/modules/stt-native';
 
@@ -139,7 +139,7 @@ export interface DictationOptions {
   /** 녹음 원본을 WAV로 이 기기에 남길지(recordings.ts) */
   keepAudio?: boolean;
   /**
-   * 2단계 온디바이스 정밀 보정 모델(예: SenseVoice로 실시간 녹음 → 끝나면 BuzzASR/turbo-ko로 자동 재전사).
+   * 2단계 온디바이스 정밀 보정 모델(예: SenseVoice로 실시간 녹음 → 끝나면 turbo-ko로 자동 재전사).
    * keepAudio가 꺼져 있으면 정밀 보정용 임시 WAV는 끝나자마자 자동으로 지워요.
    */
   refineModel?: SttModel;
@@ -228,13 +228,11 @@ function hold(): () => void {
   };
 }
 
-async function openContext(model: SttModel, words: string[] = []): Promise<WhisperContext> {
-  // sherpa-onnx 모델(SenseVoice, Qwen3)은 whisper.rn 컨텍스트와 같은 모양으로 감싸서 나머지는 똑같이 써요(sensevoice.ts).
-  if (model.engine !== 'whisper') {
+async function openContext(model: SttModel): Promise<WhisperContext> {
+  // sherpa-onnx 모델(SenseVoice)은 whisper.rn 컨텍스트와 같은 모양으로 감싸서 나머지는 똑같이 써요(sensevoice.ts).
+  if (model.engine === 'sensevoice') {
     try {
-      return model.engine === 'sensevoice'
-        ? await openSenseVoice(model)
-        : await openQwen3(model, words);
+      return await openSenseVoice(model);
     } catch (e) {
       if (e instanceof SttError) throw e;
       throw new SttError(`${model.label} 모델을 열지 못했어요. 모델을 지우고 다시 받아 주세요.`, e);
@@ -260,18 +258,14 @@ async function openContext(model: SttModel, words: string[] = []): Promise<Whisp
   }
 }
 
-/** 열어 둔 모델을 가리키는 이름. Qwen3는 내 단어(hotwords)를 열 때 넣어서, 단어가 바뀌면 다시 열어요. */
-const keyOf = (model: SttModel, words: string[]) =>
-  model.engine === 'qwen3' ? `${model.id}|${words.join(',')}` : model.id;
-
 /** 모델을 열어요. 이미 열었거나 여는 중이면 그걸 같이 써요(두 번 열지 않아요). */
-function contextFor(model: SttModel, words: string[] = []): Promise<WhisperContext> {
-  const key = keyOf(model, words);
+function contextFor(model: SttModel): Promise<WhisperContext> {
+  const key = model.id;
   if (loaded?.id === key) return loaded.context;
   const previous = loaded?.context;
   const context = (async () => {
     await previous?.then((c) => c.release()).catch(() => {});
-    return openContext(model, words);
+    return openContext(model);
   })();
   const entry = { id: key, context };
   loaded = entry;
@@ -282,11 +276,11 @@ function contextFor(model: SttModel, words: string[] = []): Promise<WhisperConte
 }
 
 // ── 미리 받아쓰기(회색 글)만 하는 모델 ──
-// 무거운 모델(turbo-ko, Qwen3)로 2초마다 회색 글까지 돌리면 매번 30초 인코더가 돌아 CPU가 밀려요.
+// 무거운 모델(turbo-ko)로 2초마다 회색 글까지 돌리면 매번 30초 인코더가 돌아 CPU가 밀려요.
 // 그래서 회색 글은 가벼운 whisper base(60MB)가 따로 맡고, base가 없으면 회색 글을 생략해요.
 let previewLoaded: { id: string; context: Promise<WhisperContext> } | null = null;
 
-/** turbo-ko·Qwen3처럼 무거운 모델은 미리 받아쓰기에 직접 쓰지 않고 가벼운 모델로 분리해요. */
+/** turbo-ko처럼 무거운 모델은 미리 받아쓰기에 직접 쓰지 않고 가벼운 모델로 분리해요. */
 const isHeavyModel = (model: SttModel) =>
   model.id !== PREVIEW_MODEL.id && model.engine !== 'sensevoice';
 
@@ -317,11 +311,10 @@ function previewContextFor(main: SttModel): Promise<WhisperContext> | null | und
 /**
  * 받아쓰기 화면을 열 때 모델과 말소리 감지를 미리 띄워 둬요. 녹음 버튼을 누르면 바로 받아써요.
  * 안 쓰면 몇 분 뒤 알아서 닫아요. 못 열면 조용히 넘어가고, 녹음할 때 다시 열면서 알려 줘요.
- * words: 내 단어. Qwen3는 열 때 넣어요.
  */
-export function prewarmStt(model: SttModel, words: string[] = []): void {
+export function prewarmStt(model: SttModel): void {
   if (!isSttAvailable() || !isDownloaded(model)) return;
-  contextFor(model, words).catch(() => {});
+  contextFor(model).catch(() => {});
   previewContextFor(model)?.catch(() => {});
   prepareVad();
   scheduleIdleRelease();
@@ -671,7 +664,7 @@ export async function startDictation(
   }
   clearSession(); // 이어서 받아쓸 녹음이 있으면 화면에서 먼저 물어봐요.
   // 화면에서 미리 열어 뒀으면 그걸 써요. 아니면 녹음하는 동안 열어요.
-  const contextReady = contextFor(model, options.words);
+  const contextReady = contextFor(model);
   contextReady.catch(() => {});
   const previewReady = previewContextFor(model);
   previewReady?.catch(() => {});
@@ -953,11 +946,7 @@ export async function resumeLeftover(
   const durationMs = (leftoverSeconds() ?? 0) * 1000;
   const release = hold();
   try {
-    const transcriber = createTranscriber(
-      contextFor(model, options.words),
-      left.segments,
-      options.words,
-    );
+    const transcriber = createTranscriber(contextFor(model), left.segments, options.words);
     for (const chunk of left.chunks) transcriber.add(Promise.resolve(chunk));
     await transcriber.idle(onProgress);
     clearSession();
@@ -1000,11 +989,10 @@ export function transcribeRecordingJob(
         if (cancelled) return null;
       }
       const sourceFile = denoised?.file ?? recording.file;
-      const highAccuracy =
-        options.highAccuracy ?? (model.id === 'buzzasr-ko' || model.id === 'turbo-ko');
+      const highAccuracy = options.highAccuracy ?? model.id === 'turbo-ko';
       const segments: SttSegment[] = [];
       transcriber = createTranscriber(
-        contextFor(model, options.words),
+        contextFor(model),
         segments,
         options.words,
         undefined,

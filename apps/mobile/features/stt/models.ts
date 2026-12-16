@@ -7,10 +7,9 @@ import { SttError } from './errors';
 // - SenseVoice int8(sherpa-onnx, FunASR 모델 라이선스 1.1): 기본 추천. 비자기회귀 방식이라
 //   CPU에서도 실시간에 가깝게 빨라요. 내 단어 예시(prompt)는 못 쓰지만 긴 회의 실시간 받아쓰기에 유리해요.
 // - whisper-large-v3-turbo 한국어 파인튜닝(whisper.cpp ggml q5_0, Apache-2.0): 한국어 정확도 우선.
-// - BuzzASR 한국어(whisper-large-v3 한국어 파인튜닝 ggml q5_0, MIT): 대화·저음질 최고 정밀(2단계 보정·파일 재전사 추천).
 // - whisper base(whisper.cpp ggml, MIT): 가벼워요. 오래된 폰에서 빠르게 받아쓸 때 써요.
-// 예전에 있던 whisper small, Qwen3-ASR 파일은 RETIRED로 지워서 공간을 돌려줘요.
-export type SttModelId = 'sensevoice' | 'turbo-ko' | 'buzzasr-ko' | 'base';
+// 예전에 있던 whisper small, Qwen3-ASR, BuzzASR 파일은 RETIRED로 지워서 공간을 돌려줘요.
+export type SttModelId = 'sensevoice' | 'turbo-ko' | 'base';
 
 /** 받을 파일 하나 */
 export interface ModelFile {
@@ -29,15 +28,13 @@ export interface ModelPack {
 
 export interface SttModel extends ModelPack {
   id: SttModelId;
-  engine: 'whisper' | 'sensevoice' | 'qwen3';
+  engine: 'whisper' | 'sensevoice';
 }
 
 const WHISPER_URL = 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/';
 // 고친 모델이 올라와도 받는 파일이 바뀌지 않게 커밋으로 고정해요.
 const WHISPER_TURBO_KO_URL =
   'https://huggingface.co/JoaoZaokk/whisper-large-v3-turbo-korean-ggml/resolve/c4f74b15c9d4e7889871c5450327b5fd1f13f059/';
-const BUZZASR_KO_URL =
-  'https://huggingface.co/wavu/buzzasr-korean-ggml/resolve/fa357cc2a65ffbc78170bcfefec0d09438d2e957/';
 const SENSE_VOICE_URL =
   'https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/';
 
@@ -67,19 +64,6 @@ export const MODELS: SttModel[] = [
     ],
   },
   {
-    id: 'buzzasr-ko',
-    engine: 'whisper',
-    label: '최고 정밀 (BuzzASR 한국어)',
-    note: '한국어 대화와 저음질 특화, 정밀 보정 추천, 1.03GB',
-    files: [
-      {
-        name: 'ggml-buzzasr-korean-q5_0.bin',
-        url: `${BUZZASR_KO_URL}ggml-buzzasr-korean-q5_0.bin`,
-        bytes: 1_081_160_367,
-      },
-    ],
-  },
-  {
     id: 'base',
     engine: 'whisper',
     label: '가볍게 (whisper base)',
@@ -90,8 +74,8 @@ export const MODELS: SttModel[] = [
   },
 ];
 
-/** 2단계 정밀 보정에 우선 선택하는 한국어 정밀 모델 순서 */
-export const REFINE_MODEL_IDS: readonly SttModelId[] = ['buzzasr-ko', 'turbo-ko'];
+/** 2단계 정밀 보정에 쓰는 한국어 정밀 모델 */
+export const REFINE_MODEL_IDS: readonly SttModelId[] = ['turbo-ko'];
 
 /** 회색 글을 맡는 가벼운 모델(whisper base) */
 export const PREVIEW_MODEL = MODELS.find((m) => m.id === 'base')!;
@@ -124,6 +108,12 @@ const RETIRED: ModelPack[] = [
       { name: 'Qwen3-ASR-1.7B-Q8_0.gguf', url: '', bytes: 2_165_034_944 },
       { name: 'mmproj-Qwen3-ASR-1.7B-Q8_0.gguf', url: '', bytes: 355_709_344 },
     ],
+  },
+  {
+    // Android CPU에서 turbo-ko보다 몇 배 느리고 메모리도 1GB 넘게 써서 뺐어요.
+    label: 'BuzzASR 한국어',
+    note: '',
+    files: [{ name: 'ggml-buzzasr-korean-q5_0.bin', url: '', bytes: 1_081_160_367 }],
   },
 ];
 
