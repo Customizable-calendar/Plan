@@ -9,6 +9,7 @@ export { parseEvent, toRRule, toSegments, ko } from './rules';
 export type { Assumption, ParsedEvent, ParseOptions, Recurrence, Span, Segment } from './rules';
 export { cardHints, splitPieces } from './extract';
 export { markSpokenBreaks, punctuateSpoken, tidySpokenTitle } from './spoken';
+export { realTimeFactor, scoreTranscript, scoringChars, type TranscriptScore } from './stt-score';
 export { enhanceSpeechPcm, type EnhancePcmOptions } from './audio-enhance';
 export {
   cleanSpokenKorean,
