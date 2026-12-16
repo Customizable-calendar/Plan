@@ -29,12 +29,11 @@
 - **Expo Go에서는 안 돼요.** `whisper.rn`과 녹음(`@fugood/react-native-audio-pcm-stream`)이 네이티브 모듈이에요. EAS 개발 빌드가 있어야 해요(#5). Expo Go에서는 `isSttAvailable()`이 `false`이고 화면에 안내만 나와요. 앱이 죽지는 않아요.
 - **모델은 처음 쓸 때 받아요.** 앱에 넣으면 너무 커서요. 16MB씩 나눠 받아서(HTTP Range) 인터넷이 끊기거나 앱이 꺼지거나 멈춰도 다음에 "이어 받기"로 받은 데부터 받아요(`models.ts`).
 
-  | 모델                                            | 크기   | 쓰임                                                   |
-  | ----------------------------------------------- | ------ | ------------------------------------------------------ |
-  | `sensevoice` (SenseVoice int8, sherpa-onnx)     | 240MB  | 기본 추천. CPU에서도 실시간에 가까운 속도              |
-  | `turbo-ko` (whisper-large-v3-turbo 한국어 q5_0) | 547MB  | 한국어 특화, 속도와 정확도 균형                        |
-  | `buzzasr-ko` (BuzzASR 한국어 whisper q5_0, MIT) | 1.03GB | 한국어 대화와 저음질 특화, 2단계 정밀 보정 최우선 추천 |
-  | `base` (whisper ggml-base-q5_1)                 | 60MB   | 짧은 말, 오래된 폰, 무거운 모델 회색 글                |
+  | 모델                                            | 크기  | 쓰임                                      |
+  | ----------------------------------------------- | ----- | ----------------------------------------- |
+  | `sensevoice` (SenseVoice int8, sherpa-onnx)     | 240MB | 기본 추천. CPU에서도 실시간에 가까운 속도 |
+  | `turbo-ko` (whisper-large-v3-turbo 한국어 q5_0) | 547MB | 한국어 특화, 속도와 정확도 균형           |
+  | `base` (whisper ggml-base-q5_1)                 | 60MB  | 짧은 말, 오래된 폰, 무거운 모델 회색 글   |
 
 - **긴 녹음**: 최대 3시간. 말이 쉬는 곳에서 20~30초 조각으로 잘라(`chunker.ts`) 녹음하는 동안 뒤에서 차례로 받아써요. 그래서 말하는 동안 글이 조각마다 늘어나고, 메모리는 조각 하나(약 1MB)만큼만 써요. 말이 없는 조각은 받아쓰지 않아요(없는 말을 지어내지 않게).
 - **앱이 꺼져도 이어서**: 조각과 받아쓴 글을 기기 `Documents/stt/session/`에 적어 둬요(`session.ts`). 다음에 화면을 열면 "이어서 받아쓰기"가 나와요. 끝내거나 버리면 지워요. 기기 밖으로는 안 나가요.
@@ -61,7 +60,7 @@
 - **SenseVoice int8 (기본 추천, sherpa-onnx)** + **Whisper large-v3-turbo 한국어 파인튜닝 (`q5_0`)**:
   - 기본 모델은 `SenseVoice int8`(240MB, sherpa-onnx)로, 비자기회귀(CTC) 방식이라 Android CPU에서도 실시간에 가깝게 받아쓰고 짧은 조각(3~8초)과 빠른 회색 미리보기(0.8초)로 바로 반응해요.
   - 한국어 정확도가 우선일 때는 `JoaoZaokk/whisper-large-v3-turbo-korean-ggml` `q5_0`(547MB, 커밋 고정)을 선택할 수 있어요. 회색 미리보기는 가벼운 `whisper base`(60MB)가 맡아요.
-  - 예전 whisper small, Qwen3-ASR 파일은 처음 모델 목록을 볼 때 지워서 공간을 돌려줘요(`removeRetiredModels`).
+  - 예전 whisper small, Qwen3-ASR, BuzzASR 파일은 처음 모델 목록을 볼 때 지워서 공간을 돌려줘요(`removeRetiredModels`).
   - Silero VAD(`vad.ts`)는 내부 ggml 스케줄러 동시 접근 충돌을 막기 위해 모든 호출을 직렬화해요.
 - **받아쓴 글 다듬기**: 기본 양식에 "받아쓴 글 다듬기"를 넣었어요. 받아쓴 글만 팀 AI로 보내서 잘못 알아들은 글자, 띄어쓰기, 부호만 고쳐요(LocalSTT도 LLM 후보정을 권해요).
 - **화자 구분 (새 APK, Android)**: 받아쓴 뒤 "화자 나누기"를 누르거나 "끝나면 자동 화자 나누기"를 켜 두면 녹음 원본으로 누가 말했는지 나눠서 "화자 1: …" 줄로 보여 줘요(`speakers.ts`, `SpeakerSplit.tsx`). pyannote 분할 3.0(MIT) + 3D-Speaker ERes2Net(Apache-2.0) 모델(45MB)을 처음 쓸 때 받아요. 15분이 넘는 긴 녹음(최대 3시간)은 30초씩 겹치는 15분 창으로 나눠 분석한 뒤 `mergeSpeakerTurnWindows`로 화자 번호를 이어 붙여요. 잡음 제거가 켜져 있으면 GTCRN 전처리된 소리를 써요. 화자 시트에서 같은 사람을 하나로 합치거나(`mergeSpeakerIds`), 문장을 길게 눌러 개별 줄의 화자를 바꿀 수 있어요.

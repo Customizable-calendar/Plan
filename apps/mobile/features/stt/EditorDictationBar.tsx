@@ -22,7 +22,7 @@ const clock = (s: number) => {
 
 /** 편집기 인라인 받아쓰기에 가장 적합한 다운로드 완료 모델을 골라요(실시간 속도 우선). */
 function pickQuickModel(): SttModel | undefined {
-  const priority = ['sensevoice', 'base', 'turbo-ko', 'buzzasr-ko'] as const;
+  const priority = ['sensevoice', 'base', 'turbo-ko'] as const;
   for (const id of priority) {
     const m = MODELS.find((row) => row.id === id);
     if (m && isDownloaded(m)) return m;
@@ -123,7 +123,7 @@ function ActiveDictationBar({
       .then((prefs) => {
         if (!alive) return;
         setWords(prefs.added);
-        prewarmStt(model, prefs.added);
+        prewarmStt(model);
       })
       .catch(() => {
         if (alive) prewarmStt(model);
