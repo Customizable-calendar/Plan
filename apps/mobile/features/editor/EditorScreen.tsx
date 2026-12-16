@@ -1,4 +1,4 @@
-import type { CalendarEvent, Document, Template } from '@noteapp/shared';
+import { type CalendarEvent, type Document, normalizeHashtagList, type Template } from '@noteapp/shared';
 import { Icon, palette, SaveStatus, Text } from '@noteapp/ui';
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import {
@@ -27,7 +27,13 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import {
+  buildCorpusFrequency,
+  cleanDocumentBodyExcerpt,
+  extractDocumentAutoHashtags,
+} from '@/features/calendar';
 import { EditorDictationBar, isSttAvailable } from '@/features/stt';
+import { listTagCategories } from '@/lib/tag-categories';
 
 import {
   fileUrl,
@@ -103,8 +109,10 @@ export function EditorScreen() {
   const [fieldTarget, setFieldTarget] = useState<FieldTarget | null>(null);
   // 내보내기 시트 (.md 파일, 폴더 저장, 블로그용 글, 텍스트 공유)
   const [exporting, setExporting] = useState(false);
-  // 문서 해시태그 편집 시트
+  // 문서 해시태그 편집 시트 및 자동추출 상태
   const [tagging, setTagging] = useState(false);
+  const [autoTagging, setAutoTagging] = useState(false);
+  const [tagNotice, setTagNotice] = useState<string | null>(null);
   // 학습일지면 같은 양식으로 쓴 일지들 (번호, D-day, 복습할 일지를 찾는 데 써요)
   const [studyDocs, setStudyDocs] = useState<Document[]>([]);
   const bodyRef = useRef<TextInputInstance>(null);
@@ -241,6 +249,62 @@ export function EditorScreen() {
     await saveDocument(doc);
     setDirty(true);
     setSavedAt(new Date());
+  }
+
+  /** 로컬 규칙(제목, 마크다운 본문, 선호 태그, 코퍼스 빈도)으로 해시태그를 추출해 DB에 반영해요. */
+  async function handleAutoExtractTags(): Promise<string> {
+    if (!doc || autoTagging) return '';
+    setAutoTagging(true);
+    setTagNotice(null);
+    try {
+      const [categories, allDocs] = await Promise.all([
+        listTagCategories().catch(() => []),
+        listEditedDocuments().catch(() => []),
+      ]);
+      const preferredTags = normalizeHashtagList(categories.flatMap((c) => c.tags));
+      const corpusFreq = buildCorpusFrequency(
+        allDocs.map((d) => ({
+          title: `${d.title} ${cleanDocumentBodyExcerpt(d.body, 320)}`,
+          tags: d.tags,
+        })),
+      );
+      const result = extractDocumentAutoHashtags(doc, {
+        templateTags: template?.tags,
+        preferredTags,
+        corpusFreq,
+      });
+      const nextTags = normalizeHashtagList(result.mergedTags);
+      const currentSet = new Set(normalizeHashtagList(doc.tags));
+      const added = nextTags.filter((tag) => !currentSet.has(tag));
+
+      if (added.length > 0) {
+        const updatedDoc: Document = {
+          ...doc,
+          tags: nextTags,
+          updatedAt: new Date().toISOString(),
+        };
+        setDoc(updatedDoc);
+        await saveDocument(updatedDoc);
+        setDirty(false);
+        setSavedAt(new Date());
+        const message = `해시태그 ${added.length}개를 자동 추출해 저장했어요`;
+        setTagNotice(message);
+        return message;
+      }
+
+      const message =
+        result.extractedTags.length === 0
+          ? '제목이나 본문 내용이 부족해 해시태그를 추출하지 못했어요'
+          : '이미 적절한 해시태그가 모두 반영되어 있어요';
+      setTagNotice(message);
+      return message;
+    } catch {
+      const message = '해시태그 자동추출 중 오류가 발생했어요';
+      setTagNotice(message);
+      return message;
+    } finally {
+      setAutoTagging(false);
+    }
   }
 
   function format(kind: LineFormat) {
@@ -512,7 +576,25 @@ export function EditorScreen() {
               {doc.tags && doc.tags.length > 0 ? '태그 편집' : '태그 추가'}
             </Text>
           </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="해시태그 자동추출"
+            accessibilityState={{ disabled: autoTagging }}
+            disabled={autoTagging}
+            onPress={() => void handleAutoExtractTags()}
+            className="flex-row items-center gap-1 rounded-full border border-primary/30 bg-primary-soft px-2.5 py-0.5 active:opacity-80"
+          >
+            <Icon as={SparklesIcon} size={12} className="text-primary-soft-foreground" />
+            <Text className="text-xs font-semibold text-primary-soft-foreground">
+              {autoTagging ? '추출 중' : '해시태그 자동추출'}
+            </Text>
+          </Pressable>
         </View>
+        {tagNotice ? (
+          <Text accessibilityLiveRegion="polite" className="text-xs font-medium text-primary">
+            {tagNotice}
+          </Text>
+        ) : null}
         <View className="my-1 h-px bg-border" />
         {previewing ? (
           <Preview
@@ -627,7 +709,12 @@ export function EditorScreen() {
         visible={tagging}
         tags={doc.tags ?? []}
         template={template}
-        onChange={(nextTags) => edit({ tags: nextTags })}
+        onChange={(nextTags) => {
+          setTagNotice(null);
+          edit({ tags: nextTags });
+        }}
+        onAutoExtract={handleAutoExtractTags}
+        autoExtracting={autoTagging}
         onClose={() => setTagging(false)}
       />
       <FieldSheet target={fieldTarget} onDone={fillField} onClose={() => setFieldTarget(null)} />

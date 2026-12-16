@@ -1077,3 +1077,41 @@ export function layoutHashtagGraph(
   });
   return { nodes: positionedNodes, edges: positionedEdges, clusters, totalCount, hiddenCount };
 }
+
+export type NodePositionMap = Readonly<Record<string, { x: number; y: number }>>;
+
+/** 사용자가 드래그해 옮긴 노드 좌표를 경계 안으로 보정하고, 연결선 끝점 좌표를 함께 다시 계산해요. */
+export function applyNodePositionOverrides(
+  nodes: readonly PositionedTagNode[],
+  edges: readonly PositionedTagEdge[],
+  overrides: NodePositionMap,
+  width: number,
+  height: number,
+): { nodes: PositionedTagNode[]; edges: PositionedTagEdge[] } {
+  const overrideKeys = Object.keys(overrides);
+  if (overrideKeys.length === 0) {
+    return { nodes: [...nodes], edges: [...edges] };
+  }
+
+  const nextNodes = nodes.map((node) => {
+    const custom = overrides[node.tag];
+    if (!custom) return node;
+    const padX = Math.min(width / 2, Math.max(48, node.labelWidth / 2 + 12));
+    const padY = Math.min(height / 2, Math.max(44, node.radius + 26));
+    const x =
+      width > 0 ? Math.max(padX, Math.min(width - padX, custom.x)) : custom.x;
+    const y =
+      height > 0 ? Math.max(padY, Math.min(height - padY, custom.y)) : custom.y;
+    return { ...node, x, y };
+  });
+
+  const nodeMap = new Map(nextNodes.map((n) => [n.tag, n]));
+  const nextEdges = edges.map((edge) => {
+    const s = nodeMap.get(edge.source);
+    const t = nodeMap.get(edge.target);
+    if (!s || !t) return edge;
+    return { ...edge, x1: s.x, y1: s.y, x2: t.x, y2: t.y };
+  });
+
+  return { nodes: nextNodes, edges: nextEdges };
+}

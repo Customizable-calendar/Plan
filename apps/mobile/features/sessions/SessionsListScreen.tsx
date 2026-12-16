@@ -1,4 +1,4 @@
-import type { Session, Template, TemplateCategory } from '@noteapp/shared';
+import { normalizeHashtagList, type Session, type Template, type TemplateCategory } from '@noteapp/shared';
 import { DaySectionTitle, Icon, palette, ScrollChips, Text, TreeRow } from '@noteapp/ui';
 import { router, Stack, useFocusEffect } from 'expo-router';
 import {
@@ -10,6 +10,7 @@ import {
   HashIcon,
   PlusIcon,
   SearchIcon,
+  SparklesIcon,
   Trash2Icon,
   XIcon,
 } from 'lucide-react-native';
@@ -17,9 +18,16 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Pressable, ScrollView, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { HashtagGraphSheet, useCalendar } from '@/features/calendar';
+import {
+  buildCorpusFrequency,
+  cleanDocumentBodyExcerpt,
+  extractDocumentAutoHashtags,
+  HashtagGraphSheet,
+  useCalendar,
+} from '@/features/calendar';
 import { useDataContextVersion } from '@/lib/local-first';
 import { importMarkdownFiles } from '@/lib/markdown-io';
+import { listTagCategories } from '@/lib/tag-categories';
 
 import { ConfirmDialog } from './ConfirmDialog';
 import {
@@ -29,6 +37,7 @@ import {
   listDraftSessions,
   listTemplates,
   removeDraftSession,
+  saveDocumentTags,
 } from './data';
 import { shortDate } from './format';
 import { GROUPS, groupOf } from './groups';
@@ -62,6 +71,7 @@ export function SessionsListScreen() {
   const [actionTarget, setActionTarget] = useState<DocumentItem | null>(null);
   const [deleting, setDeleting] = useState<DocumentItem | null>(null);
   const [importing, setImporting] = useState(false);
+  const [autoExtracting, setAutoExtracting] = useState(false);
   const [batchExporting, setBatchExporting] = useState(false);
   const [showHashtags, setShowHashtags] = useState(false);
   const [mdNotice, setMdNotice] = useState<{ text: string; tone: 'ok' | 'error' } | null>(null);
@@ -220,6 +230,69 @@ export function SessionsListScreen() {
     }
   };
 
+  /** 보이는 세션 글에서 로컬 규칙으로 해시태그를 자동 추출해 DB(docs_documents.tags)에 저장해요. */
+  const handleAutoExtractSessionTags = async () => {
+    const targets = visibleItems ?? [];
+    if (autoExtracting || targets.length === 0) return;
+    setAutoExtracting(true);
+    setMdNotice(null);
+    try {
+      const categories = await listTagCategories().catch(() => []);
+      const preferredTags = normalizeHashtagList(categories.flatMap((c) => c.tags));
+      const corpusFreq = buildCorpusFrequency(
+        (items ?? targets).map(({ document }) => ({
+          title: `${document.title} ${cleanDocumentBodyExcerpt(document.body, 320)}`,
+          tags: document.tags,
+        })),
+      );
+      let updatedCount = 0;
+      let totalAdded = 0;
+      let anyExtracted = false;
+
+      for (const { document, template } of targets) {
+        const result = extractDocumentAutoHashtags(document, {
+          templateTags: template?.tags,
+          preferredTags,
+          corpusFreq,
+        });
+        if (result.extractedTags.length > 0) anyExtracted = true;
+        const nextTags = normalizeHashtagList(result.mergedTags);
+        const currentSet = new Set(normalizeHashtagList(document.tags));
+        const added = nextTags.filter((tag) => !currentSet.has(tag));
+        if (added.length > 0) {
+          await saveDocumentTags(document, nextTags);
+          updatedCount += 1;
+          totalAdded += added.length;
+        }
+      }
+
+      if (updatedCount > 0) {
+        setReload((n) => n + 1);
+        setMdNotice({
+          text: `세션 문서 ${updatedCount}건에 해시태그 ${totalAdded}개를 자동 추출해 저장했어요.`,
+          tone: 'ok',
+        });
+      } else if (!anyExtracted) {
+        setMdNotice({
+          text: '제목이나 본문 내용이 부족해 추출할 해시태그가 없어요.',
+          tone: 'error',
+        });
+      } else {
+        setMdNotice({
+          text: '모든 세션 문서에 이미 적절한 해시태그가 반영되어 있어요.',
+          tone: 'ok',
+        });
+      }
+    } catch {
+      setMdNotice({
+        text: '세션 해시태그 자동추출에 실패했어요. 잠시 후 다시 해 볼까요?',
+        tone: 'error',
+      });
+    } finally {
+      setAutoExtracting(false);
+    }
+  };
+
   return (
     <View className="flex-1 bg-background">
       <Stack.Screen
@@ -352,7 +425,22 @@ export function SessionsListScreen() {
           </Text>
         ) : (
           <View>
-            <DaySectionTitle label="자료함" count={visibleItems.length} />
+            <View className="flex-row items-center justify-between gap-2">
+              <DaySectionTitle label="자료함" count={visibleItems.length} />
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="해시태그 자동추출"
+                accessibilityState={{ disabled: autoExtracting }}
+                disabled={autoExtracting}
+                onPress={() => void handleAutoExtractSessionTags()}
+                className="flex-row items-center gap-1 rounded-full border border-primary/30 bg-primary-soft px-3 py-1 active:opacity-80"
+              >
+                <Icon as={SparklesIcon} size={13} className="text-primary-soft-foreground" />
+                <Text className="text-xs font-semibold text-primary-soft-foreground">
+                  {autoExtracting ? '추출 중' : '해시태그 자동추출'}
+                </Text>
+              </Pressable>
+            </View>
             {groups.map((group) => (
               <FolderTree
                 key={group.id}

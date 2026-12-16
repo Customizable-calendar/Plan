@@ -1057,3 +1057,109 @@ export function extractAutoHashtags(title: string, options: AutoTagOptions = {})
 
   return result;
 }
+
+/** 마크다운 기호, 코드 블록, URL과 파일 참조를 걷어내고 본문에서 자동 해시태그 추출용 텍스트를 정리해요. */
+export function cleanDocumentBodyExcerpt(body: string, limit = 600): string {
+  return body
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/https?:\/\/\S+/g, ' ')
+    .replace(/\bfile:[A-Za-z0-9_-]+\b/g, ' ')
+    .replace(/^\s*#{1,6}\s+/gm, '')
+    .replace(/^\s*[-*+]\s+(?:\[[ xX]\]\s+)?/gm, '')
+    .replace(/[*_`>~|]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, limit);
+}
+
+export interface DocumentAutoTagOptions {
+  templateTags?: readonly string[];
+  preferredTags?: readonly string[];
+  corpusFreq?: ReadonlyMap<string, number>;
+  level?: TagExtractionLevel;
+  maxTags?: number;
+}
+
+export interface DocumentAutoTagResult {
+  extractedTags: string[];
+  addedTags: string[];
+  mergedTags: string[];
+}
+
+/**
+ * 세션 문서의 제목과 마크다운 본문에서 로컬 규칙 기반으로 적절한 해시태그를 추출하고 기존 태그와 병합해요.
+ * - 본문의 인라인 `#태그`와 정리된 본문 요약 키워드(RAKE + 선호 태그 + 코퍼스 빈도 + 도메인 패싯)를 결합해요.
+ * - 추출 결과가 2개 미만이면 양식 기본 태그(`templateTags`)로 보조해요.
+ */
+export function extractDocumentAutoHashtags(
+  doc: { title: string; body: string; tags?: readonly string[] },
+  options: DocumentAutoTagOptions = {},
+): DocumentAutoTagResult {
+  const maxTags = Math.max(1, options.maxTags ?? 5);
+  const inlineTags = [
+    ...stripInlineHashtags(doc.title).tags,
+    ...stripInlineHashtags(doc.body.slice(0, 1600)).tags,
+  ];
+  const excerpt = cleanDocumentBodyExcerpt(doc.body, 800);
+  const combinedSource = excerpt ? `${doc.title} ${excerpt}`.trim() : doc.title.trim();
+
+  const autoTags = combinedSource
+    ? extractAutoHashtags(combinedSource, {
+        level: options.level ?? 3,
+        maxTags,
+        preferredTags: options.preferredTags,
+        corpusFreq: options.corpusFreq,
+      })
+    : [];
+
+  const candidatePool: string[] = [];
+  const candidateSeen = new Set<string>();
+  const pushCandidate = (rawTag: string) => {
+    const normalized = normalizeHashtag(rawTag);
+    if (!normalized || candidateSeen.has(normalized)) return;
+    candidateSeen.add(normalized);
+    candidatePool.push(normalized);
+  };
+
+  for (const tag of inlineTags) pushCandidate(tag);
+  for (const tag of autoTags) {
+    if (candidatePool.length >= maxTags) break;
+    pushCandidate(tag);
+  }
+  if (candidatePool.length < 2 && options.templateTags?.length) {
+    for (const tag of options.templateTags) {
+      if (candidatePool.length >= maxTags) break;
+      pushCandidate(tag);
+    }
+  }
+
+  const extractedTags = candidatePool.slice(0, maxTags);
+  const mergedTags: string[] = [];
+  const mergedKeys = new Set<string>();
+  const dedupKey = (tag: string) => normalizeHashtag(tag) || tag.trim().toLowerCase();
+
+  for (const raw of doc.tags ?? []) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const formatted = trimmed.startsWith('#') ? trimmed : `#${trimmed}`;
+    const key = dedupKey(formatted);
+    if (!mergedKeys.has(key)) {
+      mergedKeys.add(key);
+      mergedTags.push(formatted);
+    }
+  }
+
+  const addedTags: string[] = [];
+  for (const tag of extractedTags) {
+    const key = dedupKey(tag);
+    if (!mergedKeys.has(key)) {
+      mergedKeys.add(key);
+      mergedTags.push(tag);
+      addedTags.push(tag);
+    }
+  }
+
+  return { extractedTags, addedTags, mergedTags };
+}

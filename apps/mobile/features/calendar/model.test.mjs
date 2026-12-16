@@ -4,8 +4,10 @@ import test from 'node:test';
 
 import {
   buildCorpusFrequency,
+  cleanDocumentBodyExcerpt,
   DEFAULT_TAG_EXTRACTION_LEVEL,
   extractAutoHashtags,
+  extractDocumentAutoHashtags,
   normalizeHashtag,
   stripInlineHashtags,
 } from './autoTags.ts';
@@ -32,6 +34,7 @@ import {
   inferRemainingMinutes,
 } from './executionIntelligence.ts';
 import {
+  applyNodePositionOverrides,
   buildHashtagEdges,
   buildHashtagGraph,
   centerCameraOnNode,
@@ -1782,4 +1785,93 @@ test('suggestSlotsAcrossDays는 다른 날짜의 전체 일정 태그 코퍼스�
   const topHour = Number(timeLabel(slots[0].startAt).slice(0, 2));
   assert(topHour >= 9 && topHour <= 12);
   assert(slots[0].matchedTags?.includes('#백엔드'));
+});
+
+test('extractDocumentAutoHashtags extracts local document tags and merges without duplicates', () => {
+  const cleaned = cleanDocumentBodyExcerpt(
+    '## 주간 회의록\n- [x] API 설계 확정\n- [ ] 테스트 코드 작성 #회의',
+    80,
+  );
+  assert.equal(cleaned.includes('##'), false);
+  assert.equal(cleaned.includes('[x]'), false);
+  assert(cleaned.includes('주간 회의록'));
+
+  const result = extractDocumentAutoHashtags(
+    {
+      title: '백엔드 API 설계 회의록',
+      body: '세션 인증 미들웨어와 API 응답 스키마를 정리하고 테스트 케이스를 작성했다.',
+      tags: ['#회의'],
+    },
+    {
+      corpusFrequency: buildCorpusFrequency([
+        { title: '이전 세션', body: 'API 설계 문서' },
+      ]),
+    },
+  );
+
+  assert(result.extractedTags.length > 0);
+  assert(result.mergedTags.includes('#회의'));
+  assert.equal(new Set(result.mergedTags).size, result.mergedTags.length);
+  assert.equal(
+    result.addedTags.every((tag) => !['#회의'].includes(tag) && result.mergedTags.includes(tag)),
+    true,
+  );
+
+  const emptyResult = extractDocumentAutoHashtags({
+    title: '',
+    body: '',
+    tags: ['#기존태그'],
+  });
+  assert.deepEqual(emptyResult.extractedTags, []);
+  assert.deepEqual(emptyResult.addedTags, []);
+  assert.deepEqual(emptyResult.mergedTags, ['#기존태그']);
+});
+
+test('applyNodePositionOverrides moves dragged hashtag nodes, clamps bounds, and updates edge geometry', () => {
+  const graph = buildHashtagGraph([
+    { id: 'doc-1', kind: 'document', title: '아키텍처 메모', tags: ['#개발', '#설계'] },
+    { id: 'doc-2', kind: 'document', title: 'API 리뷰', tags: ['#설계', '#리뷰'] },
+  ]);
+  const layout = layoutHashtagGraph(graph, 400, 320);
+  const devNode = layout.nodes.find((n) => n.tag === '#개발');
+  const designNode = layout.nodes.find((n) => n.tag === '#설계');
+  assert(devNode && designNode);
+
+  const updated = applyNodePositionOverrides(
+    layout.nodes,
+    layout.edges,
+    {
+      '#개발': { x: 450, y: -20 },
+    },
+    400,
+    320,
+  );
+
+  const movedDev = updated.nodes.find((n) => n.tag === '#개발');
+  const untouchedDesign = updated.nodes.find((n) => n.tag === '#설계');
+  assert(movedDev && untouchedDesign);
+
+  // Clamped within canvas padding
+  assert.equal(movedDev.x <= 400 - 28, true);
+  assert.equal(movedDev.y >= 28, true);
+  assert.equal(untouchedDesign.x, designNode.x);
+  assert.equal(untouchedDesign.y, designNode.y);
+
+  const edge = updated.edges.find(
+    (e) =>
+      (e.source === '#개발' && e.target === '#설계') ||
+      (e.source === '#설계' && e.target === '#개발'),
+  );
+  assert(edge);
+  if (edge.source === '#개발') {
+    assert.equal(edge.x1, movedDev.x);
+    assert.equal(edge.y1, movedDev.y);
+    assert.equal(edge.x2, untouchedDesign.x);
+    assert.equal(edge.y2, untouchedDesign.y);
+  } else {
+    assert.equal(edge.x1, untouchedDesign.x);
+    assert.equal(edge.y1, untouchedDesign.y);
+    assert.equal(edge.x2, movedDev.x);
+    assert.equal(edge.y2, movedDev.y);
+  }
 });

@@ -1,5 +1,6 @@
 import {
   type Document,
+  normalizeHashtagList,
   type Session,
   type SessionSource,
   type Template,
@@ -11,6 +12,7 @@ import { fromFixture } from '@/lib/data-source';
 import {
   listAllDocuments,
   listSessions,
+  putDocument,
   putSession,
   removeDocument,
   removeSession,
@@ -61,6 +63,21 @@ export interface DocumentFilter {
 /** 문서를 지워요. 목록과 홈 최근 문서에서 빠져요(로그인했으면 계정에서도). */
 export async function deleteDocument(id: string): Promise<void> {
   await removeDocument(id);
+}
+
+/** 세션 문서의 해시태그를 정규화해 로컬/계정 DB(`docs_documents.tags`)에 반영해요. */
+export async function saveDocumentTags(
+  document: Document,
+  tags: readonly string[],
+): Promise<Document> {
+  const nextTags = normalizeHashtagList(tags);
+  const updated: Document = { ...document };
+  if (nextTags.length > 0) {
+    updated.tags = nextTags;
+  } else {
+    delete updated.tags;
+  }
+  return putDocument(updated);
 }
 
 /** 작성한 문서 목록. 최근에 고친 문서가 위로 와요. 이번에 편집기에서 고친 문서도 합쳐요. */
