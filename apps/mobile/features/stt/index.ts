@@ -3,6 +3,7 @@ import { isTestBuild } from '@/features/cards';
 import { defineFeature } from '@/lib/feature';
 
 export { SttScreen } from './SttScreen';
+export { BenchScreen } from './BenchScreen';
 
 // 편집기(A) 녹음 버튼 같은 데서 받아쓰기를 붙일 때 써요(README).
 export { EditorDictationBar, type EditorDictationBarProps } from './EditorDictationBar';
@@ -37,5 +38,9 @@ export const feature = defineFeature({
         ],
       }
     : {}),
-  screens: [{ route: 'stt', title: '받아쓰기' }],
+  screens: [
+    { route: 'stt', title: '받아쓰기' },
+    // 개발 메뉴에서만 열어요. 정답 글이 있는 녹음으로 모델별 오류율·속도를 재요.
+    { route: 'stt-bench', title: '받아쓰기 점수판' },
+  ],
 });
