@@ -11,7 +11,7 @@ import {
   type ChipItem,
 } from '@noteapp/ui';
 import { SparklesIcon } from 'lucide-react-native';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Modal, Pressable, ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -28,6 +28,7 @@ import { useExecutionRecords } from './executionStore';
 import {
   busyHoursOnDay,
   dayKey,
+  formatTimeRangeLabel,
   overlaps,
   shiftDay,
   splitTitleAndTags,
@@ -51,9 +52,11 @@ function formatDurationLabel(minutes: number): string {
 }
 
 function formatDayPill(day: string, today: string, tomorrow: string): string {
+  if (!day) return '날짜 미정';
   if (day === today) return '오늘';
   if (day === tomorrow) return '내일';
   const parsed = new Date(`${day}T00:00:00+09:00`);
+  if (!Number.isFinite(parsed.getTime())) return day;
   const weekday = parsed.toLocaleDateString('ko-KR', {
     timeZone: 'Asia/Seoul',
     weekday: 'short',
@@ -76,8 +79,18 @@ export function TimeCandidates({
   const { events, tasks } = useCalendar();
   const executionRecords = useExecutionRecords();
   const [openedAt] = useState(() => Date.now());
-  const today = dayKey(new Date(openedAt));
-  const tomorrow = shiftDay(today, 1);
+  const [nowMs, setNowMs] = useState(() => openedAt);
+
+  // 시트를 열어 둔 채 정각·30분 경계가 지나도 만료된 시간 후보를 즉시 걸러내요.
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setNowMs(Date.now());
+    }, 30000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const today = useMemo(() => dayKey(new Date(nowMs)), [nowMs]);
+  const tomorrow = useMemo(() => shiftDay(today, 1), [today]);
   const weekDays = useMemo(
     () => Array.from({ length: 7 }, (_, idx) => shiftDay(today, idx)),
     [today],
@@ -214,7 +227,7 @@ export function TimeCandidates({
     () =>
       suggestSlotsAcrossDays(targetDays, events, tasks, {
         dueAt: task.dueAt,
-        now: openedAt,
+        now: nowMs,
         durationMinutes,
         limit: scope === 'week' ? 6 : 4,
         excludeTaskId: task.id,
@@ -230,7 +243,7 @@ export function TimeCandidates({
       durationMinutes,
       events,
       itemTagsById,
-      openedAt,
+      nowMs,
       preferenceBonus,
       scope,
       tagSimilarity,
@@ -277,7 +290,7 @@ export function TimeCandidates({
     const midnight = Date.parse(`${slotDay}T00:00:00+09:00`);
     const fromMs = midnight + hour * 3600000;
     const toMs = fromMs + durationMinutes * 60000;
-    if (fromMs < openedAt) return undefined;
+    if (!Number.isFinite(fromMs) || fromMs < nowMs) return undefined;
     const startAt = new Date(fromMs).toISOString();
     const endAt = new Date(toMs).toISOString();
     if (busyIntervals.some((item) => overlaps(startAt, endAt, item.startAt, item.endAt))) {
@@ -293,6 +306,7 @@ export function TimeCandidates({
   };
 
   const selectScope = (nextScope: RangeScope) => {
+    setNowMs(Date.now());
     setScope(nextScope);
     setSelectedStartAt(undefined);
     setManualSlot(undefined);
@@ -303,6 +317,7 @@ export function TimeCandidates({
   };
 
   const selectDuration = (nextMinutes: number) => {
+    setNowMs(Date.now());
     setDurationMinutes(nextMinutes);
     setSelectedStartAt(undefined);
     setManualSlot(undefined);
@@ -311,6 +326,14 @@ export function TimeCandidates({
 
   const handleSave = async () => {
     if (!effectiveCandidate || saving) return;
+    const currentNow = Date.now();
+    if (Date.parse(effectiveCandidate.startAt) < currentNow) {
+      setNowMs(currentNow);
+      setSelectedStartAt(undefined);
+      setManualSlot(undefined);
+      setError('선택한 시작 시각이 이미 지났어요. 갱신된 후보에서 다시 골라 주세요.');
+      return;
+    }
     setSaving(true);
     setError('');
     try {
@@ -322,6 +345,7 @@ export function TimeCandidates({
       });
       onClose();
     } catch (err) {
+      setNowMs(Date.now());
       setError(err instanceof Error ? err.message : '시간을 저장하지 못했어요.');
     } finally {
       setSaving(false);
@@ -342,19 +366,23 @@ export function TimeCandidates({
     }
   };
 
-  const selectedDayForBar = effectiveCandidate ? dayKey(effectiveCandidate.startAt) : undefined;
+  const selectedDayForBar = effectiveCandidate
+    ? dayKey(effectiveCandidate.startAt) || undefined
+    : undefined;
   const dueMs = task.dueAt ? Date.parse(task.dueAt) : undefined;
   const isPastDueSelection =
     Boolean(dueMs && effectiveCandidate) && Date.parse(effectiveCandidate!.endAt) > dueMs!;
 
   const metaParts: string[] = [formatDurationLabel(durationMinutes)];
-  if (task.startAt && task.endAt) {
-    metaParts.push(
-      `현재 ${formatDayPill(dayKey(task.startAt), today, tomorrow)} ${timeLabel(task.startAt)} ~ ${timeLabel(task.endAt)}`,
-    );
+  const currentTaskDay = task.startAt ? dayKey(task.startAt) : '';
+  const currentTaskRange = formatTimeRangeLabel(task.startAt, task.endAt);
+  if (currentTaskDay && currentTaskRange) {
+    metaParts.push(`현재 ${formatDayPill(currentTaskDay, today, tomorrow)} ${currentTaskRange}`);
   }
-  if (task.dueAt) {
-    metaParts.push(`마감 ${dayKey(task.dueAt).slice(5)} ${timeLabel(task.dueAt)}`);
+  const currentDueDay = task.dueAt ? dayKey(task.dueAt) : '';
+  if (currentDueDay) {
+    const currentDueTime = task.dueAt ? timeLabel(task.dueAt) : '';
+    metaParts.push(`마감 ${currentDueDay.slice(5)}${currentDueTime ? ` ${currentDueTime}` : ''}`);
   }
 
   const scopeChips: ChipItem[] = [
@@ -367,10 +395,16 @@ export function TimeCandidates({
     { key: 'manual', label: '직접 고르기' },
   ];
 
+  const effectiveRange = effectiveCandidate
+    ? formatTimeRangeLabel(effectiveCandidate.startAt, effectiveCandidate.endAt)
+    : '';
+  const effectiveDay = effectiveCandidate
+    ? effectiveCandidate.day ?? dayKey(effectiveCandidate.startAt)
+    : '';
   const primaryLabel = saving
     ? '저장 중'
     : effectiveCandidate
-      ? `${formatDayPill(dayKey(effectiveCandidate.startAt), today, tomorrow)} ${timeLabel(effectiveCandidate.startAt)} ~ ${timeLabel(effectiveCandidate.endAt)}에 저장`
+      ? `${formatDayPill(effectiveDay, today, tomorrow)} ${effectiveRange}에 저장`
       : '시간을 먼저 골라 주세요';
 
   const inspectDayType = getSeoulDayType(inspectDay);
@@ -424,6 +458,7 @@ export function TimeCandidates({
                 items={scopeChips}
                 active={mode === 'manual' ? 'manual' : scope}
                 onChange={(nextKey) => {
+                  setNowMs(Date.now());
                   if (nextKey === 'manual') {
                     setMode('manual');
                     setError('');
@@ -520,6 +555,7 @@ export function TimeCandidates({
                   <Pressable
                     accessibilityRole="button"
                     onPress={() => {
+                      setNowMs(Date.now());
                       setMode('manual');
                       setError('');
                     }}
@@ -603,10 +639,11 @@ export function TimeCandidates({
                   <View accessibilityLabel="시간 후보 목록" className="gap-2">
                     {candidates.map((slot) => {
                       const slotDay = slot.day ?? dayKey(slot.startAt);
+                      const slotRange = formatTimeRangeLabel(slot.startAt, slot.endAt);
                       const timeText =
                         scope === 'week'
-                          ? `${formatDayPill(slotDay, today, tomorrow)} ${timeLabel(slot.startAt)} ~ ${timeLabel(slot.endAt)}`
-                          : `${timeLabel(slot.startAt)} ~ ${timeLabel(slot.endAt)}`;
+                          ? `${formatDayPill(slotDay, today, tomorrow)} ${slotRange}`
+                          : slotRange;
                       const fit = slot.fit ?? 'ok';
                       const score = slot.score ?? (fit === 'good' ? 92 : fit === 'ok' ? 78 : 62);
                       return (
@@ -636,6 +673,7 @@ export function TimeCandidates({
                   <Pressable
                     accessibilityRole="button"
                     onPress={() => {
+                      setNowMs(Date.now());
                       setMode('recommend');
                       setError('');
                     }}

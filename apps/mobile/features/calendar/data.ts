@@ -24,6 +24,7 @@ import {
   validateCalendarEventInput,
 } from './model';
 import {
+  clearItemManualTags,
   hydrateDbTagsBatch,
   loadHiddenTagStore,
   registerCalendarTagPersister,
@@ -450,6 +451,7 @@ export async function deleteCalendarEvent(id: string): Promise<void> {
   const wasLoading = invalidateInFlightLoad();
   if (!isDevDummyMode()) await eventTable.remove([id]);
   const events = state.events.filter((item) => item.id !== id);
+  await clearItemManualTags(id, { syncDb: false });
   updateCalendarTagCorpus([...events, ...state.tasks]);
   publish({
     ...state,

@@ -21,7 +21,9 @@ const TAG_EXTRACT_RE = /(?:^|[^\p{L}\p{M}\p{N}_/#.-])#([\p{L}\p{N}][\p{L}\p{M}\p
 const TAG_STRIP_RE = /(?:^|\s+)#([\p{L}\p{N}][\p{L}\p{M}\p{N}_-]*)/gu;
 
 export function dayKey(value: string | Date): string {
-  const parts = DAY_FORMATTER.formatToParts(new Date(value));
+  const date = value instanceof Date ? value : new Date(value);
+  if (!Number.isFinite(date.getTime())) return '';
+  const parts = DAY_FORMATTER.formatToParts(date);
   return ['year', 'month', 'day'].map((key) => parts.find((p) => p.type === key)?.value).join('-');
 }
 
@@ -44,7 +46,18 @@ export function weekDays(day: string): string[] {
 }
 
 export function timeLabel(value: string): string {
-  return TIME_FORMATTER.format(new Date(value));
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return '';
+  return TIME_FORMATTER.format(date);
+}
+
+/** 유효한 시작·종료 ISO 시각을 서울 기준 시간 범위 문자열로 바꿔요. */
+export function formatTimeRangeLabel(startAt?: string, endAt?: string): string {
+  if (!startAt) return '';
+  const start = timeLabel(startAt);
+  if (!start) return '';
+  const end = endAt ? timeLabel(endAt) : '';
+  return end ? `${start} ~ ${end}` : start;
 }
 
 export function overlaps(
@@ -995,11 +1008,11 @@ const OVERNIGHT_WRAP_MAX_MINUTES = 12 * 60;
 
 /** 기존 일정을 서울 시간대(+09:00) 기준 일정 수정 폼의 초기값으로 변환해요. */
 export function parseEventFormDefaults(event: CalendarEvent): EventFormDefaults {
-  const eventDay = dayKey(event.startAt);
+  const eventDay = dayKey(event.startAt) || dayKey(new Date());
   if (event.allDay) {
     const endDay = dayKey(event.endAt);
     const startMidnight = Date.parse(`${eventDay}T00:00:00+09:00`);
-    const endMidnight = Date.parse(`${endDay}T00:00:00+09:00`);
+    const endMidnight = endDay ? Date.parse(`${endDay}T00:00:00+09:00`) : NaN;
     const rawSpan =
       Number.isFinite(startMidnight) && Number.isFinite(endMidnight)
         ? Math.round((endMidnight - startMidnight) / 86400000)
@@ -1015,10 +1028,9 @@ export function parseEventFormDefaults(event: CalendarEvent): EventFormDefaults 
     };
   }
   const hhmm = timeLabel(event.startAt);
-  const parsedHour = Number(hhmm.slice(0, 2));
-  const parsedMinute = Number(hhmm.slice(3, 5));
-  const startHour = Number.isFinite(parsedHour) ? parsedHour : 9;
-  const startMinute = Number.isFinite(parsedMinute) ? parsedMinute : 0;
+  const timeMatch = /^(\d{2}):(\d{2})$/.exec(hhmm);
+  const startHour = timeMatch ? Number(timeMatch[1]) : 9;
+  const startMinute = timeMatch ? Number(timeMatch[2]) : 0;
   const diffMinutes = Math.round((Date.parse(event.endAt) - Date.parse(event.startAt)) / 60000);
   const durationMinutes =
     Number.isFinite(diffMinutes) && diffMinutes >= 5 ? Math.min(diffMinutes, DAY_MINUTES) : 60;

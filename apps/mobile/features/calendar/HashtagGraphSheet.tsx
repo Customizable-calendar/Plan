@@ -57,7 +57,7 @@ import {
   toCenterOriginTranslate,
   zoomGraphCameraAtPoint,
 } from './hashtags';
-import { dayKey, timeLabel } from './model';
+import { dayKey, formatTimeRangeLabel } from './model';
 import { TagCategoryPanel } from './TagCategoryPanel';
 import { useResolvedCalendarTags } from './tagStore';
 
@@ -532,6 +532,8 @@ export function HashtagGraphSheet({
   initialSource = 'all',
   initialTag,
   onOpenDocument,
+  onSelectEvent,
+  onSelectTask,
   onClose,
 }: {
   events?: readonly CalendarEvent[];
@@ -540,6 +542,8 @@ export function HashtagGraphSheet({
   initialSource?: HashtagGraphSource;
   initialTag?: string;
   onOpenDocument?: (docId: string) => void;
+  onSelectEvent?: (event: CalendarEvent) => void;
+  onSelectTask?: (task: Card) => void;
   onClose: () => void;
 }) {
   const calendarStore = useCalendar();
@@ -754,6 +758,15 @@ export function HashtagGraphSheet({
   const activeSourceLabel =
     SOURCE_TABS.find((tab) => tab.key === source)?.label ?? SOURCE_TABS[0].label;
 
+  const eventById = useMemo(
+    () => new Map(effectiveEvents.map((event) => [event.id, event])),
+    [effectiveEvents],
+  );
+  const taskById = useMemo(
+    () => new Map(effectiveTasks.map((task) => [task.id, task])),
+    [effectiveTasks],
+  );
+
   const handleOpenDocument = useCallback(
     (docId: string) => {
       onClose();
@@ -764,6 +777,27 @@ export function HashtagGraphSheet({
       }
     },
     [onClose, onOpenDocument],
+  );
+
+  const handleOpenCalendarItem = useCallback(
+    (item: TagGraphItem) => {
+      if (item.kind === 'event' && onSelectEvent) {
+        const targetEvent = eventById.get(item.id);
+        if (targetEvent) {
+          onClose();
+          onSelectEvent(targetEvent);
+        }
+        return;
+      }
+      if (item.kind === 'task' && onSelectTask) {
+        const targetTask = taskById.get(item.id);
+        if (targetTask) {
+          onClose();
+          onSelectTask(targetTask);
+        }
+      }
+    },
+    [eventById, onClose, onSelectEvent, onSelectTask, taskById],
   );
 
   const handleSelectTag = useCallback((tag: string | undefined) => {
@@ -1018,19 +1052,55 @@ export function HashtagGraphSheet({
                       </View>
                     );
                   }
-                  const whenText = item.startAt
-                    ? item.endAt
-                      ? `${dayKey(item.startAt)} (${timeLabel(item.startAt)} ~ ${timeLabel(item.endAt)})`
-                      : dayKey(item.startAt)
+                  const startDay = item.startAt ? dayKey(item.startAt) : '';
+                  const rangeLabel = formatTimeRangeLabel(item.startAt, item.endAt);
+                  const whenText = startDay
+                    ? rangeLabel
+                      ? `${startDay} (${rangeLabel})`
+                      : startDay
                     : '시간 미정';
+                  const matchedEvent = item.kind === 'event' ? eventById.get(item.id) : undefined;
+                  const matchedTask = item.kind === 'task' ? taskById.get(item.id) : undefined;
+                  const canOpen =
+                    (item.kind === 'event' && Boolean(onSelectEvent && matchedEvent)) ||
+                    (item.kind === 'task' && Boolean(onSelectTask && matchedTask));
+                  const itemActionLabel = item.kind === 'task' ? '시간 잡기' : '수정';
+                  const card = (
+                    <RailCard
+                      type={item.kind === 'task' ? 'task' : 'event'}
+                      title={item.title}
+                      meta={whenText}
+                      right={
+                        canOpen ? (
+                          <View className="flex-row items-center gap-1">
+                            <Text className="text-xs text-muted-foreground">
+                              {itemActionLabel}
+                            </Text>
+                            <Icon
+                              as={ChevronRightIcon}
+                              size={16}
+                              className="text-muted-foreground"
+                            />
+                          </View>
+                        ) : undefined
+                      }
+                    />
+                  );
                   return (
                     <View key={`cal:${item.id}`}>
                       {idx > 0 ? <View className="h-px bg-border" /> : null}
-                      <RailCard
-                        type={item.kind === 'task' ? 'task' : 'event'}
-                        title={item.title}
-                        meta={whenText}
-                      />
+                      {canOpen ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={`${item.title} ${itemActionLabel}`}
+                          onPress={() => handleOpenCalendarItem(item)}
+                          className="active:opacity-80"
+                        >
+                          {card}
+                        </Pressable>
+                      ) : (
+                        card
+                      )}
                       <View className="pb-2">
                         <HiddenTagDisclosure
                           itemId={item.id}
