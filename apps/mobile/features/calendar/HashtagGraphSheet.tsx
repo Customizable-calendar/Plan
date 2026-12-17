@@ -45,6 +45,7 @@ import {
   applyNodePositionOverrides,
   buildHashtagEdges,
   buildHashtagGraph,
+  CANVAS_PAN_SLOP,
   centerCameraOnNodeScaled,
   clampScaledGraphCamera,
   computeHopDistances,
@@ -58,6 +59,7 @@ import {
   type PositionedTagNode,
   resolveEdgeFocusDepth,
   resolveGraphZoomTier,
+  resolveNodeDragUpdate,
   selectVisibleTagNodes,
   type TagGraphItem,
   type TagNode,
@@ -71,6 +73,14 @@ import { useResolvedCalendarTags } from './tagStore';
 const VIEWPORT_HEIGHT = 480;
 const USE_NATIVE_GESTURE_DRIVER = Platform.OS !== 'web';
 const DOUBLE_TAP_MS = 280;
+const EMPTY_NODE_OFFSETS: Record<string, { x: number; y: number }> = {};
+
+function getActiveTouchCount(
+  e: GestureResponderEvent,
+  g?: PanResponderGestureState,
+): number {
+  return Math.max(e.nativeEvent.touches?.length ?? 0, g?.numberActiveTouches ?? 0);
+}
 
 export type HashtagGraphSource = 'all' | 'calendar' | 'sessions';
 
@@ -182,7 +192,7 @@ function createGestureGraphController() {
     onPanActive?: (active: boolean) => void;
     onTierChange?: (tier: GraphZoomTier) => void;
     onBackgroundTap?: () => void;
-    isNodeDragging?: () => boolean;
+    isNodeTouchActive?: () => boolean;
   } = {};
 
   // 제스처 진행 상태
@@ -307,7 +317,7 @@ function createGestureGraphController() {
 
   const endGesture = (e: GestureResponderEvent, g: PanResponderGestureState) => {
     callbacks.onPanActive?.(false);
-    const wasTinyTap = mode !== 'pinch' && Math.hypot(g.dx, g.dy) < 6;
+    const wasTinyTap = mode !== 'pinch' && Math.hypot(g.dx, g.dy) < CANVAS_PAN_SLOP;
     mode = 'idle';
     if (wasTinyTap) {
       const now = Date.now();
@@ -349,31 +359,38 @@ function createGestureGraphController() {
 
   const panResponder = PanResponder.create({
     onStartShouldSetPanResponder: (e) => {
-      if (e.nativeEvent.touches.length < 2 && callbacks.isNodeDragging?.()) return false;
-      return e.nativeEvent.touches.length >= 2;
+      const touches = e.nativeEvent.touches?.length ?? 0;
+      if (touches < 2 && callbacks.isNodeTouchActive?.()) return false;
+      return true;
     },
     onStartShouldSetPanResponderCapture: (e) => {
-      if (e.nativeEvent.touches.length < 2 && callbacks.isNodeDragging?.()) return false;
-      return e.nativeEvent.touches.length >= 2;
+      return (e.nativeEvent.touches?.length ?? 0) >= 2;
     },
     onMoveShouldSetPanResponder: (e, g) => {
-      if (e.nativeEvent.touches.length < 2 && callbacks.isNodeDragging?.()) return false;
-      return e.nativeEvent.touches.length >= 2 || Math.hypot(g.dx, g.dy) > 5;
+      const touches = getActiveTouchCount(e, g);
+      if (touches < 2 && callbacks.isNodeTouchActive?.()) return false;
+      return touches >= 2 || Math.hypot(g.dx, g.dy) >= CANVAS_PAN_SLOP;
     },
     onMoveShouldSetPanResponderCapture: (e, g) => {
-      if (e.nativeEvent.touches.length < 2 && callbacks.isNodeDragging?.()) return false;
-      return e.nativeEvent.touches.length >= 2 || Math.hypot(g.dx, g.dy) > 7;
+      const touches = getActiveTouchCount(e, g);
+      if (touches < 2 && callbacks.isNodeTouchActive?.()) return false;
+      return touches >= 2 || Math.hypot(g.dx, g.dy) >= CANVAS_PAN_SLOP;
     },
     onPanResponderTerminationRequest: () => false,
+    onShouldBlockNativeResponder: () => true,
     onPanResponderGrant: (e, g) => {
       animX.stopAnimation();
       animY.stopAnimation();
       animScale.stopAnimation();
       callbacks.onPanActive?.(true);
-      if (e.nativeEvent.touches.length >= 2) {
+      if ((e.nativeEvent.touches?.length ?? 0) >= 2) {
         beginPinch(e);
       } else {
-        beginPan(g);
+        mode = 'idle';
+        panStartTx = camera.tx;
+        panStartTy = camera.ty;
+        panOriginDx = g.dx;
+        panOriginDy = g.dy;
       }
     },
     onPanResponderMove: (e, g) => {
@@ -410,8 +427,12 @@ function createGestureGraphController() {
         return;
       }
 
-      // 두 손 핀치에서 한 손을 떼면 현재 카메라 좌표 기준으로 부드럽게 팬으로 전환해요.
-      if (mode !== 'pan') {
+      // 배경 탭의 미세 흔들림은 무시하고 임계값을 넘었을 때 1손 팬을 시작해요.
+      if (mode === 'idle') {
+        if (Math.hypot(g.dx, g.dy) < CANVAS_PAN_SLOP) return;
+        mode = 'pan';
+      } else if (mode !== 'pan') {
+        // 두 손 핀치에서 한 손을 떼면 현재 카메라 좌표 기준으로 부드럽게 팬으로 전환해요.
         beginPan(g);
       }
       const rawTx = panStartTx + (g.dx - panOriginDx);
@@ -435,8 +456,9 @@ function createGestureGraphController() {
     onPanResponderRelease: endGesture,
     onPanResponderTerminate: (e, g) => {
       callbacks.onPanActive?.(false);
+      const wasActive = mode !== 'idle';
       mode = 'idle';
-      if (Math.hypot(g.dx, g.dy) >= 6 || e.nativeEvent.touches.length >= 2) {
+      if (wasActive || Math.hypot(g.dx, g.dy) >= CANVAS_PAN_SLOP || e.nativeEvent.touches.length >= 2) {
         animateTo(camera, true);
       }
     },
@@ -581,6 +603,20 @@ export function HashtagGraphSheet({
   const [categoryVersion, setCategoryVersion] = useState(0);
   const [panningGraph, setPanningGraph] = useState(false);
   const [manageOpen, setManageOpen] = useState(false);
+  const scrollViewRef = useRef<ComponentRef<typeof ScrollView>>(null);
+  const scrollLockRef = useRef(false);
+
+  // 실기기 ScrollView가 수직/대각선 터치를 가로채기 전에 네이티브 레벨에서 즉시 스크롤을 잠가요.
+  const handleGraphInteractionLock = useCallback((locked: boolean) => {
+    const node = scrollViewRef.current as unknown as {
+      setNativeProps?: (props: { scrollEnabled: boolean }) => void;
+    } | null;
+    node?.setNativeProps?.({ scrollEnabled: !locked });
+    if (scrollLockRef.current !== locked) {
+      scrollLockRef.current = locked;
+      setPanningGraph(locked);
+    }
+  }, []);
 
   const calendarRawItems = useMemo(
     () => [
@@ -815,6 +851,7 @@ export function HashtagGraphSheet({
     <Modal visible animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
       <SafeAreaView className="flex-1 bg-background">
         <ScrollView
+          ref={scrollViewRef}
           scrollEnabled={!panningGraph}
           contentContainerClassName="mx-auto w-full max-w-[960px] gap-4 p-5 pb-10"
           keyboardShouldPersistTaps="handled"
@@ -909,11 +946,12 @@ export function HashtagGraphSheet({
               )}
 
               <InteractiveHashtagCanvas
+                source={source}
                 graph={graph}
                 focusedTag={focusedNode?.tag}
                 activeCluster={effectiveCluster}
                 matchedTags={matchedTags}
-                onPanActiveChange={setPanningGraph}
+                onPanActiveChange={handleGraphInteractionLock}
                 onSelect={handleSelectTag}
               />
 
@@ -1175,6 +1213,7 @@ export function HashtagGraphSheet({
 }
 
 function InteractiveHashtagCanvas({
+  source,
   graph,
   focusedTag,
   activeCluster,
@@ -1182,6 +1221,7 @@ function InteractiveHashtagCanvas({
   onPanActiveChange,
   onSelect,
 }: {
+  source: HashtagGraphSource;
   graph: readonly TagNode[];
   focusedTag?: string;
   activeCluster?: number;
@@ -1193,9 +1233,12 @@ function InteractiveHashtagCanvas({
   const [viewportWidth, setViewportWidth] = useState(0);
   const [zoomTier, setZoomTier] = useState<GraphZoomTier>('balanced');
   const [controller] = useState(() => createGestureGraphController());
-  const [nodeOffsets, setNodeOffsets] = useState<Record<string, { x: number; y: number }>>({});
+  const [offsetsByContext, setOffsetsByContext] = useState<
+    Record<string, Record<string, { x: number; y: number }>>
+  >({});
   const [draggingTag, setDraggingTag] = useState<string | null>(null);
-  const draggingTagRef = useRef<string | null>(null);
+  const activeNodeTouchRef = useRef<string | null>(null);
+  const livePositionsRef = useRef<Map<string, { x: number; y: number }>>(new Map());
 
   // 태그가 100개 이상으로 늘어나도 지도가 과밀해지지 않게 핵심·군집 허브·검색 일치 노드 중심으로 배치 풀을 정해요.
   const layoutPool = useMemo(() => {
@@ -1239,6 +1282,9 @@ function InteractiveHashtagCanvas({
     [layoutPool, graph.length, worldWidth, worldHeight, activeCluster],
   );
 
+  const offsetContextKey = `${source}:${activeCluster ?? 'all'}:${Math.round(worldWidth)}x${Math.round(worldHeight)}`;
+  const nodeOffsets = offsetsByContext[offsetContextKey] ?? EMPTY_NODE_OFFSETS;
+
   const overriddenLayout = useMemo(
     () =>
       applyNodePositionOverrides(
@@ -1253,21 +1299,26 @@ function InteractiveHashtagCanvas({
   const overriddenNodesRef = useRef(overriddenLayout.nodes);
   useEffect(() => {
     overriddenNodesRef.current = overriddenLayout.nodes;
+    const nextPositions = new Map<string, { x: number; y: number }>();
+    for (const node of overriddenLayout.nodes) {
+      nextPositions.set(node.tag, { x: node.x, y: node.y });
+    }
+    livePositionsRef.current = nextPositions;
   }, [overriddenLayout.nodes]);
 
-  // 선택 태그 기준 촌수(0촌/1촌/2촌/배경)는 O(V+E)로 즉시 계산해 좌표 흔들림 없이 깊이만 강조해요.
+  // 선택 태그 기준 촌수(0촌/1촌/2촌/배경)는 드래그 좌표와 무관하므로 baseLayout 기준으로 계산해 프레임을 보존해요.
   const hops = useMemo(
-    () => computeHopDistances(overriddenLayout.nodes, focusedTag),
-    [overriddenLayout.nodes, focusedTag],
+    () => computeHopDistances(baseLayout.nodes, focusedTag),
+    [baseLayout.nodes, focusedTag],
   );
-  const hasFocus = Boolean(focusedTag && overriddenLayout.nodes.some((n) => n.tag === focusedTag));
+  const hasFocus = Boolean(focusedTag && baseLayout.nodes.some((n) => n.tag === focusedTag));
   const hasCustomOffsets = Object.keys(nodeOffsets).length > 0;
 
   // 현재 줌 배율(macro / balanced / detail)과 선택 깊이·검색어에 따라 자동으로 표시할 노드를 결정해요.
   const visibleNodeSet = useMemo(() => {
     const currentRank = tierRank(zoomTier);
     const set = new Set<string>();
-    for (const node of overriddenLayout.nodes) {
+    for (const node of baseLayout.nodes) {
       const hop = hops.get(node.tag) ?? Infinity;
       const isMatched = Boolean(matchedTags?.has(node.tag));
       const forceShow =
@@ -1278,7 +1329,7 @@ function InteractiveHashtagCanvas({
       if (forceShow) set.add(node.tag);
     }
     return set;
-  }, [overriddenLayout.nodes, hasFocus, hops, matchedTags, zoomTier]);
+  }, [baseLayout.nodes, hasFocus, hops, matchedTags, zoomTier]);
 
   const visibleNodes = useMemo(
     () => overriddenLayout.nodes.filter((n) => visibleNodeSet.has(n.tag)),
@@ -1355,10 +1406,12 @@ function InteractiveHashtagCanvas({
         onPanActive: onPanActiveChange,
         onTierChange: setZoomTier,
         onBackgroundTap: handleBackgroundTap,
-        isNodeDragging: () => draggingTagRef.current !== null,
+        isNodeTouchActive: () => activeNodeTouchRef.current !== null,
       },
     );
   }, [controller, handleBackgroundTap, onPanActiveChange, viewportWidth, worldHeight, worldWidth]);
+
+  useEffect(() => () => onPanActiveChange(false), [onPanActiveChange]);
 
   // 웹: 마우스 휠과 트랙패드 두 손 핀치(ctrlKey)를 커서 기준 부드러운 확대·축소로 연결해요.
   useEffect(() => {
@@ -1380,7 +1433,7 @@ function InteractiveHashtagCanvas({
 
   // 드래그로 노드 좌표가 바뀔 때 카메라가 따라 움직이지 않도록 focusedTag 변화에만 맞춰 중앙 정렬해요.
   useEffect(() => {
-    if (viewportWidth <= 0 || worldWidth <= 0 || draggingTagRef.current !== null) return;
+    if (viewportWidth <= 0 || worldWidth <= 0 || activeNodeTouchRef.current !== null) return;
     const targetNode = focusedTag
       ? overriddenNodesRef.current.find((n) => n.tag === focusedTag)
       : undefined;
@@ -1391,29 +1444,57 @@ function InteractiveHashtagCanvas({
     }
   }, [controller, focusedTag, viewportWidth, worldWidth, worldHeight]);
 
-  const handleDragStart = useCallback(
+  const handleNodeTouchStart = useCallback(
     (tag: string) => {
-      draggingTagRef.current = tag;
-      setDraggingTag(tag);
+      activeNodeTouchRef.current = tag;
       onPanActiveChange(true);
     },
     [onPanActiveChange],
   );
 
-  const handleDragMove = useCallback((tag: string, x: number, y: number) => {
-    setNodeOffsets((prev) => ({ ...prev, [tag]: { x, y } }));
+  const handleDragStart = useCallback((tag: string) => {
+    setDraggingTag(tag);
   }, []);
 
-  const handleDragEnd = useCallback(
+  const handleDragMove = useCallback(
+    (tag: string, x: number, y: number) => {
+      livePositionsRef.current.set(tag, { x, y });
+      setOffsetsByContext((prev) => ({
+        ...prev,
+        [offsetContextKey]: {
+          ...(prev[offsetContextKey] ?? {}),
+          [tag]: { x, y },
+        },
+      }));
+    },
+    [offsetContextKey],
+  );
+
+  const handleNodeTouchEnd = useCallback(
     (tag: string) => {
-      if (draggingTagRef.current === tag) {
-        draggingTagRef.current = null;
-        setDraggingTag(null);
+      if (activeNodeTouchRef.current === tag) {
+        activeNodeTouchRef.current = null;
       }
+      setDraggingTag((prev) => (prev === tag ? null : prev));
       onPanActiveChange(false);
     },
     [onPanActiveChange],
   );
+
+  const getNodePosition = useCallback(
+    (tag: string, fallback: { x: number; y: number }) =>
+      livePositionsRef.current.get(tag) ?? fallback,
+    [],
+  );
+
+  const handleResetOffsets = useCallback(() => {
+    setOffsetsByContext((prev) => {
+      if (!(offsetContextKey in prev)) return prev;
+      const next = { ...prev };
+      delete next[offsetContextKey];
+      return next;
+    });
+  }, [offsetContextKey]);
 
   const getScale = useCallback(() => controller.getScale(), [controller]);
 
@@ -1435,15 +1516,38 @@ function InteractiveHashtagCanvas({
   return (
     <View
       ref={viewportRef}
-      className="relative overflow-hidden rounded-xl border border-border bg-muted/20 web:cursor-grab web:select-none"
+      className="relative overflow-hidden rounded-xl border border-border bg-muted/20"
       style={{ height: VIEWPORT_HEIGHT }}
       onLayout={(e) => {
         setViewportWidth(e.nativeEvent.layout.width);
         measureViewportOrigin();
       }}
-      {...controller.panHandlers}
     >
-      {worldWidth > 0 && (
+      <View
+        collapsable={false}
+        className="h-full w-full web:cursor-grab web:select-none"
+        style={
+          Platform.OS === 'web'
+            ? ({ touchAction: 'none', userSelect: 'none' } as unknown as Record<string, string>)
+            : undefined
+        }
+        onTouchStart={() => {
+          measureViewportOrigin();
+          onPanActiveChange(true);
+        }}
+        onTouchEnd={(e) => {
+          if ((e.nativeEvent.touches?.length ?? 0) === 0 && activeNodeTouchRef.current === null) {
+            onPanActiveChange(false);
+          }
+        }}
+        onTouchCancel={() => {
+          activeNodeTouchRef.current = null;
+          setDraggingTag(null);
+          onPanActiveChange(false);
+        }}
+        {...controller.panHandlers}
+      >
+        {worldWidth > 0 && (
         <Animated.View
           accessibilityLabel="해시태그 연결망 지도"
           className="relative"
@@ -1596,15 +1700,18 @@ function InteractiveHashtagCanvas({
                 worldWidth={worldWidth}
                 worldHeight={worldHeight}
                 getScale={getScale}
+                getNodePosition={getNodePosition}
+                onTouchStart={handleNodeTouchStart}
                 onDragStart={handleDragStart}
                 onDragMove={handleDragMove}
-                onDragEnd={handleDragEnd}
+                onTouchEnd={handleNodeTouchEnd}
                 onPress={() => onSelect(isSelected ? undefined : node.tag)}
               />
             );
           })}
         </Animated.View>
-      )}
+        )}
+      </View>
 
       {/* 상단 좌측 상태 안내: 자동 표시 개수 + 현재 줌/초점 단계 */}
       <View
@@ -1645,7 +1752,7 @@ function InteractiveHashtagCanvas({
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="옮긴 해시태그 위치 초기화"
-              onPress={() => setNodeOffsets({})}
+              onPress={handleResetOffsets}
               className="flex-row items-center gap-1 rounded-full border border-border bg-card/95 px-2.5 py-1.5 active:bg-muted"
             >
               <Icon as={RotateCcwIcon} size={12} className="text-foreground" />
@@ -1677,65 +1784,70 @@ type NodeDragProps = {
   worldWidth: number;
   worldHeight: number;
   getScale: () => number;
+  getNodePosition: (tag: string, fallback: { x: number; y: number }) => { x: number; y: number };
+  onTouchStart: (tag: string) => void;
   onDragStart: (tag: string) => void;
   onDragMove: (tag: string, x: number, y: number) => void;
-  onDragEnd: (tag: string) => void;
+  onTouchEnd: (tag: string) => void;
   onPress: () => void;
 };
 
-/** React 렌더 중 ref 접근 제약을 피하면서 최신 노드 좌표·콜백으로 드래그 제스처를 처리해요. */
+/** React 렌더 중 ref 접근 제약을 피하면서 실기기 한 손 터치 드래그·탭을 처리해요. */
 function createNodeDragController(initial: NodeDragProps) {
   let latest = initial;
   const gesture = { startX: 0, startY: 0, didDrag: false };
 
   const panResponder = PanResponder.create({
-    onStartShouldSetPanResponder: (e) => e.nativeEvent.touches.length <= 1,
-    onStartShouldSetPanResponderCapture: () => false,
-    onMoveShouldSetPanResponder: (e, g) =>
-      e.nativeEvent.touches.length <= 1 && Math.hypot(g.dx, g.dy) > 3,
-    onMoveShouldSetPanResponderCapture: (e, g) =>
-      e.nativeEvent.touches.length <= 1 && Math.hypot(g.dx, g.dy) > 3,
-    onPanResponderTerminationRequest: (e) => e.nativeEvent.touches.length >= 2,
+    onStartShouldSetPanResponder: (e) => (e.nativeEvent.touches?.length ?? 0) <= 1,
+    onStartShouldSetPanResponderCapture: (e) => (e.nativeEvent.touches?.length ?? 0) <= 1,
+    onMoveShouldSetPanResponder: (e, g) => getActiveTouchCount(e, g) <= 1,
+    onMoveShouldSetPanResponderCapture: (e, g) => getActiveTouchCount(e, g) <= 1,
+    onPanResponderTerminationRequest: (e, g) => getActiveTouchCount(e, g) >= 2,
+    onShouldBlockNativeResponder: () => true,
     onPanResponderGrant: () => {
-      gesture.startX = latest.node.x;
-      gesture.startY = latest.node.y;
+      const startPos = latest.getNodePosition(latest.node.tag, {
+        x: latest.node.x,
+        y: latest.node.y,
+      });
+      gesture.startX = startPos.x;
+      gesture.startY = startPos.y;
       gesture.didDrag = false;
-      latest.onDragStart(latest.node.tag);
+      latest.onTouchStart(latest.node.tag);
     },
     onPanResponderMove: (e, g) => {
-      if (e.nativeEvent.touches.length >= 2) {
-        latest.onDragEnd(latest.node.tag);
+      if (getActiveTouchCount(e, g) >= 2) {
+        gesture.didDrag = false;
+        latest.onTouchEnd(latest.node.tag);
         return;
       }
-      if (Math.hypot(g.dx, g.dy) > 4) {
+      const update = resolveNodeDragUpdate(
+        { x: gesture.startX, y: gesture.startY },
+        { dx: g.dx, dy: g.dy },
+        latest.getScale(),
+        gesture.didDrag,
+        {
+          worldWidth: latest.worldWidth,
+          worldHeight: latest.worldHeight,
+          labelWidth: latest.node.labelWidth,
+          radius: latest.node.radius,
+        },
+      );
+      if (!update.isDragging || !update.position) return;
+      if (!gesture.didDrag) {
         gesture.didDrag = true;
+        latest.onDragStart(latest.node.tag);
       }
-      const scale = Math.max(0.1, latest.getScale());
-      const padX = Math.min(
-        latest.worldWidth / 2,
-        Math.max(48, latest.node.labelWidth / 2 + 12),
-      );
-      const padY = Math.min(
-        latest.worldHeight / 2,
-        Math.max(44, latest.node.radius + 26),
-      );
-      const nextX = Math.max(
-        padX,
-        Math.min(latest.worldWidth - padX, gesture.startX + g.dx / scale),
-      );
-      const nextY = Math.max(
-        padY,
-        Math.min(latest.worldHeight - padY, gesture.startY + g.dy / scale),
-      );
-      latest.onDragMove(latest.node.tag, nextX, nextY);
+      latest.onDragMove(latest.node.tag, update.position.x, update.position.y);
     },
     onPanResponderRelease: () => {
       const wasTap = !gesture.didDrag;
-      latest.onDragEnd(latest.node.tag);
+      gesture.didDrag = false;
+      latest.onTouchEnd(latest.node.tag);
       if (wasTap) latest.onPress();
     },
     onPanResponderTerminate: () => {
-      latest.onDragEnd(latest.node.tag);
+      gesture.didDrag = false;
+      latest.onTouchEnd(latest.node.tag);
     },
   });
 
@@ -1765,9 +1877,11 @@ function DraggableTagNode({
   worldWidth,
   worldHeight,
   getScale,
+  getNodePosition,
+  onTouchStart,
   onDragStart,
   onDragMove,
-  onDragEnd,
+  onTouchEnd,
   onPress,
 }: {
   node: PositionedTagNode;
@@ -1786,9 +1900,11 @@ function DraggableTagNode({
   worldWidth: number;
   worldHeight: number;
   getScale: () => number;
+  getNodePosition: (tag: string, fallback: { x: number; y: number }) => { x: number; y: number };
+  onTouchStart: (tag: string) => void;
   onDragStart: (tag: string) => void;
   onDragMove: (tag: string, x: number, y: number) => void;
-  onDragEnd: (tag: string) => void;
+  onTouchEnd: (tag: string) => void;
   onPress: () => void;
 }) {
   const [dragController] = useState(() =>
@@ -1797,9 +1913,11 @@ function DraggableTagNode({
       worldWidth,
       worldHeight,
       getScale,
+      getNodePosition,
+      onTouchStart,
       onDragStart,
       onDragMove,
-      onDragEnd,
+      onTouchEnd,
       onPress,
     }),
   );
@@ -1810,25 +1928,49 @@ function DraggableTagNode({
       worldWidth,
       worldHeight,
       getScale,
+      getNodePosition,
+      onTouchStart,
       onDragStart,
       onDragMove,
-      onDragEnd,
+      onTouchEnd,
       onPress,
     });
-  }, [dragController, getScale, node, onDragEnd, onDragMove, onDragStart, onPress, worldHeight, worldWidth]);
+  }, [
+    dragController,
+    getNodePosition,
+    getScale,
+    node,
+    onDragMove,
+    onDragStart,
+    onPress,
+    onTouchEnd,
+    onTouchStart,
+    worldHeight,
+    worldWidth,
+  ]);
+
+  // 실기기 한 손 엄지 터치 미스 방지를 위해 원 중심(node.y)을 유지하면서 최소 44dp 히트 박스를 보장해요.
+  const haloBox = Math.max(44, haloSize);
 
   return (
     <View
       {...dragController.panHandlers}
+      collapsable={false}
+      pointerEvents="box-only"
+      hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
       accessibilityRole="button"
       accessibilityState={{ selected: isSelected }}
       accessibilityLabel={`${node.tag}, 연결 ${node.links.size + (node.semanticLinks?.size ?? 0)}개, 항목 ${node.items.length}개`}
       className={`absolute items-center ${isDragging ? 'web:cursor-grabbing' : 'web:cursor-grab'}`}
       style={{
         left: node.x - pillBoxW / 2,
-        top: node.y - haloSize / 2,
+        top: node.y - haloBox / 2,
         width: pillBoxW,
         opacity: nodeOpacity,
+        transform: isDragging ? [{ scale: 1.08 }] : undefined,
+        ...(Platform.OS === 'web'
+          ? ({ touchAction: 'none', userSelect: 'none' } as unknown as Record<string, string>)
+          : null),
         zIndex: isDragging
           ? 50
           : isSelected
@@ -1842,39 +1984,44 @@ function DraggableTagNode({
     >
       <View
         className="items-center justify-center"
-        style={{ width: haloSize, height: haloSize }}
+        style={{ width: haloBox, height: haloBox }}
       >
-        {isSelected ? (
-          <View
-            pointerEvents="none"
-            className={`absolute rounded-full border-2 bg-background ${style.border}`}
-            style={{ width: haloSize, height: haloSize }}
-          />
-        ) : isDirect || node.isHub ? (
-          <View
-            pointerEvents="none"
-            className={`absolute rounded-full border ${isDirect ? style.border : style.haloBorder} bg-background/85`}
-            style={{ width: haloSize, height: haloSize }}
-          />
-        ) : null}
         <View
-          className={`items-center justify-center rounded-full border border-background ${style.bg}`}
-          style={{ width: dotSize, height: dotSize }}
+          className="items-center justify-center"
+          style={{ width: haloSize, height: haloSize }}
         >
-          <Text className="text-[11px] font-bold text-primary-foreground">
-            {node.items.length}
-          </Text>
-        </View>
-        {isCrossDomain ? (
+          {isSelected ? (
+            <View
+              pointerEvents="none"
+              className={`absolute rounded-full border-2 bg-background ${style.border}`}
+              style={{ width: haloSize, height: haloSize }}
+            />
+          ) : isDirect || node.isHub ? (
+            <View
+              pointerEvents="none"
+              className={`absolute rounded-full border ${isDirect ? style.border : style.haloBorder} bg-background/85`}
+              style={{ width: haloSize, height: haloSize }}
+            />
+          ) : null}
           <View
-            pointerEvents="none"
-            className="absolute -right-0.5 -top-0.5 h-3 w-3 rounded-full border border-background bg-idea"
-          />
-        ) : null}
+            className={`items-center justify-center rounded-full border border-background ${style.bg}`}
+            style={{ width: dotSize, height: dotSize }}
+          >
+            <Text className="text-[11px] font-bold text-primary-foreground">
+              {node.items.length}
+            </Text>
+          </View>
+          {isCrossDomain ? (
+            <View
+              pointerEvents="none"
+              className="absolute -right-0.5 -top-0.5 h-3 w-3 rounded-full border border-background bg-idea"
+            />
+          ) : null}
+        </View>
       </View>
       {showLabel ? (
         <View
-          className={`mt-1 rounded-full px-2 py-0.5 ${
+          className={`${haloBox > haloSize ? '-mt-1' : 'mt-1'} rounded-full px-2 py-0.5 ${
             isSelected
               ? style.bg
               : isDirect || node.isHub

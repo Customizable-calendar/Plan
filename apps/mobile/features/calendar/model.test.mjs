@@ -43,8 +43,10 @@ import {
   computeNodeDisplayTiers,
   extractHashtags,
   layoutHashtagGraph,
+  NODE_DRAG_SLOP,
   resolveEdgeFocusDepth,
   resolveGraphZoomTier,
+  resolveNodeDragUpdate,
   selectVisibleTagNodes,
   toCenterOriginTranslate,
   zoomGraphCameraAtPoint,
@@ -1803,9 +1805,7 @@ test('extractDocumentAutoHashtags extracts local document tags and merges withou
       tags: ['#회의'],
     },
     {
-      corpusFrequency: buildCorpusFrequency([
-        { title: '이전 세션', body: 'API 설계 문서' },
-      ]),
+      corpusFreq: buildCorpusFrequency(['이전 세션 API 설계 문서']),
     },
   );
 
@@ -1832,7 +1832,7 @@ test('applyNodePositionOverrides moves dragged hashtag nodes, clamps bounds, and
     { id: 'doc-1', kind: 'document', title: '아키텍처 메모', tags: ['#개발', '#설계'] },
     { id: 'doc-2', kind: 'document', title: 'API 리뷰', tags: ['#설계', '#리뷰'] },
   ]);
-  const layout = layoutHashtagGraph(graph, 400, 320);
+  const layout = layoutHashtagGraph(graph, { width: 400, height: 320 });
   const devNode = layout.nodes.find((n) => n.tag === '#개발');
   const designNode = layout.nodes.find((n) => n.tag === '#설계');
   assert(devNode && designNode);
@@ -1874,4 +1874,37 @@ test('applyNodePositionOverrides moves dragged hashtag nodes, clamps bounds, and
     assert.equal(edge.x2, movedDev.x);
     assert.equal(edge.y2, movedDev.y);
   }
+});
+
+test('resolveNodeDragUpdate ignores micro-tap jitter below slop and applies scaled clamped drag above slop', () => {
+  const bounds = { worldWidth: 600, worldHeight: 480, labelWidth: 64, radius: 14 };
+  const start = { x: 240, y: 200 };
+
+  // 1) 실기기 엄지 탭 미세 흔들림(3px, 5px, 7px)은 드래그로 승격하지 않아 좌표를 오염시키지 않아요.
+  for (const [dx, dy] of [
+    [2, 2],
+    [4, 3],
+    [5, 5],
+  ]) {
+    assert(Math.hypot(dx, dy) < NODE_DRAG_SLOP);
+    const micro = resolveNodeDragUpdate(start, { dx, dy }, 1.2, false, bounds);
+    assert.equal(micro.isDragging, false);
+    assert.equal(micro.position, null);
+  }
+
+  // 2) 임계값 이상 1손 드래그 시 현재 줌 배율(scale=1.5)을 나눠 월드 좌표로 정확히 이동해요.
+  const dragged = resolveNodeDragUpdate(start, { dx: 60, dy: -45 }, 1.5, false, bounds);
+  assert.equal(dragged.isDragging, true);
+  assert.deepEqual(dragged.position, { x: 280, y: 170 });
+
+  // 3) 이미 드래그 중이면 시작점 근처로 되돌려도 드래그 상태를 유지하고 경계 안으로 보정해요.
+  const returned = resolveNodeDragUpdate(start, { dx: 3, dy: 0 }, 1.5, true, bounds);
+  assert.equal(returned.isDragging, true);
+  assert.deepEqual(returned.position, { x: 242, y: 200 });
+
+  const clamped = resolveNodeDragUpdate(start, { dx: 900, dy: -900 }, 1, true, bounds);
+  assert.equal(clamped.isDragging, true);
+  assert(clamped.position !== null);
+  assert.equal(clamped.position.x, 600 - 48);
+  assert.equal(clamped.position.y, 44);
 });
