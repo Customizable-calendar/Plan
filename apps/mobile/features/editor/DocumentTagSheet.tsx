@@ -1,6 +1,6 @@
 import { normalizeHashtagList, normalizeHashtagValue, type Template } from '@noteapp/shared';
 import { BottomSheet, Button, Icon, Input, Scrim, Text } from '@noteapp/ui';
-import { HashIcon, XIcon } from 'lucide-react-native';
+import { HashIcon, SparklesIcon, XIcon } from 'lucide-react-native';
 import { useEffect, useMemo, useState } from 'react';
 import {
   Keyboard,
@@ -21,17 +21,22 @@ export function DocumentTagSheet({
   tags,
   template,
   onChange,
+  onAutoExtract,
+  autoExtracting = false,
   onClose,
 }: {
   visible: boolean;
   tags: readonly string[];
   template?: Template;
   onChange: (nextTags: string[]) => void;
+  onAutoExtract?: () => Promise<string | void>;
+  autoExtracting?: boolean;
   onClose: () => void;
 }) {
   const insets = useSafeAreaInsets();
   const [draft, setDraft] = useState('');
   const [error, setError] = useState('');
+  const [extractNotice, setExtractNotice] = useState('');
   const [categoryTags, setCategoryTags] = useState<string[]>([]);
 
   useEffect(() => {
@@ -77,11 +82,28 @@ export function DocumentTagSheet({
   };
 
   const handleRemove = (target: string) => {
+    setExtractNotice('');
     onChange(normalizedCurrent.filter((tag) => tag !== target));
   };
 
+  const handleAutoExtractPress = async () => {
+    if (!onAutoExtract || autoExtracting) return;
+    setError('');
+    setExtractNotice('');
+    const result = await onAutoExtract();
+    if (typeof result === 'string' && result) {
+      setExtractNotice(result);
+    }
+  };
+
+  const handleClose = () => {
+    setError('');
+    setExtractNotice('');
+    onClose();
+  };
+
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+    <Modal visible={visible} transparent animationType="slide" onRequestClose={handleClose}>
       <KeyboardAvoidingView
         behavior={Platform.OS === 'web' ? undefined : 'padding'}
         className="flex-1 justify-end"
@@ -89,7 +111,7 @@ export function DocumentTagSheet({
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="해시태그 시트 닫기"
-          onPress={onClose}
+          onPress={handleClose}
           className="absolute inset-0"
         >
           <Scrim />
@@ -109,7 +131,7 @@ export function DocumentTagSheet({
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="닫기"
-              onPress={onClose}
+              onPress={handleClose}
               className="h-9 w-9 items-center justify-center rounded-full active:bg-muted"
             >
               <Icon as={XIcon} size={20} className="text-muted-foreground" />
@@ -151,9 +173,31 @@ export function DocumentTagSheet({
             ) : null}
 
             <View className="gap-2">
-              <Text className="text-xs font-bold text-muted-foreground">
-                붙은 해시태그 ({normalizedCurrent.length})
-              </Text>
+              <View className="flex-row items-center justify-between gap-2">
+                <Text className="text-xs font-bold text-muted-foreground">
+                  붙은 해시태그 ({normalizedCurrent.length})
+                </Text>
+                {onAutoExtract ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="해시태그 자동추출"
+                    accessibilityState={{ disabled: autoExtracting }}
+                    disabled={autoExtracting}
+                    onPress={() => void handleAutoExtractPress()}
+                    className="flex-row items-center gap-1 rounded-full border border-primary/30 bg-primary-soft px-2.5 py-1 active:opacity-80"
+                  >
+                    <Icon as={SparklesIcon} size={12} className="text-primary-soft-foreground" />
+                    <Text className="text-xs font-semibold text-primary-soft-foreground">
+                      {autoExtracting ? '추출 중' : '해시태그 자동추출'}
+                    </Text>
+                  </Pressable>
+                ) : null}
+              </View>
+              {extractNotice ? (
+                <Text accessibilityLiveRegion="polite" className="text-xs font-medium text-primary">
+                  {extractNotice}
+                </Text>
+              ) : null}
               {normalizedCurrent.length > 0 ? (
                 <View className="flex-row flex-wrap gap-1.5">
                   {normalizedCurrent.map((tag) => (

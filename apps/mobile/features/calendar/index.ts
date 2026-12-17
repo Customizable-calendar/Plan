@@ -4,6 +4,13 @@ import { defineFeature } from '@/lib/feature';
 import { HomeSchedule } from './HomeSchedule';
 import { TodayEventsSection } from './TodayEventsSection';
 
+export {
+  buildCorpusFrequency,
+  cleanDocumentBodyExcerpt,
+  extractDocumentAutoHashtags,
+  type DocumentAutoTagOptions,
+  type DocumentAutoTagResult,
+} from './autoTags';
 export { CalendarScreen } from './CalendarScreen';
 export { HashtagGraphSheet } from './HashtagGraphSheet';
 export { HiddenTagDisclosure } from './HiddenTagDisclosure';

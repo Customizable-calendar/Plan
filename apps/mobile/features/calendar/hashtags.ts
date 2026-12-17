@@ -1077,3 +1077,81 @@ export function layoutHashtagGraph(
   });
   return { nodes: positionedNodes, edges: positionedEdges, clusters, totalCount, hiddenCount };
 }
+
+export type NodePositionMap = Readonly<Record<string, { x: number; y: number }>>;
+
+/** 실기기 한 손 엄지 탭의 미세 흔들림(3~7px)과 의도된 노드 드래그를 구분하는 화면 픽셀 임계값이에요. */
+export const NODE_DRAG_SLOP = 8;
+
+/** 캔버스 배경 탭/더블탭과 1손 팬 드래그를 구분하는 화면 픽셀 임계값이에요. */
+export const CANVAS_PAN_SLOP = 8;
+
+/** 노드 드래그 좌표를 캔버스 안전 여백 안으로 보정해요. */
+export function clampNodePosition(
+  x: number,
+  y: number,
+  bounds: { worldWidth: number; worldHeight: number; labelWidth: number; radius: number },
+): { x: number; y: number } {
+  const padX = Math.min(bounds.worldWidth / 2, Math.max(48, bounds.labelWidth / 2 + 12));
+  const padY = Math.min(bounds.worldHeight / 2, Math.max(44, bounds.radius + 26));
+  return {
+    x: bounds.worldWidth > 0 ? Math.max(padX, Math.min(bounds.worldWidth - padX, x)) : x,
+    y: bounds.worldHeight > 0 ? Math.max(padY, Math.min(bounds.worldHeight - padY, y)) : y,
+  };
+}
+
+/**
+ * 노드 터치 이동이 임계값(NODE_DRAG_SLOP)을 넘었을 때만 드래그로 승격하고
+ * 현재 줌 배율(scale)과 월드 경계를 반영한 다음 좌표를 계산해요.
+ */
+export function resolveNodeDragUpdate(
+  start: { x: number; y: number },
+  delta: { dx: number; dy: number },
+  scale: number,
+  alreadyDragging: boolean,
+  bounds: { worldWidth: number; worldHeight: number; labelWidth: number; radius: number },
+  slop = NODE_DRAG_SLOP,
+): { isDragging: boolean; position: { x: number; y: number } | null } {
+  if (!alreadyDragging && Math.hypot(delta.dx, delta.dy) < slop) {
+    return { isDragging: false, position: null };
+  }
+  const safeScale = Math.max(0.1, scale);
+  const next = clampNodePosition(start.x + delta.dx / safeScale, start.y + delta.dy / safeScale, bounds);
+  return { isDragging: true, position: next };
+}
+
+/** 사용자가 드래그해 옮긴 노드 좌표를 경계 안으로 보정하고, 연결선 끝점 좌표를 함께 다시 계산해요. */
+export function applyNodePositionOverrides(
+  nodes: readonly PositionedTagNode[],
+  edges: readonly PositionedTagEdge[],
+  overrides: NodePositionMap,
+  width: number,
+  height: number,
+): { nodes: PositionedTagNode[]; edges: PositionedTagEdge[] } {
+  const overrideKeys = Object.keys(overrides);
+  if (overrideKeys.length === 0) {
+    return { nodes: [...nodes], edges: [...edges] };
+  }
+
+  const nextNodes = nodes.map((node) => {
+    const custom = overrides[node.tag];
+    if (!custom) return node;
+    const clamped = clampNodePosition(custom.x, custom.y, {
+      worldWidth: width,
+      worldHeight: height,
+      labelWidth: node.labelWidth,
+      radius: node.radius,
+    });
+    return { ...node, x: clamped.x, y: clamped.y };
+  });
+
+  const nodeMap = new Map(nextNodes.map((n) => [n.tag, n]));
+  const nextEdges = edges.map((edge) => {
+    const s = nodeMap.get(edge.source);
+    const t = nodeMap.get(edge.target);
+    if (!s || !t) return edge;
+    return { ...edge, x1: s.x, y1: s.y, x2: t.x, y2: t.y };
+  });
+
+  return { nodes: nextNodes, edges: nextEdges };
+}
