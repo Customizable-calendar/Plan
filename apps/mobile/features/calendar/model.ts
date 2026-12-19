@@ -1252,3 +1252,22 @@ export function splitTitleAndTags(title: string): { cleanTitle: string; tags: st
   const cleanTitle = title.replace(TAG_STRIP_RE, ' ').replace(/\s+/g, ' ').trim();
   return { cleanTitle: cleanTitle || title.trim(), tags: [...tags] };
 }
+
+export interface DaySheetTargetState {
+  day: string;
+  initialHour?: number;
+  initialTab?: 'agenda' | 'add';
+  editEvent?: CalendarEvent;
+  notice?: string;
+}
+
+/**
+ * `CalendarDaySheet`에서 `TimeCandidates`로 전환하기 전에 이전 편집 대상(`editEvent`),
+ * 시작 시각(`initialHour`), 안내 문구(`notice`)를 정리해 복귀 시 삭제·수정 전 일정이 다시 열리지 않게 해요.
+ */
+export function resetSheetTargetForTaskSelection(
+  target: DaySheetTargetState | undefined,
+): DaySheetTargetState | undefined {
+  if (!target) return undefined;
+  return { day: target.day, initialTab: 'agenda' };
+}

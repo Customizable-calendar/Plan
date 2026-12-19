@@ -170,6 +170,22 @@ const PROTECTED_WORDS = new Set([
   '채널',
   '패널',
   '터널',
+  '서울',
+  '추출기',
+  '변환기',
+  '생성기',
+  '분석기',
+  '기기',
+  '이야기',
+  '분위기',
+  '가게',
+  '무게',
+  '설계',
+  '문서',
+  '보고서',
+  '개요',
+  '바다',
+  '은행',
 ]);
 
 // 해시태그로 가치가 낮은 시간/수량/범용 동사성 불용어를 걸러내요.
@@ -349,7 +365,138 @@ const WEAK_MODIFIER_WORDS = new Set([
   '리허설',
 ]);
 
-const VERBAL_NOMINALIZER_SUFFIXES = ['해보기', '해두기', '시키기', '하기', '되기', '받기'] as const;
+const VERBAL_NOMINALIZER_SUFFIXES = [
+  '해보기',
+  '해두기',
+  '어보기',
+  '아보기',
+  '여보기',
+  '어두기',
+  '아두기',
+  '여두기',
+  '시키기',
+  '하기',
+  '되기',
+  '받기',
+] as const;
+
+// 2글자 이상 한국어 용언/서술어 어미만 제한적으로 제외해 `문서·가게·광고·개요` 같은 명사 오차단을 막아요.
+const PREDICATE_ENDING_SUFFIXES = [
+  '습니다',
+  '했어요',
+  '해요',
+  '돼요',
+  '했다',
+  '한다',
+  '된다',
+  '을까',
+  '나요',
+  '어요',
+  '아요',
+  '아서',
+  '어서',
+  '해서',
+  '와서',
+  '줘서',
+  '으면',
+  '하면',
+  '다면',
+  '지만',
+  '는데',
+  '니까',
+  '도록',
+  '면서',
+  '하게',
+  '되게',
+  '스럽게',
+  '롭게',
+  '으며',
+  '하며',
+  '들며',
+  '보며',
+  '쓰며',
+  '이며',
+] as const;
+
+const ONE_CHAR_BOUND_OR_NOUN = new Set([
+  '것',
+  '수',
+  '때',
+  '점',
+  '곳',
+  '쪽',
+  '중',
+  '전',
+  '후',
+  '일',
+  '말',
+  '앱',
+  '웹',
+  '글',
+  '책',
+  '팀',
+  '집',
+  '폰',
+  '툴',
+  '맛',
+]);
+
+const EXTRA_PROSE_NOISE_WORDS = new Set([
+  '뽑기',
+  '적기',
+  '넣기',
+  '나누기',
+  '바꾸기',
+  '고르기',
+  '채우기',
+  '비우기',
+  '남기기',
+  '읽기',
+  '배우기',
+  '다루기',
+  '늦게',
+  '빠르게',
+  '쉽게',
+  '짧게',
+  '길게',
+  '크게',
+  '작게',
+  '다르게',
+  '함께',
+  '배운',
+  '남은',
+  '짧은',
+  '애매한',
+  '잘된',
+  '바꿀',
+  '나눌',
+  '읽을',
+  '공유할',
+  '연결된',
+  '우리',
+  '무엇',
+  '먼저',
+  '끝까지',
+  '자동',
+  '여부',
+  '옆으',
+  '넣어요',
+  '돼요',
+  '보는',
+  '넘겨',
+  '와서',
+  '만들며',
+  '참석자',
+  '서지',
+  '정보',
+  '제목',
+  '본문',
+  '도입',
+  '도입부',
+  '서론',
+  '본론',
+  '결론',
+]);
 
 // 한국어 어말 조사/어미 목록이에요 (긴 접미사부터 먼저 검사해요).
 const MULTI_JOSA_SUFFIXES = [
@@ -413,6 +560,12 @@ const COMPOUND_RULES: readonly (readonly [string, string, string])[] = [
   ['기말', '고사', '기말고사'],
   ['코딩', '테스트', '코딩테스트'],
   ['페어', '코딩', '페어코딩'],
+  ['바이브', '코딩', '바이브코딩'],
+  ['논문', '리뷰', '논문리뷰'],
+  ['가상', '메모리', '가상메모리'],
+  ['페이지', '교체', '페이지교체'],
+  ['맛집', '리뷰', '맛집리뷰'],
+  ['여행', '기록', '여행기록'],
   ['클린', '아키텍처', '클린아키텍처'],
   ['지식', '그래프', '지식그래프'],
   ['신경망', '그래프', '신경망그래프'],
@@ -691,6 +844,50 @@ export function stripInlineHashtags(title: string): { cleanTitle: string; tags: 
   };
 }
 
+function getHangulBatchim(ch: string): number {
+  const code = ch.charCodeAt(0);
+  if (code < 0xac00 || code > 0xd7a3) return -1;
+  return (code - 0xac00) % 28;
+}
+
+function isBatchimCompatibleJosa(prevChar: string, suffix: string): boolean {
+  const batchim = getHangulBatchim(prevChar);
+  if (batchim < 0) return true;
+  if (suffix === '을' || suffix === '은' || suffix === '이' || suffix === '과') {
+    return batchim > 0;
+  }
+  if (suffix === '를' || suffix === '는' || suffix === '가' || suffix === '와') {
+    return batchim === 0;
+  }
+  if (suffix === '로') {
+    return batchim === 0 || batchim === 8;
+  }
+  return true;
+}
+
+const SAFE_HAE_NOUN_ENDINGS = [
+  '지중해',
+  '중국해',
+  '발트해',
+  '카리브해',
+  '아라비아해',
+  '베링해',
+  '에게해',
+  '재해',
+  '피해',
+  '침해',
+  '방해',
+  '이해',
+  '오해',
+  '손해',
+  '항해',
+  '견해',
+  '수해',
+  '심해',
+  '근해',
+  '연해',
+] as const;
+
 function stemKoreanToken(rawToken: string): string {
   let token = rawToken.trim().toLowerCase();
   if (!token) return '';
@@ -700,6 +897,22 @@ function stemKoreanToken(rawToken: string): string {
 
   token = token.replace(/[^0-9A-Za-z가-힣_]/g, '');
   if (!token || PROTECTED_WORDS.has(token)) return token;
+  if (EXTRA_PROSE_NOISE_WORDS.has(token)) return '';
+
+  // 2글자 이상 용언/서술어 어미(예: 만들며, 연결된, 했어요 등)를 걸러 명사 오차단 없이 서술어 누수를 막아요.
+  if (token.length >= 3) {
+    for (const ending of PREDICATE_ENDING_SUFFIXES) {
+      if (token.endsWith(ending)) return '';
+    }
+    // 3글자 이상 `-해` 축약 서술어(예: 비교해, 정리해, 확인해)는 명사 어말 `-해`(지중해/자연재해 등)를 제외하고 걸러내요.
+    if (
+      token.endsWith('해') &&
+      /^[가-힣]+$/.test(token) &&
+      !SAFE_HAE_NOUN_ENDINGS.some((nounEnd) => token.endsWith(nounEnd) && !token.endsWith('해해'))
+    ) {
+      return '';
+    }
+  }
 
   // 먼저 긴 조사 접미사를 떼어내요.
   for (const suffix of MULTI_JOSA_SUFFIXES) {
@@ -709,10 +922,13 @@ function stemKoreanToken(rawToken: string): string {
         token = stem;
         break;
       }
+      if (stem.length === 1 && ONE_CHAR_BOUND_OR_NOUN.has(stem)) {
+        return '';
+      }
     }
   }
 
-  // 한국어 동사성 명사화 접미사(`-하기`, `-되기` 등)를 떼어내 핵심 행위/대상을 살리고 서술어 불용어를 걸러요.
+  // 한국어 동사성 명사화 접미사(`-하기`, `-어보기` 등)를 떼어내 핵심 행위/대상을 살리고 1글자 잔여 어간은 버려요.
   if (!PROTECTED_WORDS.has(token)) {
     for (const suffix of VERBAL_NOMINALIZER_SUFFIXES) {
       if (token.endsWith(suffix)) {
@@ -721,16 +937,36 @@ function stemKoreanToken(rawToken: string): string {
           token = stem;
           break;
         }
+        return '';
       }
     }
   }
 
-  // 1음절 조사를 떼어내요. 어근이 보호 단어이거나 남은 길이가 2 미만이면 건드리지 않아요.
+  // 2글자 `[1글자 명사/의존명사 + 조사]` 패턴(예: 앱을, 것을, 글을)은 받침 일치 여부를 확인해 걸러내요.
+  if (token.length === 2 && !PROTECTED_WORDS.has(token)) {
+    const first = token[0];
+    const second = token[1];
+    if (
+      (second === '을' || second === '은' || second === '를' || second === '는') &&
+      isBatchimCompatibleJosa(first, second)
+    ) {
+      return '';
+    }
+    if (
+      ONE_CHAR_BOUND_OR_NOUN.has(first) &&
+      SINGLE_JOSA_SUFFIXES.includes(second) &&
+      isBatchimCompatibleJosa(first, second)
+    ) {
+      return '';
+    }
+  }
+
+  // 1음절 조사를 받침 일치 조건과 함께 떼어내 `전문가·에세이·피부과` 같은 단어 오분리를 방지해요.
   if (!PROTECTED_WORDS.has(token)) {
     for (const suffix of SINGLE_JOSA_SUFFIXES) {
       if (token.endsWith(suffix)) {
         const stem = token.slice(0, token.length - suffix.length);
-        if (stem.length >= 2) {
+        if (stem.length >= 2 && isBatchimCompatibleJosa(stem[stem.length - 1], suffix)) {
           token = stem;
           break;
         }
@@ -746,6 +982,7 @@ function stemKoreanToken(rawToken: string): string {
     }
   }
 
+  if (EXTRA_PROSE_NOISE_WORDS.has(token)) return '';
   return token;
 }
 
@@ -753,7 +990,7 @@ function isNoiseToken(token: string): boolean {
   if (!token || token.length < 2) return true;
   if (PURE_NUMBER_RE.test(token)) return true;
   if (NUMERIC_UNIT_RE.test(token)) return true;
-  if (NOISE_WORDS.has(token)) return true;
+  if (NOISE_WORDS.has(token) || EXTRA_PROSE_NOISE_WORDS.has(token)) return true;
   // 숫자+영문이 아닌 숫자+한글 조사 패턴(예: 12일에 -> 12일)을 추가 차단해요.
   if (/^\d+[가-힣]+$/.test(token)) return true;
   return false;
@@ -1058,23 +1295,444 @@ export function extractAutoHashtags(title: string, options: AutoTagOptions = {})
   return result;
 }
 
-/** 마크다운 기호, 코드 블록, URL과 파일 참조를 걷어내고 본문에서 자동 해시태그 추출용 텍스트를 정리해요. */
-export function cleanDocumentBodyExcerpt(body: string, limit = 600): string {
-  return body
+export interface DocumentTemplateHint {
+  sections?: readonly { title: string }[];
+  defaultContent?: string;
+  tags?: readonly string[];
+}
+
+export interface ParsedDocumentForTagging {
+  title: string;
+  userHeadings: string[];
+  bodyLines: string[];
+  inlineTags: string[];
+}
+
+const TEMPLATE_PLACEHOLDER_TAGS = new Set([
+  '#메인키워드',
+  '#서브키워드1',
+  '#서브키워드2',
+  '#관련주제',
+  '#지역맛집',
+  '#가게이름',
+  '#대표메뉴',
+  '#맛집추천',
+  '#제품명',
+  '#직무키워드',
+  '#여행지',
+  '#여행코스',
+  '#여행기록',
+  '#여행꿀팁',
+]);
+
+// 세션 문서 템플릿에 반복되는 구조 중제목은 주제 태그에서 제외해요.
+const STRUCTURAL_HEADING_SET = new Set([
+  '발행 관리',
+  '발행 전 체크리스트',
+  '발행 후 회고',
+  '키워드와 분량 점검',
+  '톤앤매너',
+  '고정 댓글과 스토리',
+  '링크와 지도 자리',
+  '한 번에 여러 곳에',
+  '표지 문구 후보',
+  '사진',
+  '대표 사진',
+  '제목',
+  '작성 정보',
+  '여행 정보',
+  '회의 정보',
+  '학습 정보',
+  '서지 정보',
+  '정보',
+  '도입',
+  '도입부',
+  '서론',
+  '본문',
+  '본론',
+  '결론',
+  '마무리',
+  '마무리 인사',
+  '마무리 한마디',
+  '짧은 글',
+  '해시태그',
+  '참석자',
+  '결정 사항',
+  '할 일',
+  '남은 질문',
+  '오늘 한 일',
+  '오늘의 목표',
+  '한 일',
+  '못 한 일',
+  '못 한 일과 이유',
+  '이슈와 공유할 것',
+  '내일 할 일',
+  '한 줄 회고',
+  '회고',
+  '메모',
+  '문제 정의',
+  '방법론',
+  '실험 결과',
+  '인사이트',
+  '초록',
+  '핵심 기여',
+  '한계와 의문',
+  '시간 기록',
+  '숫자 결산',
+  '복습',
+  '핵심 원칙',
+  '한 줄 철학',
+  '핵심 장소',
+  '여행 요약과 경비',
+  '일자별 코스',
+  '베스트와 꿀팁',
+  '여행 꿀팁',
+  '장점과 아쉬운 점',
+  '총평',
+  'overview',
+  'summary',
+  'intro',
+  'introduction',
+  'method',
+  'methods',
+  'results',
+  'conclusion',
+  'todo',
+  'notes',
+]);
+
+// 발행·체크리스트·결산처럼 실제 주제가 아니라 관리 메타만 담긴 섹션은 본문도 제외해요.
+const META_ONLY_SECTION_SET = new Set([
+  '발행 관리',
+  '발행 전 체크리스트',
+  '발행 후 회고',
+  '키워드와 분량 점검',
+  '톤앤매너',
+  '고정 댓글과 스토리',
+  '링크와 지도 자리',
+  '한 번에 여러 곳에',
+  '표지 문구 후보',
+  '사진',
+  '대표 사진',
+  '마무리 인사',
+  '마무리 한마디',
+  '시간 기록',
+  '숫자 결산',
+]);
+
+const STRUCTURAL_SLOT_HEADING_RE =
+  /^(?:본론|안건|메뉴|장소|후보|원칙|차이|장점|단점|핵심\s*기능|섹션|파트|사진|카드)\s*\d*$|^\d+\s*일\s*차$/i;
+
+const KNOWN_FIELD_KEYS = new Set([
+  '제목',
+  '상태',
+  '발행 플랫폼',
+  '발행 url',
+  '작성일',
+  '카테고리',
+  '메인 키워드',
+  '서브 키워드',
+  '공개 설정',
+  '참석자',
+  '담당',
+  '담당자',
+  '마감',
+  '날짜',
+  '일시',
+  '장소',
+  '할 일',
+  '못 한 일',
+  '이유',
+  '저자',
+  '연도',
+  '출판',
+  '출처',
+  '키워드',
+  '컨디션',
+  '총 시간',
+  '목표',
+  '1일',
+  '3일',
+  '7일',
+  '14일',
+  '30일',
+  '대형 태그',
+  '중형 태그',
+  '소형 태그',
+]);
+
+const GUIDANCE_QUOTE_END_RE =
+  /(?:적어요|써요|넣어요|알려\s*줘요|확인해요|남겨\s*주세요|부탁드려요|권해요|붙여요|뽑아\s*둬요|골라요|돼요|쌓여요|보여요)\.?$/;
+const PLACEHOLDER_PAREN_RE =
+  /\([^()\n]{1,42}(?:적기|입력|작성|기입|넣기|쓰기|선택|기재|표기|예시)\)/g;
+const PLACEHOLDER_BRACKET_RE =
+  /\[[^[\]\n]{1,42}(?:적기|입력|작성|예시|출처\s*필요)\]/g;
+const HEX_COLOR_TAG_RE = /^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+const STUDY_DATA_FENCES = new Set(['복습', '할일']);
+const STUDY_SKIP_FENCES = new Set(['시간', '결산']);
+
+function normalizeHeadingText(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^#{1,6}\s+/, '')
+    .replace(/^\d+[.)]\s*/, '')
+    .replace(/:+\s*$/, '')
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+}
+
+function isStructuralHeading(
+  normalized: string,
+  templateHeadingSet: ReadonlySet<string>,
+): boolean {
+  if (!normalized) return true;
+  if (templateHeadingSet.has(normalized)) return true;
+  if (STRUCTURAL_HEADING_SET.has(normalized)) return true;
+  if (STRUCTURAL_SLOT_HEADING_RE.test(normalized)) return true;
+  return false;
+}
+
+function buildTemplateScaffolding(template?: DocumentTemplateHint): {
+  exactLines: Set<string>;
+  headings: Set<string>;
+  fieldKeys: Set<string>;
+  placeholderTags: Set<string>;
+} {
+  const exactLines = new Set<string>();
+  const headings = new Set<string>();
+  const fieldKeys = new Set<string>();
+  const placeholderTags = new Set<string>(TEMPLATE_PLACEHOLDER_TAGS);
+
+  for (const section of template?.sections ?? []) {
+    const norm = normalizeHeadingText(section.title);
+    if (norm) headings.add(norm);
+  }
+
+  if (template?.defaultContent) {
+    for (const rawLine of template.defaultContent.split(/\r?\n/)) {
+      const trimmed = rawLine.trim();
+      if (!trimmed) continue;
+      exactLines.add(trimmed);
+      if (/^#{1,6}\s+/.test(trimmed)) {
+        const norm = normalizeHeadingText(trimmed);
+        if (norm) headings.add(norm);
+        const colonIdx = trimmed.indexOf(':');
+        if (colonIdx > 0) {
+          const left = normalizeHeadingText(trimmed.slice(0, colonIdx));
+          if (left) headings.add(left);
+        }
+      }
+      const fieldMatch = trimmed.match(/^(?:[-*+]\s+(?:\[[ xX]\]\s+)?)?([^:\n]{1,24}):/);
+      if (fieldMatch) {
+        fieldKeys.add(fieldMatch[1].replace(/\([^)]*\)/g, '').trim().toLowerCase());
+      }
+      for (const tag of stripInlineHashtags(trimmed).tags) {
+        placeholderTags.add(tag);
+      }
+    }
+  }
+
+  return { exactLines, headings, fieldKeys, placeholderTags };
+}
+
+function stripInlineMarkdownNoise(line: string): string {
+  return line
     .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`[^`\n]*`/g, ' ')
     .replace(/https?:\/\/\S+/g, ' ')
     .replace(/\bfile:[A-Za-z0-9_-]+\b/g, ' ')
-    .replace(/^\s*#{1,6}\s+/gm, '')
-    .replace(/^\s*[-*+]\s+(?:\[[ xX]\]\s+)?/gm, '')
-    .replace(/[*_`>~|]/g, ' ')
-    .replace(/\s+/g, ' ')
+    .replace(PLACEHOLDER_PAREN_RE, ' ')
+    .replace(PLACEHOLDER_BRACKET_RE, ' ')
+    .replace(/[*_~]/g, ' ');
+}
+
+function isValidDocumentInlineTag(tag: string, placeholderTags: ReadonlySet<string>): boolean {
+  if (!tag || placeholderTags.has(tag)) return false;
+  if (HEX_COLOR_TAG_RE.test(tag) && /\d/.test(tag)) return false;
+  if (tag === '#include' || tag === '#define' || tag === '#pragma' || tag === '#ifdef') {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * 세션 문서의 마크다운 본문에서 템플릿 중제목·안내 인용문·빈 라벨·코드블록을 제거하고
+ * 제목, 사용자 커스텀 소제목, 실제 본문 줄, 유효 인라인 해시태그를 분리해 돌려줘요.
+ */
+export function parseDocumentForTagging(
+  doc: { title: string; body: string },
+  template?: DocumentTemplateHint,
+): ParsedDocumentForTagging {
+  const scaffold = buildTemplateScaffolding(template);
+  const inlineTagSet = new Set<string>();
+  const addInlineTag = (tag: string) => {
+    const normalized = normalizeHashtag(tag);
+    if (normalized && isValidDocumentInlineTag(normalized, scaffold.placeholderTags)) {
+      inlineTagSet.add(normalized);
+    }
+  };
+
+  const titleStripped = stripInlineHashtags(stripInlineMarkdownNoise(doc.title));
+  for (const tag of titleStripped.tags) addInlineTag(tag);
+
+  const userHeadings: string[] = [];
+  const bodyLines: string[] = [];
+  const lines = doc.body.split(/\r?\n/);
+
+  let fenceMarker: string | null = null;
+  let fenceMode: 'code' | 'study-data' | 'study-skip' = 'code';
+  let skipSectionBody = false;
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+
+    // 코드 펜스 및 학습일지 전용 블록(`복습`/`할일`/`시간`/`결산`)을 인라인 태그 추출 전에 구분해요.
+    const fenceMatch = trimmed.match(/^(`{3,}|~{3,})\s*([^\s`~]*)/);
+    if (fenceMatch) {
+      if (fenceMarker === null) {
+        fenceMarker = fenceMatch[1][0];
+        const info = (fenceMatch[2] ?? '').trim().toLowerCase();
+        if (STUDY_DATA_FENCES.has(info)) {
+          fenceMode = 'study-data';
+        } else if (STUDY_SKIP_FENCES.has(info)) {
+          fenceMode = 'study-skip';
+        } else {
+          fenceMode = 'code';
+        }
+      } else if (trimmed.startsWith(fenceMarker.repeat(3))) {
+        fenceMarker = null;
+        fenceMode = 'code';
+      }
+      continue;
+    }
+
+    if (fenceMarker !== null) {
+      if (fenceMode !== 'study-data') continue;
+      if (scaffold.exactLines.has(trimmed)) continue;
+      const cleanedStudyLine = stripInlineMarkdownNoise(trimmed)
+        .replace(/^\s*(?:\d+일|복습|할\s*일|체크)\s*:\s*/i, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (cleanedStudyLine) {
+        const stripped = stripInlineHashtags(cleanedStudyLine);
+        for (const tag of stripped.tags) addInlineTag(tag);
+        if (stripped.cleanTitle) bodyLines.push(stripped.cleanTitle);
+      }
+      continue;
+    }
+
+    // 수정되지 않은 템플릿 기본 줄은 통째로 건너뛰어요.
+    if (scaffold.exactLines.has(trimmed)) {
+      if (/^#{1,6}\s+/.test(trimmed)) {
+        skipSectionBody = META_ONLY_SECTION_SET.has(normalizeHeadingText(trimmed));
+      }
+      continue;
+    }
+
+    // 마크다운 제목 줄: 템플릿·구조 중제목은 제외하고, 사용자가 직접 쓴 소제목만 승격해요.
+    if (/^#{1,6}\s+/.test(trimmed)) {
+      const noMarker = trimmed.replace(/^#{1,6}\s+/, '').trim();
+      const normFull = normalizeHeadingText(noMarker);
+      if (META_ONLY_SECTION_SET.has(normFull)) {
+        skipSectionBody = true;
+        continue;
+      }
+      skipSectionBody = false;
+
+      const colonIdx = noMarker.indexOf(':');
+      if (colonIdx > 0) {
+        const leftNorm = normalizeHeadingText(noMarker.slice(0, colonIdx));
+        const rightRaw = stripInlineMarkdownNoise(noMarker.slice(colonIdx + 1)).trim();
+        const rightNorm = normalizeHeadingText(rightRaw);
+        if (isStructuralHeading(leftNorm, scaffold.headings)) {
+          if (rightRaw && !isStructuralHeading(rightNorm, scaffold.headings) && rightNorm !== '소제목') {
+            const stripped = stripInlineHashtags(rightRaw);
+            for (const tag of stripped.tags) addInlineTag(tag);
+            if (stripped.cleanTitle) userHeadings.push(stripped.cleanTitle);
+          }
+          continue;
+        }
+      }
+
+      if (isStructuralHeading(normFull, scaffold.headings)) {
+        continue;
+      }
+
+      const cleanedHeading = stripInlineMarkdownNoise(noMarker).replace(/\s+/g, ' ').trim();
+      const stripped = stripInlineHashtags(cleanedHeading);
+      for (const tag of stripped.tags) addInlineTag(tag);
+      if (stripped.cleanTitle) userHeadings.push(stripped.cleanTitle);
+      continue;
+    }
+
+    if (skipSectionBody) continue;
+
+    // 템플릿 안내 인용문(`> ... 적어요/넣어요`)은 제외하고, 사용자가 쓴 인용문은 유지해요.
+    if (trimmed.startsWith('>')) {
+      const quoteBody = trimmed.replace(/^>+\s*/, '').trim();
+      if (!quoteBody || GUIDANCE_QUOTE_END_RE.test(quoteBody)) continue;
+      const cleaned = stripInlineMarkdownNoise(quoteBody).replace(/\s+/g, ' ').trim();
+      const stripped = stripInlineHashtags(cleaned);
+      for (const tag of stripped.tags) addInlineTag(tag);
+      if (stripped.cleanTitle) bodyLines.push(stripped.cleanTitle);
+      continue;
+    }
+
+    // 글머리·체크박스 및 `- 제목:`, `- 이유:` 같은 라벨 접두어를 벗기고 실제 값만 남겨요.
+    let content = trimmed
+      .replace(/^[-*+]\s+(?:\[[ xX]\]\s+)?/, '')
+      .replace(/^\d+[.)]\s+/, '')
+      .trim();
+    if (!content || /^[-_*]{3,}$/.test(content)) continue;
+
+    const fieldMatch = content.match(/^([^:\n]{1,24}):\s*(.*)$/);
+    if (fieldMatch) {
+      const rawKey = fieldMatch[1].replace(/\([^)]*\)/g, '').trim().toLowerCase();
+      const valuePart = fieldMatch[2].trim();
+      if (KNOWN_FIELD_KEYS.has(rawKey) || scaffold.fieldKeys.has(rawKey) || !valuePart) {
+        content = valuePart;
+      }
+    }
+    if (!content) continue;
+
+    const cleanedLine = stripInlineMarkdownNoise(content)
+      .replace(/\|/g, ' | ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!cleanedLine) continue;
+
+    const stripped = stripInlineHashtags(cleanedLine);
+    for (const tag of stripped.tags) addInlineTag(tag);
+    if (stripped.cleanTitle) {
+      bodyLines.push(stripped.cleanTitle);
+    }
+  }
+
+  return {
+    title: titleStripped.cleanTitle,
+    userHeadings,
+    bodyLines,
+    inlineTags: [...inlineTagSet],
+  };
+}
+
+/** 마크다운 기호, 템플릿 중제목, 안내 인용문, 코드 블록, URL과 파일 참조를 걷어내고 본문 요약 텍스트를 돌려줘요. */
+export function cleanDocumentBodyExcerpt(
+  body: string,
+  limit = 600,
+  template?: DocumentTemplateHint,
+): string {
+  const parsed = parseDocumentForTagging({ title: '', body }, template);
+  return [...parsed.userHeadings, ...parsed.bodyLines]
+    .join('\n')
     .trim()
     .slice(0, limit);
 }
 
 export interface DocumentAutoTagOptions {
+  template?: DocumentTemplateHint;
   templateTags?: readonly string[];
   preferredTags?: readonly string[];
   corpusFreq?: ReadonlyMap<string, number>;
@@ -1089,33 +1747,162 @@ export interface DocumentAutoTagResult {
 }
 
 /**
- * 세션 문서의 제목과 마크다운 본문에서 로컬 규칙 기반으로 적절한 해시태그를 추출하고 기존 태그와 병합해요.
- * - 본문의 인라인 `#태그`와 정리된 본문 요약 키워드(RAKE + 선호 태그 + 코퍼스 빈도 + 도메인 패싯)를 결합해요.
- * - 추출 결과가 2개 미만이면 양식 기본 태그(`templateTags`)로 보조해요.
+ * 세션 문서의 제목, 사용자 소제목, 본문에서 구조 보일러플레이트를 제외한 뒤
+ * 영역별 최고 가중치(제목 1.8x > 커스텀 소제목 1.3x > 본문 1.0x)와 로컬 규칙으로 해시태그를 추출해요.
  */
 export function extractDocumentAutoHashtags(
   doc: { title: string; body: string; tags?: readonly string[] },
   options: DocumentAutoTagOptions = {},
 ): DocumentAutoTagResult {
+  const level = normalizeTagExtractionLevel(options.level ?? 3);
+  const cfg = TAG_LEVEL_CONFIG[level];
   const maxTags = Math.max(1, options.maxTags ?? 5);
-  const inlineTags = [
-    ...stripInlineHashtags(doc.title).tags,
-    ...stripInlineHashtags(doc.body.slice(0, 1600)).tags,
-  ];
-  const excerpt = cleanDocumentBodyExcerpt(doc.body, 800);
-  const combinedSource = excerpt ? `${doc.title} ${excerpt}`.trim() : doc.title.trim();
+  const parsed = parseDocumentForTagging(doc, options.template);
 
-  const autoTags = combinedSource
-    ? extractAutoHashtags(combinedSource, {
-        level: options.level ?? 3,
-        maxTags,
-        preferredTags: options.preferredTags,
-        corpusFreq: options.corpusFreq,
-      })
-    : [];
+  const preferredSet = new Set<string>();
+  for (const rawPref of options.preferredTags ?? []) {
+    const normalized = normalizeHashtag(rawPref);
+    if (normalized) preferredSet.add(normalized);
+  }
+
+  type ZoneEntry = { text: string; zoneWeight: number; baseBoost: number };
+  const zones: ZoneEntry[] = [];
+  if (parsed.title) {
+    zones.push({ text: parsed.title, zoneWeight: 1.8, baseBoost: 0.9 });
+  }
+  for (const heading of parsed.userHeadings) {
+    zones.push({ text: heading, zoneWeight: 1.3, baseBoost: 0.45 });
+  }
+  for (const line of parsed.bodyLines.slice(0, 60)) {
+    zones.push({ text: line, zoneWeight: 1.0, baseBoost: 0 });
+  }
+
+  const tokenStats = new Map<
+    string,
+    {
+      freq: number;
+      maxRake: number;
+      maxZoneWeight: number;
+      maxBaseBoost: number;
+      firstOrder: number;
+    }
+  >();
+  const compoundStats = new Map<
+    string,
+    { parts: [string, string]; maxZoneWeight: number; maxBaseBoost: number }
+  >();
+  const allTokenSet = new Set<string>();
+  let orderCounter = 0;
+
+  for (const zone of zones) {
+    const { phrases, allTokens, compounds } = tokenizeCleanText(zone.text);
+    for (const token of allTokens) allTokenSet.add(token);
+
+    for (const phrase of phrases) {
+      const cappedRake = 1 + Math.log2(Math.min(phrase.length, 3)) * 0.65;
+      for (const token of phrase) {
+        const cur = tokenStats.get(token);
+        if (!cur) {
+          tokenStats.set(token, {
+            freq: 1,
+            maxRake: cappedRake,
+            maxZoneWeight: zone.zoneWeight,
+            maxBaseBoost: zone.baseBoost,
+            firstOrder: orderCounter++,
+          });
+        } else {
+          cur.freq += 1;
+          if (cappedRake > cur.maxRake) cur.maxRake = cappedRake;
+          if (zone.zoneWeight > cur.maxZoneWeight) cur.maxZoneWeight = zone.zoneWeight;
+          if (zone.baseBoost > cur.maxBaseBoost) cur.maxBaseBoost = zone.baseBoost;
+        }
+      }
+    }
+
+    for (const compound of compounds) {
+      allTokenSet.add(compound.tag);
+      const prev = compoundStats.get(compound.tag);
+      if (!prev) {
+        compoundStats.set(compound.tag, {
+          parts: compound.parts,
+          maxZoneWeight: zone.zoneWeight,
+          maxBaseBoost: zone.baseBoost,
+        });
+      } else {
+        if (zone.zoneWeight > prev.maxZoneWeight) prev.maxZoneWeight = zone.zoneWeight;
+        if (zone.baseBoost > prev.maxBaseBoost) prev.maxBaseBoost = zone.baseBoost;
+      }
+    }
+  }
+
+  const candidateScores = new Map<string, number>();
+  const compoundPartsByTag = new Map<string, [string, string]>();
+
+  const setMaxScore = (rawKey: string, score: number) => {
+    const normalized = normalizeHashtag(rawKey);
+    if (!normalized) return;
+    const key = normalized.slice(1);
+    const prev = candidateScores.get(key);
+    if (prev === undefined || score > prev) {
+      candidateScores.set(key, score);
+    }
+  };
+
+  for (const [token, stat] of tokenStats.entries()) {
+    // 같은 단어가 소제목·본문에 반복돼도 영역 가중치는 최댓값 1개만 반영해 소제목 독점을 막아요.
+    const repeatBonus = Math.min(0.9, (stat.freq - 1) * 0.3);
+    const posBonus = stat.firstOrder < 4 ? 0.25 * (1 - stat.firstOrder / 4) : 0;
+    let score = (stat.maxRake + repeatBonus) * stat.maxZoneWeight + stat.maxBaseBoost + posBonus;
+    if (DOMAIN_ANCHOR_WORDS.has(token)) {
+      score += 0.35;
+    }
+    if (WEAK_MODIFIER_WORDS.has(token) && !preferredSet.has(`#${token}`)) {
+      score -= level <= 2 ? 1.35 : 0.85;
+    }
+    const asTag = `#${token}`;
+    if (preferredSet.has(asTag)) score += 2.2;
+    const corpusCount = options.corpusFreq?.get(asTag) ?? 0;
+    if (corpusCount > 1) {
+      score += Math.min(1.1, Math.log1p(corpusCount) * 0.45);
+    }
+    setMaxScore(token, score);
+  }
+
+  for (const [tag, stat] of compoundStats.entries()) {
+    compoundPartsByTag.set(tag, stat.parts);
+    const asTag = `#${tag}`;
+    let score = 3.2 * stat.maxZoneWeight + stat.maxBaseBoost;
+    if (preferredSet.has(asTag)) score += 1.8;
+    const corpusCount = options.corpusFreq?.get(asTag) ?? 0;
+    if (corpusCount > 1) score += Math.min(1.0, Math.log1p(corpusCount) * 0.4);
+    setMaxScore(tag, score);
+  }
+
+  // 도메인 패싯은 실제 내용 토큰이 충분히 있을 때만 보조 추론해요.
+  if (level >= 2 && allTokenSet.size >= 2) {
+    for (const rule of DOMAIN_FACET_RULES) {
+      let hits = 0;
+      for (const kw of rule.keywords) {
+        if (allTokenSet.has(kw)) hits += 1;
+      }
+      if (hits >= 2) {
+        let facetScore = rule.minScore + (hits - 1) * 0.45;
+        const asTag = `#${rule.tag}`;
+        if (preferredSet.has(asTag)) facetScore += 1.2;
+        setMaxScore(rule.tag, facetScore);
+      }
+    }
+  }
+
+  const ranked = [...candidateScores.entries()].sort((a, b) => {
+    if (b[1] !== a[1]) return b[1] - a[1];
+    return a[0].localeCompare(b[0], 'ko');
+  });
 
   const candidatePool: string[] = [];
   const candidateSeen = new Set<string>();
+  const suppressedSubTokens = new Set<string>();
+
   const pushCandidate = (rawTag: string) => {
     const normalized = normalizeHashtag(rawTag);
     if (!normalized || candidateSeen.has(normalized)) return;
@@ -1123,13 +1910,32 @@ export function extractDocumentAutoHashtags(
     candidatePool.push(normalized);
   };
 
-  for (const tag of inlineTags) pushCandidate(tag);
-  for (const tag of autoTags) {
+  for (const tag of parsed.inlineTags) {
     if (candidatePool.length >= maxTags) break;
     pushCandidate(tag);
   }
-  if (candidatePool.length < 2 && options.templateTags?.length) {
-    for (const tag of options.templateTags) {
+
+  const docMinScore = Math.max(cfg.minScore, 1.45);
+  for (const [key, score] of ranked) {
+    if (candidatePool.length >= maxTags) break;
+    if (suppressedSubTokens.has(key)) continue;
+    if (score < docMinScore) continue;
+    const tag = normalizeHashtag(key);
+    if (!tag || candidateSeen.has(tag)) continue;
+    candidateSeen.add(tag);
+    candidatePool.push(tag);
+    const parts = compoundPartsByTag.get(key);
+    if (parts) {
+      suppressedSubTokens.add(parts[0]);
+      suppressedSubTokens.add(parts[1]);
+    }
+  }
+
+  // 빈 양식 문서에는 양식 기본 태그를 억지로 채우지 않고, 실제 내용이 있을 때만 2개 미만 보조로 사용해요.
+  const hasSubstantiveContent = parsed.inlineTags.length > 0 || allTokenSet.size >= 2;
+  const fallbackTemplateTags = options.templateTags ?? options.template?.tags;
+  if (hasSubstantiveContent && candidatePool.length < 2 && fallbackTemplateTags?.length) {
+    for (const tag of fallbackTemplateTags) {
       if (candidatePool.length >= maxTags) break;
       pushCandidate(tag);
     }
