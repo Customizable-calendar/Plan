@@ -9,6 +9,7 @@ import {
   extractAutoHashtags,
   extractDocumentAutoHashtags,
   normalizeHashtag,
+  parseDocumentForTagging,
   stripInlineHashtags,
 } from './autoTags.ts';
 import {
@@ -39,6 +40,7 @@ import {
   buildHashtagGraph,
   centerCameraOnNode,
   clampGraphCamera,
+  computeCompactGraphWorldSize,
   computeHopDistances,
   computeNodeDisplayTiers,
   extractHashtags,
@@ -65,6 +67,7 @@ import {
   MAX_EVENT_TITLE_LENGTH,
   overlaps,
   parseEventFormDefaults,
+  resetSheetTargetForTaskSelection,
   resolveEndDurationMinutes,
   shiftDay,
   splitTitleAndTags,
@@ -1907,4 +1910,211 @@ test('resolveNodeDragUpdate ignores micro-tap jitter below slop and applies scal
   assert(clamped.position !== null);
   assert.equal(clamped.position.x, 600 - 48);
   assert.equal(clamped.position.y, 44);
+});
+
+test('FIX-01: resetSheetTargetForTaskSelection clears stale editEvent, initialHour, and notice before TimeCandidates', () => {
+  assert.equal(resetSheetTargetForTaskSelection(undefined), undefined);
+
+  const staleTarget = {
+    day: '2026-12-18',
+    initialHour: 14,
+    initialTab: 'add',
+    editEvent: {
+      id: 'local-1',
+      calendarId: 'demo',
+      title: '삭제된 일정',
+      startAt: '2026-12-18T05:00:00.000Z',
+      endAt: '2026-12-18T06:00:00.000Z',
+      allDay: false,
+      timezone: 'Asia/Seoul',
+      source: 'google',
+    },
+    notice: '일정을 삭제했어요.',
+  };
+  const reset = resetSheetTargetForTaskSelection(staleTarget);
+  assert.deepEqual(reset, { day: '2026-12-18', initialTab: 'agenda' });
+  assert.equal('editEvent' in (reset ?? {}), false);
+  assert.equal('initialHour' in (reset ?? {}), false);
+  assert.equal('notice' in (reset ?? {}), false);
+});
+
+test('FEAT2-A: session auto-tag excludes template structural subheadings, boilerplate, code blocks, and Korean particle leaks', () => {
+  const templatesDir = new URL('../../../../packages/shared/src/templates/', import.meta.url);
+  for (const file of [
+    'blog.json',
+    'meeting-notes.json',
+    'research-paper.json',
+    'work-log.json',
+    'food-review.json',
+    'study-log.json',
+  ]) {
+    const tpl = JSON.parse(readFileSync(new URL(file, templatesDir), 'utf8'));
+    const untouched = extractDocumentAutoHashtags(
+      { title: '', body: tpl.defaultContent ?? '' },
+      { template: tpl },
+    );
+    assert.deepEqual(
+      untouched.extractedTags,
+      [],
+      `untouched ${file} template should not emit boilerplate tags: ${JSON.stringify(untouched.extractedTags)}`,
+    );
+  }
+
+  // 1) 픽스처 연구논문: ## 서지 정보 / - 제목: (읽을 논문 제목 적기) / ## 실험 결과 등 중제목·라벨 제외
+  const researchTpl = JSON.parse(readFileSync(new URL('research-paper.json', templatesDir), 'utf8'));
+  const research = extractDocumentAutoHashtags(
+    {
+      title: '논문 리뷰: 메모에서 일정 뽑기',
+      body: '## 서지 정보\n- 제목: (읽을 논문 제목 적기)\n\n## 문제 정의\n짧은 메모에서 일정과 할 일을 자동으로 나눌 수 있을까?\n\n## 방법론\n- 규칙으로 먼저 잡고, 애매한 것만 AI로 보내기\n\n## 실험 결과\n\n## 인사이트\n- 우리 앱 추출기 설계와 비교해 보기\n',
+    },
+    { template: researchTpl },
+  );
+  for (const noise of ['#제목', '#서지', '#정보', '#실험', '#뽑기']) {
+    assert.equal(research.extractedTags.includes(noise), false, `should exclude ${noise}`);
+  }
+  assert(
+    research.extractedTags.includes('#논문리뷰') || research.extractedTags.includes('#논문'),
+    `should capture paper topic: ${JSON.stringify(research.extractedTags)}`,
+  );
+
+  // 2) 픽스처 회의록 & 블로그: ## 참석자 / ## 결정 사항 / #앱을 / #만들며 제외
+  const meetingTpl = JSON.parse(readFileSync(new URL('meeting-notes.json', templatesDir), 'utf8'));
+  const meeting = extractDocumentAutoHashtags(
+    {
+      title: '회의록 10/20',
+      body: '## 참석자\n- 민수\n\n## 결정 사항\n- 기획 회의는 강남에서\n\n## 할 일\n- 견적서 보내기\n\n## 남은 질문\n',
+    },
+    { template: meetingTpl },
+  );
+  assert.equal(meeting.extractedTags.includes('#참석자'), false);
+  assert.equal(meeting.extractedTags.includes('#결정'), false);
+
+  const blogTpl = JSON.parse(readFileSync(new URL('blog.json', templatesDir), 'utf8'));
+  const blog = extractDocumentAutoHashtags(
+    {
+      title: '메모 앱을 바이브 코딩으로 만들며 배운 것',
+      body: '## 도입\n\n## 본문\n\n## 마무리\n',
+    },
+    { template: blogTpl },
+  );
+  for (const noise of ['#앱을', '#만들며', '#배운', '#도입', '#본문', '#마무리']) {
+    assert.equal(blog.extractedTags.includes(noise), false, `should exclude ${noise}`);
+  }
+  assert(
+    blog.extractedTags.includes('#바이브코딩') || blog.extractedTags.includes('#코딩'),
+    `should capture coding topic: ${JSON.stringify(blog.extractedTags)}`,
+  );
+
+  // 3) 사용자 커스텀 소제목 + 콜론 혼합 소제목은 유지하고, 코드 블록 #include/#ff00aa는 차단해요.
+  const parsedCustom = parseDocumentForTagging(
+    {
+      title: '백엔드 스터디',
+      body: [
+        '## 참석자',
+        '- 지영',
+        '## API 인증 구조 개편',
+        '## 2. 본론 1: 싱글 오리진 원두와 추출 방식',
+        '```c',
+        '#include <stdio.h>',
+        '#define PORT 8080',
+        '// #ff00aa',
+        '```',
+        '```복습',
+        '1일: 가상메모리 페이징 알고리즘 복습',
+        '```',
+        '- 문서와 가게 광고 개요 전문가 추출기 확인',
+      ].join('\n'),
+    },
+    blogTpl,
+  );
+  assert(parsedCustom.userHeadings.includes('API 인증 구조 개편'));
+  assert(parsedCustom.userHeadings.includes('싱글 오리진 원두와 추출 방식'));
+  assert.equal(parsedCustom.inlineTags.includes('#include'), false);
+  assert.equal(parsedCustom.inlineTags.includes('#define'), false);
+  assert.equal(parsedCustom.inlineTags.includes('#ff00aa'), false);
+  assert(parsedCustom.bodyLines.some((line) => line.includes('가상메모리')));
+
+  // 4) `-해` 축약 서술어(비교해/정리해)는 차단하고, 실제 명사(지중해/자연재해)는 유지해요.
+  const verbVsNoun = extractDocumentAutoHashtags(
+    {
+      title: '지중해 자연재해 보고서',
+      body: '우리 앱 추출기 설계와 비교해 보기 및 자료 정리해 공유하기',
+    },
+    { maxTags: 6, level: 3 },
+  );
+  assert.equal(verbVsNoun.extractedTags.includes('#비교해'), false);
+  assert.equal(verbVsNoun.extractedTags.includes('#정리해'), false);
+  assert(verbVsNoun.extractedTags.includes('#지중해'));
+  assert(verbVsNoun.extractedTags.includes('#자연재해'));
+});
+
+test('FEAT2-B: graph algorithm prevents lexical false positives, keeps synonym groups connected, fixes weight inversion, and isolates 0-degree nodes', () => {
+  // 1) #로그 <-> #블로그 오연결 차단, #회의 <-> #회의록 / #근력 <-> #근력운동은 유지
+  assert.equal(computeLexicalSimilarity('#로그', '#블로그'), 0);
+  assert(computeLexicalSimilarity('#회의', '#회의록') >= 0.75);
+  assert(computeLexicalSimilarity('#근력', '#근력운동') >= 0.75);
+
+  // 2) K=2 제한에서도 운동 유의어 그룹이 단일 연결 컴포넌트로 유지돼요.
+  const exerciseTags = ['#러닝', '#조깅', '#헬스장', '#운동', '#근력', '#스트레칭'];
+  const exerciseItems = exerciseTags.map((tag, i) => ({
+    id: `ex-${i}`,
+    title: `항목 ${i}`,
+    tags: [tag],
+  }));
+  const semLinks = computeSemanticLinks(exerciseItems, { maxNeighborsPerNode: 2 });
+  const adj = new Map(exerciseTags.map((t) => [t, new Set()]));
+  for (const link of semLinks) {
+    adj.get(link.source)?.add(link.target);
+    adj.get(link.target)?.add(link.source);
+  }
+  const visited = new Set([exerciseTags[0]]);
+  const queue = [exerciseTags[0]];
+  while (queue.length > 0) {
+    const cur = queue.shift();
+    for (const nb of adj.get(cur) ?? []) {
+      if (!visited.has(nb)) {
+        visited.add(nb);
+        queue.push(nb);
+      }
+    }
+  }
+  assert.equal(visited.size, exerciseTags.length);
+
+  // 3) 동시 출현 + 의미 유사 엣지는 의미 유사 단독 엣지보다 가중치가 높고, 고립 노드는 군집 헤일로에 섞이지 않아요.
+  const graphItems = [
+    { id: '1', title: '과제 숙제', tags: ['#과제', '#숙제'] },
+    { id: '2', title: '레포트', tags: ['#레포트'] },
+    { id: '3', title: '고립 문서', tags: ['#견적서'] },
+  ];
+  const graphSem = computeSemanticLinks(graphItems);
+  const graph = buildHashtagGraph(graphItems, { semanticLinks: graphSem });
+  const edges = buildHashtagEdges(graph);
+  const bothEdge = edges.find(
+    (e) =>
+      (e.source === '#과제' && e.target === '#숙제') ||
+      (e.source === '#숙제' && e.target === '#과제'),
+  );
+  const semOnlyEdge = edges.find(
+    (e) =>
+      (e.source === '#과제' && e.target === '#레포트') ||
+      (e.source === '#레포트' && e.target === '#과제'),
+  );
+  assert(bothEdge && semOnlyEdge);
+  assert(bothEdge.weight > semOnlyEdge.weight);
+
+  const layout = layoutHashtagGraph(graph, { width: 380, height: 480 });
+  const isolatedNode = layout.nodes.find((n) => n.tag === '#견적서');
+  assert(isolatedNode);
+  assert.equal(
+    layout.clusters.some((c) => c.id === isolatedNode.cluster),
+    false,
+  );
+
+  // 4) 소규모 그래프(5개)와 중규모(14개) 모두 모바일 뷰포트에 컴팩트하고 완만하게 맞춰져요.
+  const compact = computeCompactGraphWorldSize(5, 350, 480);
+  assert(compact.worldWidth <= 370);
+  assert(compact.worldHeight <= 510);
+  const midCompact = computeCompactGraphWorldSize(14, 390, 480);
+  assert(midCompact.worldWidth <= 580);
+  assert(midCompact.worldHeight <= 620);
 });

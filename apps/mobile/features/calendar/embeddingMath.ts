@@ -406,7 +406,9 @@ function jamoDiceSimilarity(a: string, b: string): number {
     }
   }
   const dice = (2 * overlap) / (bigramsA.length + (nfdB.length - 1));
-  if (dice < 0.48) return 0;
+  // 2글자 이하 짧은 단어와 앞글자가 다른 단어(예: 로그 vs 블로그)는 우연한 자모 겹침을 엄격히 차단해요.
+  const minDice = Math.min(a.length, b.length) <= 2 && a[0] !== b[0] ? 0.78 : 0.48;
+  if (dice < minDice) return 0;
   return Math.min(0.8, dice * 1.05);
 }
 
@@ -425,20 +427,28 @@ export function computeLexicalSimilarity(tagA: string, tagB: string): number {
     return 0.86;
   }
 
-  // 복합어(예: `알고리즘과제` vs `숙제`)가 같은 유의어 그룹에 속하면 연결해요.
+  // 복합어(예: `알고리즘과제` vs `숙제`)가 같은 유의어 그룹에 속하면 연결하되, 2글자 어근의 단어 중간 오일치는 차단해요.
+  const matchesKeyword = (word: string, kw: string) =>
+    word === kw || word.startsWith(kw) || (kw.length >= 3 && word.includes(kw));
   let bestStemGroup = 0;
   for (let gIdx = 0; gIdx < SYNONYM_GROUPS.length; gIdx++) {
     const group = SYNONYM_GROUPS[gIdx];
-    const hitA = group.some((kw) => kw.length >= 2 && a.includes(kw));
-    const hitB = group.some((kw) => kw.length >= 2 && b.includes(kw));
+    const hitA = group.some((kw) => kw.length >= 2 && matchesKeyword(a, kw));
+    const hitB = group.some((kw) => kw.length >= 2 && matchesKeyword(b, kw));
     if (hitA && hitB) {
       bestStemGroup = 0.74;
       break;
     }
   }
 
+  // 접두 일치(예: #회의↔#회의록, #근력↔#근력운동) 또는 3글자 이상 접미 일치만 허용해 #로그↔#블로그 오연결을 막아요.
   let substringScore = 0;
-  if (a.length >= 2 && b.length >= 2 && (a.includes(b) || b.includes(a))) {
+  const shorter = a.length <= b.length ? a : b;
+  const longer = a.length <= b.length ? b : a;
+  if (
+    shorter.length >= 2 &&
+    (longer.startsWith(shorter) || (shorter.length >= 3 && longer.endsWith(shorter)))
+  ) {
     substringScore = 0.78;
   }
 
@@ -644,16 +654,81 @@ export function computeSemanticLinks(
     }
   }
 
-  // 유사도가 높은 간선부터 채택하고, 양 끝 노드가 최대 이웃 수(K)를 넘지 않게 제한해요.
-  candidates.sort(
-    (a, b) =>
-      b.similarity - a.similarity ||
-      a.source.localeCompare(b.source, 'ko') ||
-      a.target.localeCompare(b.target, 'ko'),
-  );
+  const tagFreq = new Map<string, number>();
+  for (const item of items) {
+    const tags =
+      item.tags && item.tags.length > 0
+        ? normalizeTagList(item.tags)
+        : extractInlineTagsFallback(item.title);
+    for (const tag of tags) {
+      tagFreq.set(tag, (tagFreq.get(tag) ?? 0) + 1);
+    }
+  }
+
+  // 유사도 → 양 끝 태그 합산 빈도 → 결정적 가나다순으로 정렬해 매 실행 결과가 일관되게 해요.
+  candidates.sort((a, b) => {
+    if (b.similarity !== a.similarity) return b.similarity - a.similarity;
+    const freqDiff =
+      (tagFreq.get(b.source) ?? 0) +
+      (tagFreq.get(b.target) ?? 0) -
+      ((tagFreq.get(a.source) ?? 0) + (tagFreq.get(a.target) ?? 0));
+    if (freqDiff !== 0) return freqDiff;
+    return a.source.localeCompare(b.source, 'ko') || a.target.localeCompare(b.target, 'ko');
+  });
+
+  // 1차 스패닝 패스: 고신뢰 간선(>= 0.80)이 유의어 그룹을 끊지 않고 연결하되 컴포넌트 상한(10개)으로 체이닝을 막아요.
+  const parent = new Map<string, string>();
+  const compSize = new Map<string, number>();
+  const findRoot = (x: string): string => {
+    let cur = x;
+    while (parent.has(cur) && parent.get(cur) !== cur) {
+      cur = parent.get(cur)!;
+    }
+    let walk = x;
+    while (parent.has(walk) && parent.get(walk) !== cur) {
+      const next = parent.get(walk)!;
+      parent.set(walk, cur);
+      walk = next;
+    }
+    return cur;
+  };
+  const unionComps = (a: string, b: string) => {
+    const ra = findRoot(a);
+    const rb = findRoot(b);
+    if (ra === rb) return;
+    const sa = compSize.get(ra) ?? 1;
+    const sb = compSize.get(rb) ?? 1;
+    parent.set(rb, ra);
+    compSize.set(ra, sa + sb);
+  };
+
   const degree = new Map<string, number>();
   const kept: SemanticTagLink[] = [];
+  const usedKeys = new Set<string>();
+  const MAX_SPAN_COMPONENT = 10;
+
   for (const link of candidates) {
+    if (link.similarity < 0.8 && link.reason !== 'category') continue;
+    const degA = degree.get(link.source) ?? 0;
+    const degB = degree.get(link.target) ?? 0;
+    if (degA >= maxNeighborsPerNode || degB >= maxNeighborsPerNode) continue;
+    const ra = findRoot(link.source);
+    const rb = findRoot(link.target);
+    if (ra === rb) continue;
+    const combinedSize = (compSize.get(ra) ?? 1) + (compSize.get(rb) ?? 1);
+    if (link.reason !== 'category' && combinedSize > MAX_SPAN_COMPONENT) continue;
+
+    unionComps(link.source, link.target);
+    degree.set(link.source, degA + 1);
+    degree.set(link.target, degB + 1);
+    kept.push(link);
+    usedKeys.add(`${link.source}:${link.target}`);
+  }
+
+  // 2차 채움 패스: 남은 여유 차수 내에서 상위 유사도 연결을 보강해요.
+  for (const link of candidates) {
+    const key = `${link.source}:${link.target}`;
+    if (usedKeys.has(key)) continue;
     const degA = degree.get(link.source) ?? 0;
     const degB = degree.get(link.target) ?? 0;
     if (degA >= maxNeighborsPerNode || degB >= maxNeighborsPerNode) continue;

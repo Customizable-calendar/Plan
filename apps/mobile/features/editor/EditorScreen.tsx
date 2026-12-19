@@ -264,11 +264,12 @@ export function EditorScreen() {
       const preferredTags = normalizeHashtagList(categories.flatMap((c) => c.tags));
       const corpusFreq = buildCorpusFrequency(
         allDocs.map((d) => ({
-          title: `${d.title} ${cleanDocumentBodyExcerpt(d.body, 320)}`,
+          title: `${d.title} ${cleanDocumentBodyExcerpt(d.body, 320, d.templateId === doc.templateId ? template : undefined)}`,
           tags: d.tags,
         })),
       );
       const result = extractDocumentAutoHashtags(doc, {
+        template,
         templateTags: template?.tags,
         preferredTags,
         corpusFreq,

@@ -8,8 +8,11 @@ export {
   buildCorpusFrequency,
   cleanDocumentBodyExcerpt,
   extractDocumentAutoHashtags,
+  parseDocumentForTagging,
   type DocumentAutoTagOptions,
   type DocumentAutoTagResult,
+  type DocumentTemplateHint,
+  type ParsedDocumentForTagging,
 } from './autoTags';
 export { CalendarScreen } from './CalendarScreen';
 export { HashtagGraphSheet } from './HashtagGraphSheet';

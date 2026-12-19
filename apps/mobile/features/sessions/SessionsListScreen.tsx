@@ -240,8 +240,8 @@ export function SessionsListScreen() {
       const categories = await listTagCategories().catch(() => []);
       const preferredTags = normalizeHashtagList(categories.flatMap((c) => c.tags));
       const corpusFreq = buildCorpusFrequency(
-        (items ?? targets).map(({ document }) => ({
-          title: `${document.title} ${cleanDocumentBodyExcerpt(document.body, 320)}`,
+        (items ?? targets).map(({ document, template }) => ({
+          title: `${document.title} ${cleanDocumentBodyExcerpt(document.body, 320, template)}`,
           tags: document.tags,
         })),
       );
@@ -249,25 +249,31 @@ export function SessionsListScreen() {
       let totalAdded = 0;
       let anyExtracted = false;
 
-      for (const { document, template } of targets) {
-        const result = extractDocumentAutoHashtags(document, {
-          templateTags: template?.tags,
-          preferredTags,
-          corpusFreq,
-        });
-        if (result.extractedTags.length > 0) anyExtracted = true;
-        const nextTags = normalizeHashtagList(result.mergedTags);
-        const currentSet = new Set(normalizeHashtagList(document.tags));
-        const added = nextTags.filter((tag) => !currentSet.has(tag));
-        if (added.length > 0) {
-          await saveDocumentTags(document, nextTags);
-          updatedCount += 1;
-          totalAdded += added.length;
+      try {
+        for (const { document, template } of targets) {
+          const result = extractDocumentAutoHashtags(document, {
+            template,
+            templateTags: template?.tags,
+            preferredTags,
+            corpusFreq,
+          });
+          if (result.extractedTags.length > 0) anyExtracted = true;
+          const nextTags = normalizeHashtagList(result.mergedTags);
+          const currentSet = new Set(normalizeHashtagList(document.tags));
+          const added = nextTags.filter((tag) => !currentSet.has(tag));
+          if (added.length > 0) {
+            await saveDocumentTags(document, nextTags);
+            updatedCount += 1;
+            totalAdded += added.length;
+          }
+        }
+      } finally {
+        if (updatedCount > 0) {
+          setReload((n) => n + 1);
         }
       }
 
       if (updatedCount > 0) {
-        setReload((n) => n + 1);
         setMdNotice({
           text: `세션 문서 ${updatedCount}건에 해시태그 ${totalAdded}개를 자동 추출해 저장했어요.`,
           tone: 'ok',

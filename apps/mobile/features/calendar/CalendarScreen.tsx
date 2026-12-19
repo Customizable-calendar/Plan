@@ -53,6 +53,7 @@ import {
   groupEventsByDay,
   interpolateSplitSlideY,
   type QuickMenuAnchor,
+  resetSheetTargetForTaskSelection,
   shiftDay,
   shiftMonth,
   splitTitleAndTags,
@@ -556,6 +557,11 @@ export function CalendarScreen() {
     setCandidateTask(task);
   }, []);
 
+  const handleSelectTaskFromSheet = useCallback((task: Card) => {
+    setSheetTarget((prev) => resetSheetTargetForTaskSelection(prev));
+    setCandidateTask(task);
+  }, []);
+
   const openTagGraph = useCallback((tag?: string) => {
     setCandidateTask(undefined);
     setSheetTarget(undefined);
@@ -883,7 +889,7 @@ export function CalendarScreen() {
                     onToggleTaskCheck={handleToggleTaskCheck}
                     onOpenDaySheet={openDaySheet}
                     onSelectEvent={openEventEditor}
-                    onSelectTask={setCandidateTask}
+                    onSelectTask={handleSelectTaskFromSheet}
                     onPressTag={openTagGraph}
                     onJumpToday={handleJumpToday}
                     onOpenExecution={handleOpenExecution}
@@ -974,7 +980,7 @@ export function CalendarScreen() {
                       onSelectDayHeader={handleSelectTimelineDayHeader}
                       onSelectSlot={handleSelectTimelineSlot}
                       onSelectEvent={openEventEditor}
-                      onSelectTask={setCandidateTask}
+                      onSelectTask={handleSelectTaskFromSheet}
                     />
                   </ScrollView>
                 )}
@@ -1023,7 +1029,7 @@ export function CalendarScreen() {
           onChangeDay={(nextDay, nextNotice) =>
             openDaySheet(nextDay, undefined, 'agenda', nextNotice)
           }
-          onSelectTask={setCandidateTask}
+          onSelectTask={handleSelectTaskFromSheet}
           onPressTag={openTagGraph}
           onClose={() => setSheetTarget(undefined)}
         />
