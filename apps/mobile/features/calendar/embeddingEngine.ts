@@ -330,7 +330,6 @@ export function useCalendarTagSimilarity(
       guardedSynonymSimilarity:
         hdcConfig.mode === 'hybrid' ? computeGuardedSynonymSimilarity : undefined,
       modelVectorSimilarity,
-      modelVectors: calibrated,
     });
   }, [activeVectors, categories, hdcActive, hdcConfig.mode, items]);
 
