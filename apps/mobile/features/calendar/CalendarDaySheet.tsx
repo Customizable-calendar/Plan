@@ -45,6 +45,7 @@ import {
   estimateRealisticDuration,
 } from './executionIntelligence';
 import { useExecutionRecords } from './executionStore';
+import { useHdcTestConfig } from './hdcConfigStore';
 import { recordSlotChoiceFeedback, useSlotFeedbackEntries } from './slotFeedbackStore';
 import {
   clearTaskTimeSlot,
@@ -377,7 +378,10 @@ export function CalendarDaySheet({
     () => itemsWithTags.map((item) => ({ id: item.id, title: item.cleanTitle, tags: item.tags })),
     [itemsWithTags],
   );
-  const { tagSimilarity } = useCalendarTagSimilarity(itemsForSimilarity);
+  const hdcConfig = useHdcTestConfig();
+  const { tagSimilarity } = useCalendarTagSimilarity(itemsForSimilarity, 0, {
+    scope: 'goldenHour',
+  });
   const slotFeedbackEntries = useSlotFeedbackEntries();
 
   const itemTagsById = useMemo(() => {
@@ -396,9 +400,10 @@ export function CalendarDaySheet({
             level: tagLevel,
             corpusFreq: effectiveCorpusFreq,
             preferredTags,
+            hdcConfig,
           })
         : [],
-    [effectiveCorpusFreq, preferredTags, tagLevel, title],
+    [effectiveCorpusFreq, hdcConfig, preferredTags, tagLevel, title],
   );
 
   const chronotypeProfile = useMemo(
@@ -408,8 +413,9 @@ export function CalendarDaySheet({
         itemTagsById,
         tagSimilarity,
         now: openedAt,
+        hdcConfig,
       }),
-    [autoPreviewTags, executionRecords, itemTagsById, openedAt, tagSimilarity, tasks],
+    [autoPreviewTags, executionRecords, hdcConfig, itemTagsById, openedAt, tagSimilarity, tasks],
   );
 
   const preferenceBonus = useMemo(

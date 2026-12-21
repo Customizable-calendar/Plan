@@ -10,12 +10,14 @@ import {
   extractDocumentAutoHashtags,
   normalizeHashtag,
   parseDocumentForTagging,
+  registerHdcAutoTagRuntime,
   stripInlineHashtags,
 } from './autoTags.ts';
 import {
   blendTagAndContextVectors,
   buildUnigramIndex,
   centerAndNormalizeVectors,
+  computeGuardedSynonymSimilarity,
   computeLexicalSimilarity,
   computeSemanticLinks,
   cosineSimilarity,
@@ -26,6 +28,26 @@ import {
   tokenizeUnigram,
 } from './embeddingMath.ts';
 import {
+  bindBsc,
+  bscCosineSim,
+  buildCorpusRriBsc4096,
+  bundleBsc,
+  canonicalizeTagWithHdc,
+  computeHdcGoldenHourTransfer,
+  computeJamoHdcSimilarity,
+  createHdcTagSimilarity,
+  DEFAULT_HDC_TEST_CONFIG,
+  encodeJamoBsc8192,
+  enhanceTagsWithHdcExtraction,
+  getActiveHdcConfig,
+  HDC_WORDS_JAMO,
+  isHdcFeatureActive,
+  permuteBsc,
+  seededBsc,
+  splitWordsWithPureHdc,
+  trainOnlineHdcTagPrototypes,
+} from './hdcEngine.ts';
+import {
   buildDurationChipOptions,
   buildRescheduleOptions,
   computeChronotypeProfile,
@@ -33,6 +55,7 @@ import {
   estimateRealisticDuration,
   getSeoulDayType,
   inferRemainingMinutes,
+  registerHdcGoldenHourRuntime,
 } from './executionIntelligence.ts';
 import {
   applyNodePositionOverrides,
@@ -78,6 +101,18 @@ import {
   validateCalendarEventInput,
   weekDays,
 } from './model.ts';
+
+// Node 테스트 환경에서도 앱과 동일하게 HDC 런타임을 연결해요 (기본 상태는 OFF).
+registerHdcAutoTagRuntime({
+  getActiveConfig: getActiveHdcConfig,
+  canonicalizeTagWithHdc,
+  splitWordsWithPureHdc,
+  enhanceTagsWithHdcExtraction,
+});
+registerHdcGoldenHourRuntime({
+  getActiveConfig: getActiveHdcConfig,
+  computeHdcGoldenHourTransfer,
+});
 
 const suggestSlots = (...args) =>
   calculateSlots(args[0], args[1], args[2], args[3], Date.parse('2026-10-01T00:00Z'));
@@ -2117,4 +2152,304 @@ test('FEAT2-B: graph algorithm prevents lexical false positives, keeps synonym g
   const midCompact = computeCompactGraphWorldSize(14, 390, 480);
   assert(midCompact.worldWidth <= 580);
   assert(midCompact.worldHeight <= 620);
+});
+
+test('HDC BSC 원시 연산(결정적 시드·XOR 자기역원·순열 직교성·번들링 복원)이 정확히 동작해요', () => {
+  const a1 = seededBsc('hdc:test:a', HDC_WORDS_JAMO);
+  const a2 = seededBsc('hdc:test:a', HDC_WORDS_JAMO);
+  const b = seededBsc('hdc:test:b', HDC_WORDS_JAMO);
+  const c = seededBsc('hdc:test:c', HDC_WORDS_JAMO);
+
+  assert.deepEqual(a1, a2);
+  assert(Math.abs(bscCosineSim(a1, b)) < 0.06);
+
+  // XOR 바인딩 자기역원: (a XOR b) XOR b === a
+  const unbound = bindBsc(bindBsc(a1, b), b);
+  assert.equal(bscCosineSim(unbound, a1), 1);
+
+  // 순환 비트 순열은 원 벡터와 거의 직교해요.
+  const shifted = permuteBsc(a1, 13);
+  assert(Math.abs(bscCosineSim(a1, shifted)) < 0.06);
+
+  // 번들링 결과는 구성 원소 모두와 유의미한 양의 공명을 가져요.
+  const bundled = bundleBsc([a1, b, c], undefined, 'hdc:test:bundle');
+  assert(bscCosineSim(bundled, a1) > 0.35);
+  assert(bscCosineSim(bundled, b) > 0.35);
+  assert(bscCosineSim(bundled, c) > 0.35);
+});
+
+test('HDC 단어 분리·오타 정규화는 오타/띄어쓰기를 표준화하고 짧은 유사어 오병합을 차단해요', () => {
+  // 기본 OFF에서는 기존 추출 결과가 100% 동일해요.
+  const base = extractAutoHashtags('리엑트 켈린더 바이브_코딩 정리', { level: 3 });
+  const explicitOff = extractAutoHashtags('리엑트 켈린더 바이브_코딩 정리', {
+    level: 3,
+    hdcConfig: { ...DEFAULT_HDC_TEST_CONFIG, enabled: false },
+  });
+  assert.deepEqual(explicitOff, base);
+
+  // wordSplit ON (hybrid): 오타 및 밑줄 표기 변형을 표준 태그로 정규화해요.
+  assert.equal(canonicalizeTagWithHdc('#리엑트', { mode: 'hybrid' }), '#리액트');
+  assert.equal(canonicalizeTagWithHdc('#켈린더', { mode: 'hybrid' }), '#캘린더');
+  assert.equal(canonicalizeTagWithHdc('#바이브_코딩', { mode: 'hybrid' }), '#바이브코딩');
+
+  const wordSplitOnly = {
+    ...DEFAULT_HDC_TEST_CONFIG,
+    enabled: true,
+    mode: 'hybrid',
+    wordSplit: true,
+    hashtagExtract: false,
+    similarityGraph: false,
+    goldenHour: false,
+  };
+  const normalizedTags = extractAutoHashtags('리엑트 켈린더 바이브_코딩 정리', {
+    level: 3,
+    maxTags: 4,
+    hdcConfig: wordSplitOnly,
+  });
+  assert(normalizedTags.includes('#리액트'), `expected #리액트 in ${normalizedTags}`);
+  assert(normalizedTags.includes('#캘린더'), `expected #캘린더 in ${normalizedTags}`);
+  assert(normalizedTags.includes('#바이브코딩'), `expected #바이브코딩 in ${normalizedTags}`);
+
+  // 순수 HDC 조사 분리가 한국어 어절에서 조사를 떼고 보호어를 유지해요.
+  const pureTokens = splitWordsWithPureHdc('회의에서 알고리즘을 공부하고 스터디 정리');
+  assert(pureTokens.includes('회의'));
+  assert(pureTokens.includes('알고리즘'));
+  assert(pureTokens.includes('스터디'));
+
+  // 2글자 짧은 오연결 함정은 절대 오병합하지 않아요.
+  const trapVocab = ['#과제', '#바닥', '#적도', '#블로그'];
+  assert.equal(canonicalizeTagWithHdc('#과자', { knownVocab: trapVocab }), '#과자');
+  assert.equal(canonicalizeTagWithHdc('#바다', { knownVocab: trapVocab }), '#바다');
+  assert.equal(canonicalizeTagWithHdc('#적금', { knownVocab: trapVocab }), '#적금');
+  assert.equal(canonicalizeTagWithHdc('#로그', { knownVocab: trapVocab }), '#로그');
+  assert.equal(computeJamoHdcSimilarity('#과자', '#과제'), 0);
+  assert.equal(computeJamoHdcSimilarity('#바다', '#바닥'), 0);
+  assert.equal(computeJamoHdcSimilarity('#적금', '#적도'), 0);
+  assert.equal(computeJamoHdcSimilarity('#로그', '#블로그'), 0);
+  assert(computeJamoHdcSimilarity('#리엑트', '#리액트') >= 0.65);
+});
+
+test('HDC 해시태그 추출(OnlineHD 프로토타입 + Role-Filler)과 하이브리드/순수 HDC 분기가 동작해요', () => {
+  const protoModel = trainOnlineHdcTagPrototypes(
+    [
+      { id: '1', title: '포스트그레스 인덱스 튜닝', tags: ['#백엔드', '#개발'] },
+      { id: '2', title: '백엔드 쿼리 실행계획 점검', tags: ['#백엔드', '#개발'] },
+      { id: '3', title: '아침 한강 러닝 5km', tags: ['#운동', '#러닝'] },
+      { id: '4', title: '저녁 헬스장 근력 운동', tags: ['#운동', '#헬스'] },
+    ],
+    undefined,
+    { epochs: 6 },
+  );
+  assert(protoModel.prototypeCount >= 8);
+  const preds = protoModel.predictTags('포스트그레 데이터베이스 쿼리 튜닝', { topK: 3 });
+  assert(
+    preds.some((p) => p.tag === '#개발' || p.tag === '#백엔드'),
+    `expected #개발 or #백엔드 in ${JSON.stringify(preds)}`,
+  );
+
+  // 문서 자동 추출: hybrid와 pure-hdc 모두 명시적 #태그를 보존하며 핵심어를 추출해요.
+  const hybridCfg = {
+    ...DEFAULT_HDC_TEST_CONFIG,
+    enabled: true,
+    mode: 'hybrid',
+    wordSplit: true,
+    hashtagExtract: true,
+    similarityGraph: false,
+    goldenHour: false,
+  };
+  const pureCfg = { ...hybridCfg, mode: 'pure-hdc' };
+
+  const doc = {
+    title: '리엑트 켈린더 성능 점검 #직접태그',
+    body: '## 구현 메모\n포스트그레 쿼리 인덱스를 점검하고 렌더링 지연 원인을 분석했다.',
+  };
+  const hybridRes = extractDocumentAutoHashtags(doc, {
+    level: 3,
+    maxTags: 4,
+    hdcConfig: hybridCfg,
+    hdcPrototypeModel: protoModel,
+  });
+  const pureRes = extractDocumentAutoHashtags(doc, {
+    level: 3,
+    maxTags: 4,
+    hdcConfig: pureCfg,
+    hdcPrototypeModel: protoModel,
+  });
+  assert.equal(hybridRes.extractedTags[0], '#직접태그');
+  assert.equal(pureRes.extractedTags[0], '#직접태그');
+  assert(hybridRes.extractedTags.includes('#리액트'));
+  assert(pureRes.extractedTags.length >= 2);
+});
+
+test('HDC 연결망 유사도(Guarded Hybrid-BSC vs Pure HDC)는 RRI/자모/프로토타입 연결을 찾고 오연결을 막아요', () => {
+  const corpus = [
+    { id: 'a1', title: '백엔드 API 설계', tags: ['#백엔드', '#api', '#개발'] },
+    { id: 'a2', title: '포스트그레 서버 작업', tags: ['#포스트그레', '#api', '#개발'] },
+    { id: 'a3', title: '리액트 화면 개발', tags: ['#리액트', '#개발'] },
+    { id: 'a4', title: '리엑트 버그 수정', tags: ['#리엑트', '#버그'] },
+    { id: 'b1', title: '알고리즘 과제 제출', tags: ['#과제'] },
+    { id: 'b2', title: '데이터베이스 숙제', tags: ['#숙제'] },
+    { id: 'c1', title: '간식 과자 사기', tags: ['#과자'] },
+    { id: 'c2', title: '바다 산책', tags: ['#바다'] },
+    { id: 'c3', title: '거실 바닥 청소', tags: ['#바닥'] },
+    { id: 'c4', title: '서버 로그 확인', tags: ['#로그'] },
+    { id: 'c5', title: '기술 블로그 글쓰기', tags: ['#블로그'] },
+  ];
+
+  // RRI 4096-bit 벡터가 결정적으로 생성되고 공유 문맥(#api, #개발)을 포착해요.
+  const rri1 = buildCorpusRriBsc4096(corpus);
+  const rri2 = buildCorpusRriBsc4096(corpus);
+  assert.deepEqual(rri1.get('#백엔드'), rri2.get('#백엔드'));
+  assert(bscCosineSim(rri1.get('#백엔드'), rri1.get('#포스트그레')) > 0.2);
+
+  const hybridBundle = createHdcTagSimilarity({
+    items: corpus,
+    mode: 'hybrid',
+    guardedSynonymSimilarity: computeGuardedSynonymSimilarity,
+  });
+  const pureBundle = createHdcTagSimilarity({
+    items: corpus,
+    mode: 'pure-hdc',
+  });
+
+  // Guarded Hybrid-BSC: 유의어 + 오타 + RRI 모두 연결하면서 오연결 0건이에요.
+  assert(hybridBundle.tagSimilarity('#과제', '#숙제') >= 0.85);
+  assert(hybridBundle.tagSimilarity('#리엑트', '#리액트') >= 0.65);
+  assert(hybridBundle.tagSimilarity('#백엔드', '#포스트그레') >= 0.6);
+  assert.equal(hybridBundle.tagSimilarity('#과자', '#과제'), 0);
+  assert.equal(hybridBundle.tagSimilarity('#바다', '#바닥'), 0);
+  assert.equal(hybridBundle.tagSimilarity('#로그', '#블로그'), 0);
+
+  // Pure HDC: 유의어 사전 없이도 오타(#리엑트/#리액트)와 RRI(#백엔드/#포스트그레)를 연결하고 오연결은 0건이에요.
+  assert(pureBundle.tagSimilarity('#리엑트', '#리액트') >= 0.65);
+  assert(pureBundle.tagSimilarity('#백엔드', '#포스트그레') >= 0.6);
+  assert.equal(pureBundle.tagSimilarity('#과자', '#과제'), 0);
+  assert(hybridBundle.telemetry.estimatedMemoryKb > 0 && hybridBundle.telemetry.estimatedMemoryKb < 500);
+
+  // computeSemanticLinks 연동 시 reason이 'hdc'로 기록돼요.
+  const links = computeSemanticLinks(corpus, {
+    customTagSimilarity: hybridBundle.tagSimilarity,
+    customReason: 'hdc',
+  });
+  assert(links.some((l) => l.reason === 'hdc'));
+  const hasTrapLink = links.some(
+    (l) =>
+      (l.source === '#과자' && l.target === '#과제') ||
+      (l.source === '#과제' && l.target === '#과자') ||
+      (l.source === '#바다' && l.target === '#바닥') ||
+      (l.source === '#바닥' && l.target === '#바다') ||
+      (l.source === '#로그' && l.target === '#블로그') ||
+      (l.source === '#블로그' && l.target === '#로그'),
+  );
+  assert.equal(hasTrapLink, false);
+});
+
+test('HDC 골든 시간 추천(24시간 순환 연관 메모리)이 신규/오타 태그로 오후 골든아워를 전이해요', () => {
+  const now = Date.parse('2026-12-20T12:00:00+09:00');
+  const tasks = [
+    {
+      id: 't1',
+      kind: 'task',
+      title: '리액트 화면 구현',
+      status: 'confirmed',
+      startAt: '2026-12-17T15:00:00+09:00',
+      endAt: '2026-12-17T16:00:00+09:00',
+      createdAt: '2026-12-17T09:00:00+09:00',
+      updatedAt: '2026-12-17T16:00:00+09:00',
+    },
+    {
+      id: 't2',
+      kind: 'task',
+      title: '백엔드 API 개발',
+      status: 'confirmed',
+      startAt: '2026-12-18T15:00:00+09:00',
+      endAt: '2026-12-18T16:30:00+09:00',
+      createdAt: '2026-12-18T09:00:00+09:00',
+      updatedAt: '2026-12-18T16:30:00+09:00',
+    },
+    {
+      id: 't3',
+      kind: 'task',
+      title: '리액트 훅 리팩토링',
+      status: 'confirmed',
+      startAt: '2026-12-19T14:30:00+09:00',
+      endAt: '2026-12-19T16:00:00+09:00',
+      createdAt: '2026-12-19T09:00:00+09:00',
+      updatedAt: '2026-12-19T16:00:00+09:00',
+    },
+    {
+      id: 't4',
+      kind: 'task',
+      title: '아침 리액트 문서화',
+      status: 'confirmed',
+      startAt: '2026-12-19T08:00:00+09:00',
+      endAt: '2026-12-19T09:00:00+09:00',
+      createdAt: '2026-12-19T07:00:00+09:00',
+      updatedAt: '2026-12-19T09:00:00+09:00',
+    },
+  ];
+  const records = [
+    { id: 'r1', cardId: 't1', result: 'done', recordedAt: '2026-12-17T16:00:00+09:00' },
+    { id: 'r2', cardId: 't2', result: 'done', recordedAt: '2026-12-18T16:30:00+09:00' },
+    { id: 'r3', cardId: 't3', result: 'done', recordedAt: '2026-12-19T16:00:00+09:00' },
+    { id: 'r4', cardId: 't4', result: 'not_done', recordedAt: '2026-12-19T09:00:00+09:00' },
+  ];
+  const itemTagsById = new Map([
+    ['t1', ['#리액트', '#개발']],
+    ['t2', ['#백엔드', '#개발']],
+    ['t3', ['#리액트', '#개발']],
+    ['t4', ['#리액트', '#문서화']],
+  ]);
+
+  const transfer = computeHdcGoldenHourTransfer(
+    [
+      { midHour: 15.5, score: 1, recencyWeight: 1, tags: ['#리액트', '#개발'] },
+      { midHour: 15.0, score: 1, recencyWeight: 1, tags: ['#백엔드', '#개발'] },
+      { midHour: 15.2, score: 1, recencyWeight: 1, tags: ['#리액트', '#개발'] },
+      { midHour: 8.5, score: 0, recencyWeight: 1, tags: ['#리액트', '#문서화'] },
+    ],
+    ['#리엑트'],
+    { mode: 'hybrid' },
+  );
+  assert.equal(transfer.active, true);
+  assert(transfer.matchedTransferTags.includes('#리액트'));
+  assert(transfer.bonusForHour(15) > transfer.bonusForHour(8));
+
+  const hdcGoldenCfg = {
+    ...DEFAULT_HDC_TEST_CONFIG,
+    enabled: true,
+    mode: 'hybrid',
+    wordSplit: false,
+    hashtagExtract: false,
+    similarityGraph: false,
+    goldenHour: true,
+  };
+  const hdcProfile = computeChronotypeProfile(records, tasks, {
+    targetTags: ['#리엑트'],
+    itemTagsById,
+    now,
+    hdcConfig: hdcGoldenCfg,
+  });
+  const offProfile = computeChronotypeProfile(records, tasks, {
+    targetTags: ['#리엑트'],
+    itemTagsById,
+    now,
+    hdcConfig: { ...hdcGoldenCfg, goldenHour: false },
+  });
+
+  assert.equal(offProfile.hdcTransfer, undefined);
+  assert.equal(hdcProfile.hdcTransfer?.active, true);
+  assert(
+    (hdcProfile.bonusForHour(15)?.delta ?? 0) > (hdcProfile.bonusForHour(8)?.delta ?? -99),
+  );
+
+  // 항목별 스위치 독립성 검증
+  assert.equal(isHdcFeatureActive({ ...DEFAULT_HDC_TEST_CONFIG, enabled: false }, 'wordSplit'), false);
+  assert.equal(isHdcFeatureActive(hdcGoldenCfg, 'goldenHour'), true);
+  assert.equal(isHdcFeatureActive(hdcGoldenCfg, 'wordSplit'), false);
+  assert.equal(isHdcFeatureActive(hdcGoldenCfg, 'hashtagExtract'), false);
+  assert.equal(isHdcFeatureActive(hdcGoldenCfg, 'similarityGraph'), false);
+
+  // encodeJamoBsc8192 결정성 재확인
+  assert.deepEqual(encodeJamoBsc8192('#캘린더'), encodeJamoBsc8192('캘린더'));
 });

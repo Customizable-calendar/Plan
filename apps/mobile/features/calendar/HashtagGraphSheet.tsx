@@ -45,6 +45,10 @@ import { useCalendar } from './data';
 import { useCalendarTagSimilarity } from './embeddingEngine';
 import { computeSemanticLinks } from './embeddingMath';
 import { EmbeddingModelCard } from './EmbeddingModelCard';
+import { useExecutionRecords } from './executionStore';
+import { useHdcTestConfig } from './hdcConfigStore';
+import type { HdcTestConfig } from './hdcEngine';
+import { HdcTestModePanel } from './HdcTestModePanel';
 import { HiddenTagDisclosure } from './HiddenTagDisclosure';
 import {
   applyNodePositionOverrides,
@@ -147,6 +151,7 @@ const SEMANTIC_REASON_LABEL = {
   synonym: '유의어',
   context: '문맥',
   category: '카테고리',
+  hdc: 'HDC',
 } as const;
 
 type InspectedItemFilter = 'all' | 'event' | 'task' | 'document';
@@ -155,6 +160,7 @@ type InspectedItemFilter = 'all' | 'event' | 'task' | 'document';
 function resolveSessionDocumentTags(
   doc: Document,
   corpusFreq?: ReadonlyMap<string, number>,
+  hdcConfig?: HdcTestConfig,
 ): string[] {
   const rawField = 'tags' in doc ? (doc as { tags?: unknown }).tags : undefined;
   const storedTags = Array.isArray(rawField)
@@ -172,6 +178,7 @@ function resolveSessionDocumentTags(
     corpusFreq,
     level: 2,
     maxTags: 3,
+    hdcConfig,
   }).extractedTags;
 }
 
@@ -644,6 +651,8 @@ export function HashtagGraphSheet({
   const [categoryVersion, setCategoryVersion] = useState(0);
   const [panningGraph, setPanningGraph] = useState(false);
   const [manageOpen, setManageOpen] = useState(false);
+  const hdcConfig = useHdcTestConfig();
+  const executionRecords = useExecutionRecords();
   const scrollViewRef = useRef<ComponentRef<typeof ScrollView>>(null);
   const scrollLockRef = useRef(false);
 
@@ -710,10 +719,10 @@ export function HashtagGraphSheet({
           updatedAt: doc.updatedAt,
           subtitle:
             template?.name ?? (doc.templateId === 'markdown' ? '마크다운 문서' : '세션 문서'),
-          tags: resolveSessionDocumentTags(doc, combinedCorpusFreq),
+          tags: resolveSessionDocumentTags(doc, combinedCorpusFreq, hdcConfig),
         };
       }),
-    [combinedCorpusFreq, effectiveDocuments],
+    [combinedCorpusFreq, effectiveDocuments, hdcConfig],
   );
 
   const items = useMemo<(TagGraphItem & { contextText?: string })[]>(() => {
@@ -730,13 +739,31 @@ export function HashtagGraphSheet({
     return [...calList, ...documentTagItems];
   }, [calendarTagItems, documentTagItems, source]);
 
-  const { modelVectors: activeVectors, categories } = useCalendarTagSimilarity(
-    items,
-    categoryVersion,
-  );
+  const calendarItemTagsById = useMemo(() => {
+    const map = new Map<string, readonly string[]>();
+    for (const item of calendarTagItems) {
+      map.set(item.id, item.tags);
+    }
+    return map;
+  }, [calendarTagItems]);
+
+  const {
+    tagSimilarity,
+    modelVectors: activeVectors,
+    categories,
+    hdcActive,
+    hdcTelemetry,
+    hdcPrototypeModel,
+  } = useCalendarTagSimilarity(items, categoryVersion, { scope: 'graph' });
   const semanticLinks = useMemo(
-    () => computeSemanticLinks(items, { vectors: activeVectors ?? undefined, categories }),
-    [items, activeVectors, categories],
+    () =>
+      computeSemanticLinks(items, {
+        vectors: activeVectors ?? undefined,
+        categories,
+        customTagSimilarity: hdcActive ? tagSimilarity : undefined,
+        customReason: 'hdc',
+      }),
+    [items, activeVectors, categories, hdcActive, tagSimilarity],
   );
 
   const graph = useMemo(
@@ -995,6 +1022,18 @@ export function HashtagGraphSheet({
               ))}
             </View>
           </View>
+
+          <HdcTestModePanel
+            semanticLinkCount={semanticLinks.length}
+            clusterCount={legend.length}
+            telemetry={hdcTelemetry}
+            prototypeModel={hdcPrototypeModel}
+            tagSimilarity={tagSimilarity}
+            corpusFreq={combinedCorpusFreq}
+            executionRecords={executionRecords}
+            tasks={effectiveTasks}
+            itemTagsById={calendarItemTagsById}
+          />
 
           {inspectedNode ? (
             <>
