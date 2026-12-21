@@ -21,9 +21,7 @@ import {
   useHdcTestConfig,
 } from './hdcConfigStore';
 import {
-  decodeSuperposedTagSetBsc4096,
   DEFAULT_HDC_TEST_CONFIG,
-  encodeSuperposedTagSetBsc4096,
   type HdcAlgorithmMode,
   type HdcFeatureKey,
   type HdcSimilarityTelemetry,
@@ -33,7 +31,7 @@ import {
 } from './hdcEngine';
 
 const MODE_LABELS: readonly { key: HdcAlgorithmMode; label: string }[] = [
-  { key: 'hybrid', label: '뉴로심볼릭 하이브리드' },
+  { key: 'hybrid', label: '하이브리드 (권장)' },
   { key: 'pure-hdc', label: '순수 네이티브 HDC' },
 ];
 
@@ -45,17 +43,17 @@ const FEATURE_ROWS: readonly {
   {
     key: 'wordSplit',
     title: '단어 분리 및 오타 정규화',
-    description: '고정 자모 원자 메모리와 순열 바인딩(8192비트 BSC)으로 오타와 표기를 정규화해요',
+    description: '제로할당 고정 자모 원자 VSA(4096비트 BSC)로 오타와 표기를 정규화해요',
   },
   {
     key: 'hashtagExtract',
     title: '해시태그 추출 및 온라인 학습',
-    description: 'Role-Filler 바인딩과 ConfCentr 신뢰도, 시간 감쇠 OnlineHD로 핵심 태그를 보강해요',
+    description: 'Role-Filler와 ConfCentr 신뢰도, 시간 감쇠 OnlineHD(3에폭)로 핵심 태그를 보강해요',
   },
   {
     key: 'similarityGraph',
     title: '연결망 유사도 및 군집',
-    description: 'DotHash, IDF RRI(4096비트), LSH 이진 투영과 HD-RAG 가중 융합으로 군집을 계산해요',
+    description: 'IDF RRI(4096비트), 자모 VSA, HD-RAG 2음절 트랩 감쇠 융합으로 군집을 계산해요',
   },
   {
     key: 'goldenHour',
@@ -271,23 +269,12 @@ export function HdcTestModePanel({
       hdcConfig: config,
     });
 
-    // 512바이트(4096비트) 단일 중첩 초벡터 압축·복원 검증
-    const bundleHv = encodeSuperposedTagSetBsc4096(currentTags);
-    const codebook = [...new Set([...currentTags, ...baselineTags, ...corpusFreq.keys()])];
-    const decoded = decodeSuperposedTagSetBsc4096(bundleHv, codebook, {
-      topK: Math.max(1, currentTags.length),
-      minResonance: 0.08,
-    });
-    const recoveredCount = currentTags.filter((tag) => decoded.some((d) => d.tag === tag)).length;
-
     return {
       baselineTags,
       currentTags,
       hasRealHistory,
       baseGolden,
       currentGolden,
-      bundleRecovered: recoveredCount,
-      bundleTotal: currentTags.length,
     };
   }, [
     config,
@@ -420,8 +407,8 @@ export function HdcTestModePanel({
             />
             <Text className="text-[11px] leading-4 text-muted-foreground">
               {config.mode === 'hybrid'
-                ? '뉴로심볼릭 하이브리드: 고정 자모 원자 VSA, DotHash, IDF RRI, ConfCentr OnlineHD, LSH HD-RAG, 조건부 FHRR를 결합해요.'
-                : '순수 네이티브 HDC: 유의어 사전과 신경망 없이 자모 원자 VSA, DotHash, IDF RRI, ConfCentr, 조건부 FHRR만 비교해요.'}
+                ? '모바일 최적화 하이브리드(4096비트 통합): 자모 원자 VSA, IDF RRI, ConfCentr OnlineHD, HD-RAG 감쇠 융합, 조건부 FHRR만 선별 결합해요.'
+                : '순수 네이티브 HDC(4096비트 통합): 유의어 사전과 신경망 없이 자모 원자 VSA, IDF RRI, ConfCentr, 조건부 FHRR만 비교해요.'}
             </Text>
           </View>
 
@@ -514,7 +501,7 @@ export function HdcTestModePanel({
                 isHdcFeatureActive(config, 'similarityGraph')
                   ? config.mode === 'pure-hdc'
                     ? '순수 HDC'
-                    : '뉴로심볼릭'
+                    : '하이브리드 4096b'
                   : '기존 규칙',
               ],
               ['의미 연결', `${semanticLinkCount}개`],
@@ -523,7 +510,6 @@ export function HdcTestModePanel({
               ['벡터 메모리', telemetry ? `${telemetry.estimatedMemoryKb}KB` : '0KB'],
               ['연산', telemetry ? `${telemetry.buildMs}ms` : '0ms'],
               ['프로토타입', telemetry ? `${telemetry.prototypeCount}개` : '0개'],
-              ['LSH 투영', telemetry ? `${telemetry.lshVectorCount}개` : '0개'],
             ].map(([label, value]) => (
               <View
                 key={label}
@@ -611,11 +597,6 @@ export function HdcTestModePanel({
                     isHdcFeatureActive(config, 'goldenHour'),
                   )}
                 </Text>
-                {preview.bundleTotal > 0 ? (
-                  <Text className="text-[10px] text-muted-foreground">
-                    512B 4096비트 다중 태그 중첩 번들 복원: {preview.bundleRecovered}/{preview.bundleTotal}개
-                  </Text>
-                ) : null}
               </View>
             </View>
           ) : null}
