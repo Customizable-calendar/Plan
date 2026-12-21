@@ -30,24 +30,31 @@ import {
 import {
   bindBsc,
   bscCosineSim,
+  buildCorpusDotHashBsc4096,
   buildCorpusRriBsc4096,
   bundleBsc,
   canonicalizeTagWithHdc,
   computeHdcGoldenHourTransfer,
   computeJamoHdcSimilarity,
   createHdcTagSimilarity,
+  decodeSuperposedTagSetBsc4096,
   DEFAULT_HDC_TEST_CONFIG,
   encodeJamoBsc8192,
+  encodeSuperposedTagSetBsc4096,
   encodeTagFhrr1024,
   enhanceTagsWithHdcExtraction,
   fhrrCircularHourSimilarity,
   getActiveHdcConfig,
+  getAtomicItemMemorySize,
   HDC_FHRR_DIM,
   HDC_WORDS_JAMO,
   isHdcFeatureActive,
+  lshBscToEstimatedCosine,
   permuteBsc,
+  projectFloatVectorToBsc4096,
   seededBsc,
   splitWordsWithPureHdc,
+  testTagInBundleBsc4096,
   trainOnlineHdcTagPrototypes,
 } from './hdcEngine.ts';
 import {
@@ -2514,4 +2521,104 @@ test('FHRR 복소 위상 순환 메모리, IDF RRI 허브 억제, 받침 호환 
   assert(tokens.includes('알고리즘'));
   assert(tokens.includes('백엔드'));
   assert(tokens.includes('스튜디오'));
+});
+
+test('뉴로심볼릭 HDC v2: 고정 자모 원자 메모리, 512B 다중 태그 번들, DotHash, LSH, O(1) 온라인 갱신, 평일/주말 조건부 FHRR', () => {
+  // 1) 고정 자모 원자 아이템 메모리: 수십 단어 인코딩 후에도 원자 수가 소규모로 유지돼요.
+  assert(getAtomicItemMemorySize() > 10 && getAtomicItemMemorySize() < 200);
+  assert(computeJamoHdcSimilarity('#리허쌀', '#리허설') >= 0.64);
+  assert.equal(computeJamoHdcSimilarity('#은행', '#운행'), 0);
+
+  // 2) 단일 512바이트(4096-bit) 중첩 다중 태그 번들 정확 복원 (정리 2)
+  const codebook = Array.from({ length: 200 }, (_, i) => `#주제_${i}`);
+  const targetSet = codebook.slice(0, 11);
+  const bundleHv = encodeSuperposedTagSetBsc4096(targetSet);
+  assert.equal(bundleHv.byteLength, 512);
+  assert(testTagInBundleBsc4096(bundleHv, targetSet[0]) > 0.15);
+  assert(testTagInBundleBsc4096(bundleHv, codebook[199]) < 0.1);
+  const decoded = decodeSuperposedTagSetBsc4096(bundleHv, codebook, { topK: 11, minResonance: 0.08 });
+  const decodedSet = new Set(decoded.map((d) => d.tag));
+  for (const t of targetSet) {
+    assert(decodedSet.has(t), `missing tag ${t} from 512B superposed bundle`);
+  }
+
+  // 3) DotHash IDF 집합 초벡터: 태그 1개뿐인 항목끼리도 공유 문맥으로 연결해요.
+  const singleTagDocs = [
+    { id: 'd1', title: '쿠버네티스 클러스터 오토스케일링 배포 점검', tags: ['#쿠버네티스'] },
+    { id: 'd2', title: '클러스터 오토스케일링 배포 파이프라인 구축', tags: ['#데브옵스'] },
+    { id: 'd3', title: '제주도 오름 산책과 흑돼지 맛집 예약', tags: ['#제주도'] },
+  ];
+  const dh = buildCorpusDotHashBsc4096(singleTagDocs);
+  assert(dh.has('#쿠버네티스') && dh.has('#데브옵스') && dh.has('#제주도'));
+  const sameCtx = bscCosineSim(dh.get('#쿠버네티스'), dh.get('#데브옵스'));
+  const diffCtx = bscCosineSim(dh.get('#쿠버네티스'), dh.get('#제주도'));
+  assert(
+    sameCtx >= 0.2 && Math.abs(diffCtx) < 0.08 && sameCtx > diffCtx + 0.18,
+    `expected DotHash separation: same=${sameCtx}, diff=${diffCtx}`,
+  );
+
+  // 4) Neuro-Symbolic SimHash LSH 리프트 φ(x) = sign(Φx) 단조 코사인 보존 & HD-RAG 융합
+  const makeVec = (seed) => {
+    const v = new Float32Array(256);
+    let normSq = 0;
+    for (let i = 0; i < 256; i += 1) {
+      v[i] = Math.sin((i + 1) * seed + seed * 0.7);
+      normSq += v[i] * v[i];
+    }
+    const inv = 1 / Math.sqrt(normSq);
+    for (let i = 0; i < 256; i += 1) v[i] *= inv;
+    return v;
+  };
+  const vA = makeVec(1.3);
+  const vClose = Float32Array.from(vA, (x, i) => x * 0.9 + makeVec(7.1)[i] * 0.435);
+  const vFar = makeVec(13.7);
+  const bA = projectFloatVectorToBsc4096(vA);
+  const bClose = projectFloatVectorToBsc4096(vClose);
+  const bFar = projectFloatVectorToBsc4096(vFar);
+  const estClose = lshBscToEstimatedCosine(bscCosineSim(bA, bClose));
+  const estFar = lshBscToEstimatedCosine(bscCosineSim(bA, bFar));
+  assert(estClose > 0.75 && estClose > estFar + 0.5, `LSH failed: close=${estClose}, far=${estFar}`);
+
+  const modelVecs = new Map([
+    ['#신경망임베딩', vA],
+    ['#벡터검색', vClose],
+    ['#산책', vFar],
+  ]);
+  const nsBundle = createHdcTagSimilarity({
+    items: singleTagDocs,
+    mode: 'hybrid',
+    modelVectors: modelVecs,
+  });
+  assert.equal(nsBundle.telemetry.lshVectorCount, 3);
+  assert(nsBundle.tagSimilarity('#신경망임베딩', '#벡터검색') >= 0.75);
+
+  // 5) ConfCentrMul + O(1) 단일 패스 온라인 신조어 등록 및 부정 대조(p-) 피드백
+  const model = trainOnlineHdcTagPrototypes([], undefined, { epochs: 4 });
+  model.updateOnline('#양자컴퓨팅', '큐비트 오류정정 게이트 시뮬레이션');
+  const beforeNeg = model.predictTags('큐비트 오류정정 시뮬레이션', { topK: 5, minSimilarity: 0.05 });
+  const hitBefore = beforeNeg.find((p) => p.tag === '#양자컴퓨팅');
+  assert(hitBefore && hitBefore.similarity > 0.2, `expected O(1) online tag hit, got ${JSON.stringify(beforeNeg)}`);
+  model.updateOnline('#양자컴퓨팅', '큐비트 오류정정 게이트 시뮬레이션', { positive: false });
+  const afterNeg = model.predictTags('큐비트 오류정정 시뮬레이션', { topK: 5, minSimilarity: 0.05 });
+  const hitAfter = afterNeg.find((p) => p.tag === '#양자컴퓨팅');
+  assert(!hitAfter || hitAfter.similarity < hitBefore.similarity);
+
+  // 6) 조건부 비선형 교차항 FHRR(Hour ⊗ DayType ⊗ Tag): 동일 8KB 메모리에서 평일 15시 vs 주말 10시 분리 복원
+  const condTransfer = computeHdcGoldenHourTransfer(
+    [
+      { midHour: 15.0, dayType: 'weekday', score: 1, recencyWeight: 1, tags: ['#개발', '#리액트'] },
+      { midHour: 15.5, dayType: 'weekday', score: 1, recencyWeight: 1, tags: ['#개발', '#백엔드'] },
+      { midHour: 10.0, dayType: 'weekday', score: 0, recencyWeight: 0.9, tags: ['#개발'] },
+      { midHour: 10.0, dayType: 'weekend', score: 1, recencyWeight: 1, tags: ['#개발', '#리액트'] },
+      { midHour: 10.5, dayType: 'weekend', score: 1, recencyWeight: 1, tags: ['#개발', '#백엔드'] },
+      { midHour: 15.0, dayType: 'weekend', score: 0, recencyWeight: 0.9, tags: ['#개발'] },
+    ],
+    ['#리엑트'],
+    { mode: 'pure-hdc' },
+  );
+  assert.equal(condTransfer.active, true);
+  assert(condTransfer.bestWeekdayHour !== undefined && Math.abs(condTransfer.bestWeekdayHour - 15.25) <= 1.0);
+  assert(condTransfer.bestWeekendHour !== undefined && Math.abs(condTransfer.bestWeekendHour - 10.25) <= 1.0);
+  assert(condTransfer.bonusForHour(15, 'weekday') > condTransfer.bonusForHour(10, 'weekday'));
+  assert(condTransfer.bonusForHour(10, 'weekend') > condTransfer.bonusForHour(15, 'weekend'));
 });

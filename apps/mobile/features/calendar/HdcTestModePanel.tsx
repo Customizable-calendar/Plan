@@ -21,7 +21,9 @@ import {
   useHdcTestConfig,
 } from './hdcConfigStore';
 import {
+  decodeSuperposedTagSetBsc4096,
   DEFAULT_HDC_TEST_CONFIG,
+  encodeSuperposedTagSetBsc4096,
   type HdcAlgorithmMode,
   type HdcFeatureKey,
   type HdcSimilarityTelemetry,
@@ -31,8 +33,8 @@ import {
 } from './hdcEngine';
 
 const MODE_LABELS: readonly { key: HdcAlgorithmMode; label: string }[] = [
-  { key: 'hybrid', label: '하이브리드 (권장)' },
-  { key: 'pure-hdc', label: '순수 HDC (비교)' },
+  { key: 'hybrid', label: '뉴로심볼릭 하이브리드' },
+  { key: 'pure-hdc', label: '순수 네이티브 HDC' },
 ];
 
 const FEATURE_ROWS: readonly {
@@ -43,22 +45,22 @@ const FEATURE_ROWS: readonly {
   {
     key: 'wordSplit',
     title: '단어 분리 및 오타 정규화',
-    description: '8192비트 자모 HDC로 리엑트, 켈린더, 바이브_코딩 같은 오타와 표기를 정규화해요',
+    description: '고정 자모 원자 메모리와 순열 바인딩(8192비트 BSC)으로 오타와 표기를 정규화해요',
   },
   {
     key: 'hashtagExtract',
     title: '해시태그 추출 및 온라인 학습',
-    description: 'Role-Filler 문서 벡터와 OnlineHD 6에폭 프로토타입으로 핵심 태그를 보강해요',
+    description: 'Role-Filler 바인딩과 ConfCentr 신뢰도, 시간 감쇠 OnlineHD로 핵심 태그를 보강해요',
   },
   {
     key: 'similarityGraph',
     title: '연결망 유사도 및 군집',
-    description: 'IDF 가중 4096비트 RRI와 8192비트 자모 BSC로 의미 연결과 군집을 실시간 재계산해요',
+    description: 'DotHash, IDF RRI(4096비트), LSH 이진 투영과 HD-RAG 가중 융합으로 군집을 계산해요',
   },
   {
     key: 'goldenHour',
     title: '골든 시간 추천 알고리즘',
-    description: 'FHRR 복소 위상 24시간 순환 메모리로 신규 태그에도 30분 단위 골든아워를 전이해요',
+    description: 'FHRR 복소 위상 조건부 역바인딩(요일 x 태그)으로 평일과 주말 골든아워를 분리 전이해요',
   },
 ];
 
@@ -101,12 +103,32 @@ const DEMO_TASKS: readonly Card[] = [
   {
     id: 'hdc-demo-4',
     type: 'task',
-    title: '아침 러닝과 스트레칭',
+    title: '주말 오전 리액트 사이드 개발',
     status: 'confirmed',
-    startAt: '2026-12-19T08:00:00+09:00',
-    endAt: '2026-12-19T09:00:00+09:00',
+    startAt: '2026-12-19T10:00:00+09:00',
+    endAt: '2026-12-19T11:30:00+09:00',
     source: DEMO_SOURCE,
-    createdAt: '2026-12-19T07:00:00+09:00',
+    createdAt: '2026-12-19T08:00:00+09:00',
+  },
+  {
+    id: 'hdc-demo-5',
+    type: 'task',
+    title: '주말 오전 백엔드 정리',
+    status: 'confirmed',
+    startAt: '2026-12-20T10:00:00+09:00',
+    endAt: '2026-12-20T11:00:00+09:00',
+    source: DEMO_SOURCE,
+    createdAt: '2026-12-20T08:00:00+09:00',
+  },
+  {
+    id: 'hdc-demo-6',
+    type: 'task',
+    title: '평일 이른 아침 리액트 작업',
+    status: 'confirmed',
+    startAt: '2026-12-18T08:00:00+09:00',
+    endAt: '2026-12-18T09:00:00+09:00',
+    source: DEMO_SOURCE,
+    createdAt: '2026-12-18T07:00:00+09:00',
   },
 ];
 
@@ -135,8 +157,22 @@ const DEMO_RECORDS: readonly ExecutionRecord[] = [
   {
     id: 'hdc-rec-4',
     cardId: 'hdc-demo-4',
+    result: 'done',
+    recordedAt: '2026-12-19T11:30:00+09:00',
+    actualMinutes: 85,
+  },
+  {
+    id: 'hdc-rec-5',
+    cardId: 'hdc-demo-5',
+    result: 'done',
+    recordedAt: '2026-12-20T11:00:00+09:00',
+    actualMinutes: 60,
+  },
+  {
+    id: 'hdc-rec-6',
+    cardId: 'hdc-demo-6',
     result: 'not_done',
-    recordedAt: '2026-12-19T09:10:00+09:00',
+    recordedAt: '2026-12-18T09:10:00+09:00',
   },
 ];
 
@@ -144,7 +180,9 @@ const DEMO_ITEM_TAGS = new Map<string, readonly string[]>([
   ['hdc-demo-1', ['#백엔드', '#개발', '#api']],
   ['hdc-demo-2', ['#리액트', '#개발', '#프론트엔드']],
   ['hdc-demo-3', ['#데이터베이스', '#백엔드', '#개발']],
-  ['hdc-demo-4', ['#러닝', '#운동', '#스트레칭']],
+  ['hdc-demo-4', ['#리액트', '#개발', '#프론트엔드']],
+  ['hdc-demo-5', ['#백엔드', '#개발']],
+  ['hdc-demo-6', ['#리액트', '#개발']],
 ]);
 
 const BASELINE_OFF_CONFIG: HdcTestConfig = {
@@ -233,12 +271,23 @@ export function HdcTestModePanel({
       hdcConfig: config,
     });
 
+    // 512바이트(4096비트) 단일 중첩 초벡터 압축·복원 검증
+    const bundleHv = encodeSuperposedTagSetBsc4096(currentTags);
+    const codebook = [...new Set([...currentTags, ...baselineTags, ...corpusFreq.keys()])];
+    const decoded = decodeSuperposedTagSetBsc4096(bundleHv, codebook, {
+      topK: Math.max(1, currentTags.length),
+      minResonance: 0.08,
+    });
+    const recoveredCount = currentTags.filter((tag) => decoded.some((d) => d.tag === tag)).length;
+
     return {
       baselineTags,
       currentTags,
       hasRealHistory,
       baseGolden,
       currentGolden,
+      bundleRecovered: recoveredCount,
+      bundleTotal: currentTags.length,
     };
   }, [
     config,
@@ -253,21 +302,31 @@ export function HdcTestModePanel({
     tasks,
   ]);
 
+  const formatHourHalf = (hour: number): string => {
+    const totalMinutes = Math.round(hour * 60);
+    const hh = Math.floor(totalMinutes / 60) % 24;
+    const mm = totalMinutes % 60;
+    return mm > 0
+      ? `${String(hh).padStart(2, '0')}시 ${String(mm).padStart(2, '0')}분`
+      : `${String(hh).padStart(2, '0')}시`;
+  };
+
   const formatGoldenSummary = (
     profile: ReturnType<typeof computeChronotypeProfile>,
     useHdcHour: boolean,
   ): string => {
     if (useHdcHour && profile.hdcTransfer?.active && profile.hdcTransfer.bestHour !== undefined) {
-      const totalMinutes = Math.round(profile.hdcTransfer.bestHour * 60);
-      const hh = Math.floor(totalMinutes / 60) % 24;
-      const mm = totalMinutes % 60;
-      const timeText =
-        mm > 0 ? `${String(hh).padStart(2, '0')}시 ${String(mm).padStart(2, '0')}분` : `${String(hh).padStart(2, '0')}시`;
       const transferLabel =
         profile.hdcTransfer.matchedTransferTags.length > 0
           ? ` (전이: ${profile.hdcTransfer.matchedTransferTags.slice(0, 2).join(', ')})`
           : '';
-      return `${timeText} 추천${transferLabel}`;
+      if (
+        profile.hdcTransfer.bestWeekdayHour !== undefined &&
+        profile.hdcTransfer.bestWeekendHour !== undefined
+      ) {
+        return `평일 ${formatHourHalf(profile.hdcTransfer.bestWeekdayHour)}, 주말 ${formatHourHalf(profile.hdcTransfer.bestWeekendHour)}${transferLabel}`;
+      }
+      return `${formatHourHalf(profile.hdcTransfer.bestHour)} 추천${transferLabel}`;
     }
     if (profile.bestBucket) {
       return `${TIME_BUCKET_LABEL[profile.bestBucket.bucket]} (${profile.bestBucket.ratePercent}%)`;
@@ -361,8 +420,8 @@ export function HdcTestModePanel({
             />
             <Text className="text-[11px] leading-4 text-muted-foreground">
               {config.mode === 'hybrid'
-                ? 'Guarded Hybrid-BSC + FHRR: 유의어 가드와 8192비트 자모, IDF RRI, OnlineHD, FHRR 순환 메모리를 결합해요.'
-                : '순수 BSC-HDC + FHRR: 유의어 사전 없이 자모 8192비트, IDF RRI 4096비트, OnlineHD, FHRR 복소 위상만 비교해요.'}
+                ? '뉴로심볼릭 하이브리드: 고정 자모 원자 VSA, DotHash, IDF RRI, ConfCentr OnlineHD, LSH HD-RAG, 조건부 FHRR를 결합해요.'
+                : '순수 네이티브 HDC: 유의어 사전과 신경망 없이 자모 원자 VSA, DotHash, IDF RRI, ConfCentr, 조건부 FHRR만 비교해요.'}
             </Text>
           </View>
 
@@ -455,14 +514,16 @@ export function HdcTestModePanel({
                 isHdcFeatureActive(config, 'similarityGraph')
                   ? config.mode === 'pure-hdc'
                     ? '순수 HDC'
-                    : '하이브리드 HDC'
+                    : '뉴로심볼릭'
                   : '기존 규칙',
               ],
               ['의미 연결', `${semanticLinkCount}개`],
               ['군집', `${clusterCount}개`],
+              ['원자 메모리', telemetry ? `${telemetry.atomicItemCount}개` : '0개'],
               ['벡터 메모리', telemetry ? `${telemetry.estimatedMemoryKb}KB` : '0KB'],
               ['연산', telemetry ? `${telemetry.buildMs}ms` : '0ms'],
               ['프로토타입', telemetry ? `${telemetry.prototypeCount}개` : '0개'],
+              ['LSH 투영', telemetry ? `${telemetry.lshVectorCount}개` : '0개'],
             ].map(([label, value]) => (
               <View
                 key={label}
@@ -550,6 +611,11 @@ export function HdcTestModePanel({
                     isHdcFeatureActive(config, 'goldenHour'),
                   )}
                 </Text>
+                {preview.bundleTotal > 0 ? (
+                  <Text className="text-[10px] text-muted-foreground">
+                    512B 4096비트 다중 태그 중첩 번들 복원: {preview.bundleRecovered}/{preview.bundleTotal}개
+                  </Text>
+                ) : null}
               </View>
             </View>
           ) : null}
