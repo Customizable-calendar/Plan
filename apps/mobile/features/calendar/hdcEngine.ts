@@ -444,8 +444,8 @@ export function canonicalizeTagWithHdc(
   return bestAnchor;
 }
 
-// 순수 HDC 단어 분리 모드용 한국어 조사/어미 프로토타입 8192-bit BSC
-const KOREAN_PARTICLE_ENDINGS: readonly string[] = [
+// 순수 HDC 단어 분리 모드용 한국어 조사 프로토타입 8192-bit BSC (받침 유무별 분리)
+const KOREAN_PARTICLE_2CHAR: readonly string[] = [
   '에서',
   '으로',
   '부터',
@@ -456,20 +456,9 @@ const KOREAN_PARTICLE_ENDINGS: readonly string[] = [
   '보다',
   '에게',
   '한테',
-  '은',
-  '는',
-  '이',
-  '가',
-  '을',
-  '를',
-  '의',
-  '에',
-  '도',
-  '만',
-  '와',
-  '과',
-  '로',
 ];
+const KOREAN_PARTICLE_1CHAR_BATCHIM: readonly string[] = ['은', '이', '을', '과', '의', '에', '도', '만'];
+const KOREAN_PARTICLE_1CHAR_OPEN: readonly string[] = ['는', '가', '를', '와', '로', '의', '에', '도', '만'];
 
 const PURE_HDC_PROTECTED_STEMS = new Set([
   '회의',
@@ -488,35 +477,61 @@ const PURE_HDC_PROTECTED_STEMS = new Set([
   '준비',
   '일기',
   '달리기',
+  '가게',
+  '문서',
+  '개요',
+  '서울',
+  '과제',
+  '과자',
+  '바다',
+  '바닥',
 ]);
 
 let cachedParticleProto2: Uint32Array | null = null;
-let cachedParticleProto1: Uint32Array | null = null;
+let cachedParticleProto1Batchim: Uint32Array | null = null;
+let cachedParticleProto1Open: Uint32Array | null = null;
 
-function getParticlePrototypes(): { p1: Uint32Array; p2: Uint32Array } {
-  if (!cachedParticleProto1 || !cachedParticleProto2) {
-    const oneChar = KOREAN_PARTICLE_ENDINGS.filter((s) => s.length === 1);
-    const twoChar = KOREAN_PARTICLE_ENDINGS.filter((s) => s.length === 2);
-    cachedParticleProto1 = bundleBsc(
-      oneChar.map((s) => seededBsc(`suf1:${s}`, HDC_WORDS_JAMO)),
-      undefined,
-      'hdc:particle1',
-    );
+function hasHangulBatchim(ch: string): boolean | null {
+  const code = ch.charCodeAt(0);
+  if (code < 0xac00 || code > 0xd7a3) return null;
+  return (code - 0xac00) % 28 !== 0;
+}
+
+function getParticlePrototypes(): {
+  p2: Uint32Array;
+  p1Batchim: Uint32Array;
+  p1Open: Uint32Array;
+} {
+  if (!cachedParticleProto2 || !cachedParticleProto1Batchim || !cachedParticleProto1Open) {
     cachedParticleProto2 = bundleBsc(
-      twoChar.map((s) => seededBsc(`suf2:${s}`, HDC_WORDS_JAMO)),
+      KOREAN_PARTICLE_2CHAR.map((s) => seededBsc(`suf2:${s}`, HDC_WORDS_JAMO)),
       undefined,
       'hdc:particle2',
     );
+    cachedParticleProto1Batchim = bundleBsc(
+      KOREAN_PARTICLE_1CHAR_BATCHIM.map((s) => seededBsc(`suf1:${s}`, HDC_WORDS_JAMO)),
+      undefined,
+      'hdc:particle1:b',
+    );
+    cachedParticleProto1Open = bundleBsc(
+      KOREAN_PARTICLE_1CHAR_OPEN.map((s) => seededBsc(`suf1:${s}`, HDC_WORDS_JAMO)),
+      undefined,
+      'hdc:particle1:o',
+    );
   }
-  return { p1: cachedParticleProto1, p2: cachedParticleProto2 };
+  return {
+    p2: cachedParticleProto2,
+    p1Batchim: cachedParticleProto1Batchim,
+    p1Open: cachedParticleProto1Open,
+  };
 }
 
 /**
- * 순수 HDC 모드(`mode: 'pure-hdc'`)에서 8192-bit 조사 프로토타입 공명으로
+ * 순수 HDC 모드(`mode: 'pure-hdc'`)에서 받침 호환성을 반영한 8192-bit 조사 프로토타입 공명으로
  * 한국어 어절 끝의 조사를 분리하고 정규화된 단어 토큰 목록을 반환해요.
  */
 export function splitWordsWithPureHdc(text: string): string[] {
-  const { p1, p2 } = getParticlePrototypes();
+  const { p2, p1Batchim, p1Open } = getParticlePrototypes();
   const rawTokens = text
     .normalize('NFKC')
     .replace(/#[\p{L}\p{N}_-]+/gu, ' ')
@@ -535,9 +550,14 @@ export function splitWordsWithPureHdc(text: string): string[] {
     }
     if (tok.length >= 3 && isHangulChar(tok[tok.length - 1]) && !PURE_HDC_PROTECTED_STEMS.has(tok)) {
       const suf1 = tok.slice(-1);
-      const sim1 = bscCosineSim(seededBsc(`suf1:${suf1}`, HDC_WORDS_JAMO), p1);
-      if (sim1 >= 0.12) {
-        tok = tok.slice(0, -1);
+      const prevChar = tok[tok.length - 2];
+      const batchim = hasHangulBatchim(prevChar);
+      const targetProto = batchim === true ? p1Batchim : batchim === false ? p1Open : null;
+      if (targetProto) {
+        const sim1 = bscCosineSim(seededBsc(`suf1:${suf1}`, HDC_WORDS_JAMO), targetProto);
+        if (sim1 >= 0.14) {
+          tok = tok.slice(0, -1);
+        }
       }
     }
     if (tok.length >= 2) {
@@ -547,7 +567,7 @@ export function splitWordsWithPureHdc(text: string): string[] {
   return out;
 }
 
-// ---------- 2) 2차 Reflective Random Indexing (RRI 4096-bit BSC) ----------
+// ---------- 2) IDF 가중 2차 Reflective Random Indexing (RRI 4096-bit BSC) ----------
 
 export interface HdcCorpusItem {
   id: string;
@@ -557,11 +577,13 @@ export interface HdcCorpusItem {
 }
 
 /**
- * 캘린더·세션 문서 코퍼스에서 2차 RRI(Reflective Random Indexing) 4096-bit BSC
- * 문맥 하이퍼벡터를 결정적으로 구축해요 (태그당 512바이트).
+ * 캘린더·세션 문서 코퍼스에서 Leave-One-Out IDF 가중 2차 RRI(Reflective Random Indexing)
+ * 4096-bit BSC 문맥 하이퍼벡터를 결정적으로 구축해요 (태그당 512바이트, 허브 태그 간섭 억제).
  */
 export function buildCorpusRriBsc4096(items: readonly HdcCorpusItem[]): Map<string, Uint32Array> {
   const itemEntries: { key: string; tags: string[] }[] = [];
+  const docFreq = new Map<string, number>();
+
   for (const item of items) {
     const normalized = [
       ...new Set(
@@ -574,31 +596,54 @@ export function buildCorpusRriBsc4096(items: readonly HdcCorpusItem[]): Map<stri
       ),
     ].sort((a, b) => a.localeCompare(b, 'ko'));
     if (normalized.length < 2) continue;
+    for (const tag of normalized) {
+      docFreq.set(tag, (docFreq.get(tag) ?? 0) + 1);
+    }
     itemEntries.push({ key: item.id || item.title, tags: normalized });
   }
   itemEntries.sort((a, b) => a.key.localeCompare(b.key, 'ko'));
 
-  // 1단계: 문서/일정별 원소 HV 번들링 D(item) = bundle(E(t))
-  const docHvs = new Map<string, Uint32Array>();
-  const docsByTag = new Map<string, string[]>();
+  const totalDocs = Math.max(1, itemEntries.length);
+  const sortedTags = [...docFreq.keys()].sort((a, b) => a.localeCompare(b, 'ko'));
+  const idfByTag = new Map<string, number>();
+  const elemByTag = new Map<string, Uint32Array>();
+  for (const tag of sortedTags) {
+    const df = docFreq.get(tag) ?? 1;
+    // 범용 허브 태그(df ≈ N)의 가중치를 낮추고 주제 특화 태그의 문맥 신호를 살려요.
+    idfByTag.set(tag, Math.log((totalDocs + 1) / (df + 0.5)) + 0.15);
+    elemByTag.set(tag, seededBsc(`rri:elem:${tag}`, HDC_WORDS_RRI));
+  }
+
+  // 연속 누산기 기반 IDF 가중 동시출현 문맥 C(t) = sum_{d ni t} (docBuf - 0.5 * IDF(t) * E(t))
+  // 0.5 자기 감쇠로 직접 동시출현을 보존하면서 희소 태그 독점과 허브 태그(#메모 등) 간섭을 함께 억제해요.
+  const accByTag = new Map<string, Float32Array>();
+  for (const tag of sortedTags) {
+    accByTag.set(tag, new Float32Array(HDC_DIM_RRI));
+  }
+  const docBuf = new Float32Array(HDC_DIM_RRI);
   for (const entry of itemEntries) {
-    const elemVecs = entry.tags.map((t) => seededBsc(`rri:elem:${t}`, HDC_WORDS_RRI));
-    const docHv = bundleBsc(elemVecs, undefined, `rri:doc:${entry.key}`);
-    docHvs.set(entry.key, docHv);
+    docBuf.fill(0);
     for (const tag of entry.tags) {
-      const list = docsByTag.get(tag) ?? [];
-      list.push(entry.key);
-      docsByTag.set(tag, list);
+      addSignedBscToAccumulator(docBuf, elemByTag.get(tag)!, idfByTag.get(tag)!);
+    }
+    for (const tag of entry.tags) {
+      const target = accByTag.get(tag)!;
+      const elem = elemByTag.get(tag)!;
+      const selfSubtract = idfByTag.get(tag)! * 0.5;
+      for (let w = 0; w < HDC_WORDS_RRI; w += 1) {
+        const bits = elem[w];
+        const base = w << 5;
+        for (let b = 0; b < 32; b += 1) {
+          const selfSigned = ((bits >>> b) & 1) === 1 ? selfSubtract : -selfSubtract;
+          target[base + b] += docBuf[base + b] - selfSigned;
+        }
+      }
     }
   }
 
-  // 2단계: 각 태그가 등장한 문서 HV를 번들링해 2-hop 문맥 HV C(tag) 생성
   const result = new Map<string, Uint32Array>();
-  const sortedTags = [...docsByTag.keys()].sort((a, b) => a.localeCompare(b, 'ko'));
   for (const tag of sortedTags) {
-    const keys = docsByTag.get(tag)!;
-    const vecs = keys.map((k) => docHvs.get(k)!);
-    result.set(tag, bundleBsc(vecs, undefined, `rri:tag:${tag}`));
+    result.set(tag, quantizeAccumulatorToBsc(accByTag.get(tag)!, `rri:tag:${tag}`));
   }
   return result;
 }
@@ -826,21 +871,35 @@ export function trainOnlineHdcTagPrototypes(
     for (const sample of filteredSamples) {
       let bestLabel = labels[0];
       let bestSim = -2;
+      let runnerUpLabel = '';
+      let runnerUpSim = -2;
       let trueSim = -2;
       for (const label of labels) {
         const sim = bscCosineSim(sample.vec, prototypes.get(label)!);
-        if (label === sample.label) trueSim = sim;
+        if (label === sample.label) {
+          trueSim = sim;
+        } else if (sim > runnerUpSim) {
+          runnerUpSim = sim;
+          runnerUpLabel = label;
+        }
         if (sim > bestSim) {
           bestSim = sim;
           bestLabel = label;
         }
       }
-      if (bestLabel !== sample.label || bestSim - trueSim > -0.05) {
+      // 진정한 OnlineHD/AdaptHD 마진 규칙: 오분류 또는 최고 경쟁 클래스가 마진(0.06) 안쪽이면 가감 갱신해요.
+      const rivalLabel = bestLabel !== sample.label ? bestLabel : runnerUpLabel;
+      const rivalSim = bestLabel !== sample.label ? bestSim : runnerUpSim;
+      if (bestLabel !== sample.label || (rivalLabel && rivalSim >= trueSim - 0.06)) {
         const trueAcc = accumulators.get(sample.label)!;
-        addSignedBscToAccumulator(trueAcc, sample.vec, lr * (1 - Math.max(0, trueSim)));
-        if (bestLabel !== sample.label) {
-          const predAcc = accumulators.get(bestLabel)!;
-          addSignedBscToAccumulator(predAcc, sample.vec, -lr * (1 - Math.max(0, bestSim)));
+        addSignedBscToAccumulator(trueAcc, sample.vec, lr * Math.max(0.05, 1 - Math.max(0, trueSim)));
+        if (rivalLabel) {
+          const rivalAcc = accumulators.get(rivalLabel)!;
+          addSignedBscToAccumulator(
+            rivalAcc,
+            sample.vec,
+            -lr * Math.max(0.05, 1 - Math.max(0, rivalSim)),
+          );
         }
         updates += 1;
       }
@@ -1204,51 +1263,102 @@ export function createHdcTagSimilarity(options: {
   };
 }
 
-// ---------- 6) 24시간 순환 HDC 연관 메모리 골든아워 전이 (goldenHour) ----------
+// ---------- 6) FHRR 복소 위상 24시간 순환 연관 메모리 골든아워 전이 (goldenHour) ----------
 
-let cachedHourVectors: Uint32Array[] | null = null;
+export const HDC_FHRR_DIM = 1024; // 복소 1024차원 (메모리 8KB, 2048비트 선형 QPSK 투영)
+const FHRR_HALF_HOURS = 48; // 0.0시 ~ 23.5시 30분 단위 순환 조회 테이블
+const INV_SQRT2 = 0.7071067811865476;
 
-/**
- * 0~23시 순환(Circular) 레벨-인코딩 4096-bit BSC 벡터를 생성해요.
- * 인접 시각(예: 14시와 15시, 23시와 0시)은 높은 비트를 공유하고 12시간 반대 시각은 직교에 가까워요.
- */
-export function getCircularHourHvs4096(): readonly Uint32Array[] {
-  if (cachedHourVectors) return cachedHourVectors;
+let cachedFhrrOmega: Float32Array | null = null;
+let cachedFhrrCosLut: Float32Array[] | null = null;
+let cachedFhrrSinLut: Float32Array[] | null = null;
 
-  // 4개 직교 앵커(0시, 6시, 12시, 18시) 사이를 결정적 비트 블록으로 보간해 순환 거리를 보존해요.
-  const anchors = [
-    seededBsc('hdc:hour:anchor:0', HDC_WORDS_RRI),
-    seededBsc('hdc:hour:anchor:6', HDC_WORDS_RRI),
-    seededBsc('hdc:hour:anchor:12', HDC_WORDS_RRI),
-    seededBsc('hdc:hour:anchor:18', HDC_WORDS_RRI),
-  ];
-
-  const hours: Uint32Array[] = [];
-  for (let h = 0; h < 24; h += 1) {
-    const q = Math.floor(h / 6);
-    const step = h % 6; // 0..5
-    const fromVec = anchors[q];
-    const toVec = anchors[(q + 1) % 4];
-    const splitWord = Math.round((step / 6) * HDC_WORDS_RRI);
-    const out = new Uint32Array(HDC_WORDS_RRI);
-    for (let w = 0; w < HDC_WORDS_RRI; w += 1) {
-      out[w] = w < splitWord ? toVec[w] : fromVec[w];
+function ensureFhrrTables(): {
+  omega: Float32Array;
+  cosLut: Float32Array[];
+  sinLut: Float32Array[];
+} {
+  if (!cachedFhrrOmega || !cachedFhrrCosLut || !cachedFhrrSinLut) {
+    // 24시간 주기 정수 고조파(k in {-3,-2,-1,1,2,3})를 써서 z(t+24) === z(t)와 부드러운 원형 커널을 보장해요.
+    const omega = new Float32Array(HDC_FHRR_DIM);
+    const harmonics = [-2, -2, -1, -1, -1, 1, 1, 1, 2, 2, -3, 3];
+    let state = fnv1a32('hdc:fhrr1024:omega');
+    for (let d = 0; d < HDC_FHRR_DIM; d += 1) {
+      const step = splitmix32Next(state);
+      state = step.next;
+      const k = harmonics[step.value % harmonics.length];
+      omega[d] = (2 * Math.PI * k) / 24;
     }
-    hours.push(out);
-  }
 
-  cachedHourVectors = hours;
-  return hours;
+    const cosLut: Float32Array[] = [];
+    const sinLut: Float32Array[] = [];
+    for (let slot = 0; slot < FHRR_HALF_HOURS; slot += 1) {
+      const hour = slot * 0.5;
+      const cArr = new Float32Array(HDC_FHRR_DIM);
+      const sArr = new Float32Array(HDC_FHRR_DIM);
+      for (let d = 0; d < HDC_FHRR_DIM; d += 1) {
+        const angle = omega[d] * hour;
+        cArr[d] = Math.cos(angle);
+        sArr[d] = Math.sin(angle);
+      }
+      cosLut.push(cArr);
+      sinLut.push(sArr);
+    }
+
+    cachedFhrrOmega = omega;
+    cachedFhrrCosLut = cosLut;
+    cachedFhrrSinLut = sinLut;
+  }
+  return {
+    omega: cachedFhrrOmega,
+    cosLut: cachedFhrrCosLut,
+    sinLut: cachedFhrrSinLut,
+  };
 }
 
-function encodeTag4096(rawTag: string): Uint32Array {
-  const jamo8192 = encodeJamoBsc8192(rawTag);
-  // 앞 128워드(4096-bit)와 뒤 128워드를 XOR 폴딩해 자모 구조를 보존한 4096-bit 벡터를 만들어요.
-  const out = new Uint32Array(HDC_WORDS_RRI);
-  for (let w = 0; w < HDC_WORDS_RRI; w += 1) {
-    out[w] = (jamo8192[w] ^ jamo8192[w + HDC_WORDS_RRI]) >>> 0;
+/**
+ * 두 연속 시각(0~24, 소수 허용) 사이의 FHRR 복소 위상 순환 커널 유사도를 계산해요.
+ * 24시간 주기성(`fhrrCircularHourSimilarity(23.5, 0.5) === fhrrCircularHourSimilarity(11.5, 12.5)`)을 정확히 만족해요.
+ */
+export function fhrrCircularHourSimilarity(hourA: number, hourB: number): number {
+  const { omega } = ensureFhrrTables();
+  const delta = hourA - hourB;
+  let reSum = 0;
+  for (let d = 0; d < HDC_FHRR_DIM; d += 1) {
+    reSum += Math.cos(omega[d] * delta);
   }
-  return out;
+  return reSum / HDC_FHRR_DIM;
+}
+
+const fhrrTagCache = new Map<string, { re: Float32Array; im: Float32Array }>();
+
+/**
+ * 8192-bit 자모 BSC 앞 2048비트를 비파괴 선형 QPSK 위상(`{(+-1 +- i) / sqrt(2)}`)으로 투영해요.
+ * XOR 폴딩과 달리 자모 유사도의 기댓값이 제곱 왜곡 없이 선형으로 보존돼요.
+ */
+export function encodeTagFhrr1024(rawTag: string): { re: Float32Array; im: Float32Array } {
+  const core = stripSeparators(cleanCoreWord(rawTag));
+  const hit = fhrrTagCache.get(core);
+  if (hit) return hit;
+
+  const jamo = encodeJamoBsc8192(core);
+  const re = new Float32Array(HDC_FHRR_DIM);
+  const im = new Float32Array(HDC_FHRR_DIM);
+  for (let d = 0; d < HDC_FHRR_DIM; d += 1) {
+    const bitBase = d << 1;
+    const wordIdx = bitBase >>> 5;
+    const bitOff = bitBase & 31;
+    const word = jamo[wordIdx];
+    re[d] = (((word >>> bitOff) & 1) === 1 ? 1 : -1) * INV_SQRT2;
+    im[d] = (((word >>> (bitOff + 1)) & 1) === 1 ? 1 : -1) * INV_SQRT2;
+  }
+
+  const encoded = { re, im };
+  if (fhrrTagCache.size >= MAX_SEED_CACHE) {
+    fhrrTagCache.clear();
+  }
+  fhrrTagCache.set(core, encoded);
+  return encoded;
 }
 
 export interface HdcGoldenHourSample {
@@ -1261,16 +1371,17 @@ export interface HdcGoldenHourSample {
 
 export interface HdcGoldenHourTransferResult {
   active: boolean;
+  /** 30분 단위 최적 추천 시각 (예: 15, 15.5) */
   bestHour?: number;
   confidence: number;
   matchedTransferTags: string[];
-  /** 시간대(0~23.9)에 대한 HDC 골든아워 점수 보정치 */
+  /** 연속 시각(0~23.9)에 대한 FHRR HDC 골든아워 점수 보정치 */
   bonusForHour: (hourKst: number) => number;
 }
 
 /**
- * 과거 수행 기록을 `bind(HourHV[h], TagHV)` 순환 연관 메모리에 번들링하고,
- * 대상 태그(신규/오타 태그 포함)로 언바인딩 질의해 최적 시간대 보너스를 전이해요.
+ * 과거 수행 기록을 FHRR 복소 위상 24시간 순환 연관 메모리(`exp(i * omega * t) * TagPhasor`)에
+ * 번들링하고, 대상 태그(신규/오타 태그 포함)의 켤레 복소수 언바인딩으로 30분 단위 골든아워를 전이해요.
  */
 export function computeHdcGoldenHourTransfer(
   samples: readonly HdcGoldenHourSample[],
@@ -1290,19 +1401,21 @@ export function computeHdcGoldenHourTransfer(
     };
   }
 
-  const hourHvs = getCircularHourHvs4096();
-  const posAcc = new Float32Array(HDC_DIM_RRI);
-  const negAcc = new Float32Array(HDC_DIM_RRI);
+  const { cosLut, sinLut } = ensureFhrrTables();
+  const posRe = new Float32Array(HDC_FHRR_DIM);
+  const posIm = new Float32Array(HDC_FHRR_DIM);
+  const negRe = new Float32Array(HDC_FHRR_DIM);
+  const negIm = new Float32Array(HDC_FHRR_DIM);
   const matchedTagWeights = new Map<string, number>();
 
-  // 1) 과거 기록을 순환 시간 x 태그 연관 메모리에 인코딩해요.
+  // 1) 과거 기록을 30분 단위 FHRR 순환 위상 x 태그 연관 메모리에 중첩해요.
   let effectiveMass = 0;
   for (const s of samples) {
     if (s.tags.length === 0) continue;
-    const hourIdx = ((Math.round(s.midHour) % 24) + 24) % 24;
-    const hVec = hourHvs[hourIdx];
+    const slot = ((Math.round(s.midHour * 2) % FHRR_HALF_HOURS) + FHRR_HALF_HOURS) % FHRR_HALF_HOURS;
+    const ch = cosLut[slot];
+    const sh = sinLut[slot];
 
-    // 대상 태그와의 HDC 유사도로 전이 가중치와 설명용 일치 태그를 함께 수집해요.
     let bestRel = 0;
     let bestRefTag = '';
     for (const tgt of targetTags) {
@@ -1321,17 +1434,32 @@ export function computeHdcGoldenHourTransfer(
       }
     }
 
-    const tagVecs = s.tags.map((t) => encodeTag4096(t));
-    const tagBundle = bundleBsc(tagVecs, undefined, `gh:tags:${s.tags.join('|')}`);
-    const bound = bindBsc(hVec, tagBundle);
+    const tRe = new Float32Array(HDC_FHRR_DIM);
+    const tIm = new Float32Array(HDC_FHRR_DIM);
+    for (const tag of s.tags) {
+      const f = encodeTagFhrr1024(tag);
+      for (let d = 0; d < HDC_FHRR_DIM; d += 1) {
+        tRe[d] += f.re[d];
+        tIm[d] += f.im[d];
+      }
+    }
+    const invSqrtTags = 1 / Math.sqrt(s.tags.length);
     const w = s.recencyWeight * (bestRel >= 0.55 ? 0.5 + bestRel : 0.25);
     effectiveMass += w;
 
-    if (s.score >= 0.5) {
-      addSignedBscToAccumulator(posAcc, bound, w * s.score);
-    }
-    if (s.score < 1) {
-      addSignedBscToAccumulator(negAcc, bound, w * (1 - s.score));
+    const wPos = s.score >= 0.5 ? w * s.score * invSqrtTags : 0;
+    const wNeg = s.score < 1 ? w * (1 - s.score) * invSqrtTags : 0;
+    for (let d = 0; d < HDC_FHRR_DIM; d += 1) {
+      const boundRe = ch[d] * tRe[d] - sh[d] * tIm[d];
+      const boundIm = ch[d] * tIm[d] + sh[d] * tRe[d];
+      if (wPos > 0) {
+        posRe[d] += wPos * boundRe;
+        posIm[d] += wPos * boundIm;
+      }
+      if (wNeg > 0) {
+        negRe[d] += wNeg * boundRe;
+        negIm[d] += wNeg * boundIm;
+      }
     }
 
     if (bestRel >= 0.58 && bestRefTag) {
@@ -1348,76 +1476,102 @@ export function computeHdcGoldenHourTransfer(
     };
   }
 
-  const posMem = quantizeAccumulatorToBsc(posAcc, 'gh:pos');
-  const negMem = quantizeAccumulatorToBsc(negAcc, 'gh:neg');
-
-  // 2) 질의 태그 벡터 + 유사 태그 전이 벡터를 번들링해 24시간 스펙트럼을 언바인딩해요.
+  // 2) 질의 태그(+ 유사 전이 태그) 위상 벡터로 켤레 언바인딩해 24시간 연속 시간 스펙트럼을 복원해요.
   const matchedTransferTags = [...matchedTagWeights.entries()]
     .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'ko'))
     .slice(0, 3)
     .map(([tag]) => tag);
 
-  const queryVecs = [
-    ...targetTags.map((t) => encodeTag4096(t)),
-    ...matchedTransferTags.map((t) => encodeTag4096(t)),
-  ];
-  const queryWeights = [
-    ...targetTags.map(() => 1.2),
-    ...matchedTransferTags.map(() => 0.85),
-  ];
-  const queryTagHv = bundleBsc(queryVecs, queryWeights, `gh:q:${targetTags.join('|')}`);
+  const qRe = new Float32Array(HDC_FHRR_DIM);
+  const qIm = new Float32Array(HDC_FHRR_DIM);
+  let qWeightSum = 0;
+  for (const tag of targetTags) {
+    const f = encodeTagFhrr1024(tag);
+    qWeightSum += 1.2;
+    for (let d = 0; d < HDC_FHRR_DIM; d += 1) {
+      qRe[d] += 1.2 * f.re[d];
+      qIm[d] += 1.2 * f.im[d];
+    }
+  }
+  for (const tag of matchedTransferTags) {
+    const f = encodeTagFhrr1024(tag);
+    qWeightSum += 0.85;
+    for (let d = 0; d < HDC_FHRR_DIM; d += 1) {
+      qRe[d] += 0.85 * f.re[d];
+      qIm[d] += 0.85 * f.im[d];
+    }
+  }
+  const invQ = qWeightSum > 0 ? 1 / qWeightSum : 1;
 
-  const rawByHour = new Float32Array(24);
+  // 언바인딩: M * conj(Q) -> 순수 시간 위상 벡터 추출
+  const hrPosRe = new Float32Array(HDC_FHRR_DIM);
+  const hrPosIm = new Float32Array(HDC_FHRR_DIM);
+  const hrNegRe = new Float32Array(HDC_FHRR_DIM);
+  const hrNegIm = new Float32Array(HDC_FHRR_DIM);
+  for (let d = 0; d < HDC_FHRR_DIM; d += 1) {
+    const qr = qRe[d] * invQ;
+    const qi = qIm[d] * invQ;
+    hrPosRe[d] = posRe[d] * qr + posIm[d] * qi;
+    hrPosIm[d] = posIm[d] * qr - posRe[d] * qi;
+    hrNegRe[d] = negRe[d] * qr + negIm[d] * qi;
+    hrNegIm[d] = negIm[d] * qr - negRe[d] * qi;
+  }
+
+  // 48개 30분 슬롯(0.0~23.5시)의 순환 공명 스펙트럼을 계산해요.
+  const rawBySlot = new Float32Array(FHRR_HALF_HOURS);
   let meanRaw = 0;
-  for (let h = 0; h < 24; h += 1) {
-    const probe = bindBsc(hourHvs[h], queryTagHv);
-    const posSim = bscCosineSim(posMem, probe);
-    const negSim = bscCosineSim(negMem, probe);
-    const net = posSim - negSim * 0.75;
-    rawByHour[h] = net;
+  for (let slot = 0; slot < FHRR_HALF_HOURS; slot += 1) {
+    const ch = cosLut[slot];
+    const sh = sinLut[slot];
+    let dotPos = 0;
+    let dotNeg = 0;
+    for (let d = 0; d < HDC_FHRR_DIM; d += 1) {
+      dotPos += hrPosRe[d] * ch[d] + hrPosIm[d] * sh[d];
+      dotNeg += hrNegRe[d] * ch[d] + hrNegIm[d] * sh[d];
+    }
+    const net = (dotPos - 0.75 * dotNeg) / (HDC_FHRR_DIM * Math.max(1, effectiveMass));
+    rawBySlot[slot] = net;
     meanRaw += net;
   }
-  meanRaw /= 24;
+  meanRaw /= FHRR_HALF_HOURS;
 
-  // 평균 중심화 + 순환 3시간 이동평균으로 부드러운 골든아워 스펙트럼 생성
-  const smoothByHour = new Float32Array(24);
-  let bestHour = 0;
+  const centeredBySlot = new Float32Array(FHRR_HALF_HOURS);
+  let bestSlot = 0;
   let bestVal = -Infinity;
   let maxAbs = 0;
-  for (let h = 0; h < 24; h += 1) {
-    const prev = rawByHour[(h + 23) % 24] - meanRaw;
-    const cur = rawByHour[h] - meanRaw;
-    const next = rawByHour[(h + 1) % 24] - meanRaw;
-    const smoothed = prev * 0.25 + cur * 0.5 + next * 0.25;
-    smoothByHour[h] = smoothed;
-    if (smoothed > bestVal) {
-      bestVal = smoothed;
-      bestHour = h;
+  for (let slot = 0; slot < FHRR_HALF_HOURS; slot += 1) {
+    const val = rawBySlot[slot] - meanRaw;
+    centeredBySlot[slot] = val;
+    if (val > bestVal) {
+      bestVal = val;
+      bestSlot = slot;
     }
-    const abs = Math.abs(smoothed);
+    const abs = Math.abs(val);
     if (abs > maxAbs) maxAbs = abs;
   }
 
-  const confidence = Math.min(1, Math.round(maxAbs * 6 * 100) / 100);
+  const active = maxAbs >= 0.012;
+  const confidence = Math.min(1, Math.round(maxAbs * 6.5 * 100) / 100);
   const gain = mode === 'pure-hdc' ? 12 : 5.5;
   const maxBonus = mode === 'pure-hdc' ? 12 : 5;
   const minBonus = mode === 'pure-hdc' ? -8 : -3.5;
 
   const bonusForHour = (hourKst: number): number => {
-    if (maxAbs < 0.015) return 0;
+    if (!active) return 0;
     const clamped = ((hourKst % 24) + 24) % 24;
-    const lo = Math.floor(clamped) % 24;
-    const hi = (lo + 1) % 24;
-    const frac = clamped - Math.floor(clamped);
-    const interp = smoothByHour[lo] * (1 - frac) + smoothByHour[hi] * frac;
-    const normalized = interp / Math.max(0.08, maxAbs);
+    const slotFloat = clamped * 2;
+    const lo = Math.floor(slotFloat) % FHRR_HALF_HOURS;
+    const hi = (lo + 1) % FHRR_HALF_HOURS;
+    const frac = slotFloat - Math.floor(slotFloat);
+    const interp = centeredBySlot[lo] * (1 - frac) + centeredBySlot[hi] * frac;
+    const normalized = interp / Math.max(0.06, maxAbs);
     const delta = Math.round(normalized * gain * 10) / 10;
     return Math.max(minBonus, Math.min(maxBonus, delta));
   };
 
   return {
-    active: maxAbs >= 0.015,
-    bestHour: maxAbs >= 0.015 ? bestHour : undefined,
+    active,
+    bestHour: active ? bestSlot * 0.5 : undefined,
     confidence,
     matchedTransferTags,
     bonusForHour,
