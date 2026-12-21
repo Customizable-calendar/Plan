@@ -219,7 +219,15 @@ export async function embedTagsWithLocalModel(
  * 캘린더·그래프·골든아워 화면에서 공용으로 쓸 수 있는 태그 유사도 함수를 제공해요.
  */
 export function useCalendarTagSimilarity(
-  items: readonly { id: string; title: string; contextText?: string; tags?: readonly string[] }[],
+  items: readonly {
+    id: string;
+    title: string;
+    contextText?: string;
+    tags?: readonly string[];
+    startAt?: string;
+    updatedAt?: string;
+    timestamp?: string;
+  }[],
   categoryVersion = 0,
   options?: { scope?: 'graph' | 'goldenHour' },
 ): {
@@ -308,13 +316,21 @@ export function useCalendarTagSimilarity(
             return calibrateEmbeddingCosine(cosineSimilarity(vecA, vecB));
           }
         : undefined;
+    const hdcItems = items.map((item) => ({
+      id: item.id,
+      title: item.title,
+      contextText: item.contextText,
+      tags: item.tags,
+      timestamp: item.timestamp ?? item.startAt ?? item.updatedAt,
+    }));
     return createHdcTagSimilarity({
-      items,
+      items: hdcItems,
       categories,
       mode: hdcConfig.mode,
       guardedSynonymSimilarity:
         hdcConfig.mode === 'hybrid' ? computeGuardedSynonymSimilarity : undefined,
       modelVectorSimilarity,
+      modelVectors: calibrated,
     });
   }, [activeVectors, categories, hdcActive, hdcConfig.mode, items]);
 

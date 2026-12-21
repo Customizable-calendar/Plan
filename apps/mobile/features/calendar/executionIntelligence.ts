@@ -158,6 +158,8 @@ export interface ChronotypeProfile {
     active: boolean;
     mode: HdcAlgorithmMode;
     bestHour?: number;
+    bestWeekdayHour?: number;
+    bestWeekendHour?: number;
     confidence: number;
     matchedTransferTags: string[];
   };
@@ -251,7 +253,7 @@ export function computeChronotypeProfile(
     }
     hourSamples.push({ midHour, score, weight: w, bucket, dayType });
     if (hdcGoldenActive && refTags.length > 0) {
-      hdcSamples.push({ midHour, score, recencyWeight: recency, tags: refTags });
+      hdcSamples.push({ midHour, score, recencyWeight: recency, tags: refTags, dayType });
     }
   }
 
@@ -386,12 +388,38 @@ export function computeChronotypeProfile(
             active: hdcTransfer.active,
             mode: hdcCfg.mode,
             bestHour: hdcTransfer.bestHour,
+            bestWeekdayHour: hdcTransfer.bestWeekdayHour,
+            bestWeekendHour: hdcTransfer.bestWeekendHour,
             confidence: hdcTransfer.confidence,
             matchedTransferTags: hdcTransfer.matchedTransferTags,
           },
         }
       : {}),
     bestBucketForDayType: (dayType: DayType) => {
+      if (hdcTransfer?.active && hdcCfg?.mode === 'pure-hdc') {
+        const condHour = hdcTransfer.bestHourForDayType(dayType);
+        if (condHour !== undefined) {
+          const hdcBucket = hourToTimeBucket(condHour);
+          const base = byBucket.get(hdcBucket)!;
+          const hdcScore = hdcTransfer.bonusForHour(condHour, dayType);
+          if (hdcScore >= 1.5) {
+            return {
+              ...base,
+              confident: true,
+              tagSpecific: hdcTransfer.matchedTransferTags.length > 0 || base.tagSpecific,
+              scoreDelta: Math.max(base.scoreDelta, hdcScore),
+              ratePercent: Math.max(
+                base.ratePercent,
+                Math.min(95, Math.round(62 + hdcScore * 2.5)),
+              ),
+              dayTypeSpecific:
+                hdcTransfer.bestWeekdayHour !== undefined &&
+                hdcTransfer.bestWeekendHour !== undefined &&
+                Math.abs(hdcTransfer.bestWeekdayHour - hdcTransfer.bestWeekendHour) >= 1.5,
+            };
+          }
+        }
+      }
       const candidates = BUCKET_ORDER.map((b) => resolveBucketStatForDayType(b, dayType))
         .filter((entry) => entry.stat.confident && entry.stat.scoreDelta >= 2)
         .sort(
@@ -407,7 +435,7 @@ export function computeChronotypeProfile(
     bonusForHour: (hourKst: number, dayType?: DayType) => {
       const bucket = hourToTimeBucket(hourKst);
       const { stat, dayTypeSpecific } = resolveBucketStatForDayType(bucket, dayType);
-      const hdcDelta = hdcTransfer?.active ? hdcTransfer.bonusForHour(hourKst) : 0;
+      const hdcDelta = hdcTransfer?.active ? hdcTransfer.bonusForHour(hourKst, dayType) : 0;
 
       // 순수 HDC 모드: 24시간 순환 연관 메모리 전이 점수를 우선 적용해요.
       if (hdcTransfer?.active && hdcCfg?.mode === 'pure-hdc') {
