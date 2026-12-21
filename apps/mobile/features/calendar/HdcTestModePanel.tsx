@@ -53,12 +53,12 @@ const FEATURE_ROWS: readonly {
   {
     key: 'similarityGraph',
     title: '연결망 유사도 및 군집',
-    description: '4096비트 RRI와 8192비트 자모 BSC로 의미 연결과 군집을 실시간 재계산해요',
+    description: 'IDF 가중 4096비트 RRI와 8192비트 자모 BSC로 의미 연결과 군집을 실시간 재계산해요',
   },
   {
     key: 'goldenHour',
     title: '골든 시간 추천 알고리즘',
-    description: '24시간 순환 HDC 연관 메모리로 신규 태그에도 개인 골든아워를 전이해요',
+    description: 'FHRR 복소 위상 24시간 순환 메모리로 신규 태그에도 30분 단위 골든아워를 전이해요',
   },
 ];
 
@@ -258,12 +258,16 @@ export function HdcTestModePanel({
     useHdcHour: boolean,
   ): string => {
     if (useHdcHour && profile.hdcTransfer?.active && profile.hdcTransfer.bestHour !== undefined) {
-      const hour = profile.hdcTransfer.bestHour;
+      const totalMinutes = Math.round(profile.hdcTransfer.bestHour * 60);
+      const hh = Math.floor(totalMinutes / 60) % 24;
+      const mm = totalMinutes % 60;
+      const timeText =
+        mm > 0 ? `${String(hh).padStart(2, '0')}시 ${String(mm).padStart(2, '0')}분` : `${String(hh).padStart(2, '0')}시`;
       const transferLabel =
         profile.hdcTransfer.matchedTransferTags.length > 0
           ? ` (전이: ${profile.hdcTransfer.matchedTransferTags.slice(0, 2).join(', ')})`
           : '';
-      return `${String(hour).padStart(2, '0')}시 추천${transferLabel}`;
+      return `${timeText} 추천${transferLabel}`;
     }
     if (profile.bestBucket) {
       return `${TIME_BUCKET_LABEL[profile.bestBucket.bucket]} (${profile.bestBucket.ratePercent}%)`;
@@ -357,8 +361,8 @@ export function HdcTestModePanel({
             />
             <Text className="text-[11px] leading-4 text-muted-foreground">
               {config.mode === 'hybrid'
-                ? 'Guarded Hybrid-BSC: 유의어 가드와 8192비트 자모, 4096비트 RRI, OnlineHD를 결합해 오연결을 줄여요.'
-                : '순수 BSC-HDC: 유의어 사전 없이 자모 8192비트, RRI 4096비트, OnlineHD, 순환 시간 메모리만으로 비교해요.'}
+                ? 'Guarded Hybrid-BSC + FHRR: 유의어 가드와 8192비트 자모, IDF RRI, OnlineHD, FHRR 순환 메모리를 결합해요.'
+                : '순수 BSC-HDC + FHRR: 유의어 사전 없이 자모 8192비트, IDF RRI 4096비트, OnlineHD, FHRR 복소 위상만 비교해요.'}
             </Text>
           </View>
 

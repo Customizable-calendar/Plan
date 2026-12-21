@@ -49,6 +49,8 @@ export {
   createHdcTagSimilarity,
   DEFAULT_HDC_TEST_CONFIG,
   encodeJamoBsc8192,
+  encodeTagFhrr1024,
+  fhrrCircularHourSimilarity,
   getActiveHdcConfig,
   isHdcFeatureActive,
   splitWordsWithPureHdc,

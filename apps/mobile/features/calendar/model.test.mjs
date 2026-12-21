@@ -38,8 +38,11 @@ import {
   createHdcTagSimilarity,
   DEFAULT_HDC_TEST_CONFIG,
   encodeJamoBsc8192,
+  encodeTagFhrr1024,
   enhanceTagsWithHdcExtraction,
+  fhrrCircularHourSimilarity,
   getActiveHdcConfig,
+  HDC_FHRR_DIM,
   HDC_WORDS_JAMO,
   isHdcFeatureActive,
   permuteBsc,
@@ -2452,4 +2455,63 @@ test('HDC 골든 시간 추천(24시간 순환 연관 메모리)이 신규/오�
 
   // encodeJamoBsc8192 결정성 재확인
   assert.deepEqual(encodeJamoBsc8192('#캘린더'), encodeJamoBsc8192('캘린더'));
+});
+
+test('FHRR 복소 위상 순환 메모리, IDF RRI 허브 억제, 받침 호환 순수 HDC 조사가 수학적 성질을 만족해요', () => {
+  // 1) FHRR 24시간 정확 주기성 및 자정 경계 순환 대칭성 검증
+  assert(Math.abs(fhrrCircularHourSimilarity(15.5, 15.5) - 1) < 1e-6);
+  assert(Math.abs(fhrrCircularHourSimilarity(23.5, 0.5) - fhrrCircularHourSimilarity(11.5, 12.5)) < 1e-6);
+  assert(fhrrCircularHourSimilarity(15.0, 15.5) > fhrrCircularHourSimilarity(15.0, 18.0));
+  assert(fhrrCircularHourSimilarity(23.5, 0.25) > fhrrCircularHourSimilarity(23.5, 12.0));
+
+  // 2) QPSK 선형 투영이 XOR 폴딩 왜곡 없이 자모 유사도를 보존해요 (#리엑트 vs #리액트)
+  const fA = encodeTagFhrr1024('#리엑트');
+  const fB = encodeTagFhrr1024('#리액트');
+  let fhrrReDot = 0;
+  for (let d = 0; d < HDC_FHRR_DIM; d += 1) {
+    fhrrReDot += fA.re[d] * fB.re[d] + fA.im[d] * fB.im[d];
+  }
+  const fhrrSim = fhrrReDot / HDC_FHRR_DIM;
+  const jamoRawSim = bscCosineSim(encodeJamoBsc8192('#리엑트'), encodeJamoBsc8192('#리액트'));
+  // 선형 투영이므로 jamoRawSim(≈0.30)에 근접하고 제곱(≈0.09)으로 붕괴하지 않아요.
+  assert(fhrrSim > jamoRawSim * 0.7, `expected linear preservation: fhrr=${fhrrSim}, jamo=${jamoRawSim}`);
+
+  // 3) 자정 경계(23:30 + 00:15) 골든아워가 12시(정오)가 아닌 자정 부근으로 정확히 전이돼요.
+  const midnightTransfer = computeHdcGoldenHourTransfer(
+    [
+      { midHour: 23.5, score: 1.0, recencyWeight: 1.0, tags: ['#독서', '#회고'] },
+      { midHour: 0.25, score: 1.0, recencyWeight: 0.95, tags: ['#논문', '#독서'] },
+      { midHour: 13.0, score: 0.0, recencyWeight: 0.9, tags: ['#독서'] },
+    ],
+    ['#독서'],
+    { mode: 'pure-hdc' },
+  );
+  assert.equal(midnightTransfer.active, true);
+  assert(midnightTransfer.bestHour !== undefined);
+  const distToMidnight = Math.min(
+    Math.abs(midnightTransfer.bestHour - 0),
+    Math.abs(midnightTransfer.bestHour - 24),
+  );
+  assert(distToMidnight <= 1.0, `expected midnight golden hour, got ${midnightTransfer.bestHour}`);
+  assert(midnightTransfer.bonusForHour(0) > midnightTransfer.bonusForHour(13));
+
+  // 4) IDF 가중 2차 RRI가 범용 허브 태그(#메모)에 의한 타 도메인 간섭을 억제해요.
+  const hubCorpus = [
+    { id: '1', title: '운영체제 페이징', tags: ['#운영체제', '#페이징', '#메모'] },
+    { id: '2', title: '운영체제 과제', tags: ['#운영체제', '#과제', '#메모'] },
+    { id: '3', title: '아침 러닝 스트레칭', tags: ['#러닝', '#스트레칭', '#메모'] },
+    { id: '4', title: '한강 러닝 기록', tags: ['#러닝', '#운동', '#메모'] },
+    { id: '5', title: '제주도 항공권', tags: ['#제주도', '#항공권', '#메모'] },
+    { id: '6', title: '제주도 렌터카', tags: ['#제주도', '#렌터카', '#메모'] },
+  ];
+  const rri = buildCorpusRriBsc4096(hubCorpus);
+  const sameDomainSim = bscCosineSim(rri.get('#페이징'), rri.get('#과제'));
+  const crossDomainSim = bscCosineSim(rri.get('#페이징'), rri.get('#스트레칭'));
+  assert(sameDomainSim > crossDomainSim + 0.15, `expected IDF separation: same=${sameDomainSim}, cross=${crossDomainSim}`);
+
+  // 5) 받침 호환 순수 HDC 조사 분리가 받침 맞는 조사만 떼고 보호 명사를 유지해요.
+  const tokens = splitWordsWithPureHdc('알고리즘을 정리하고 백엔드는 배포까지 스튜디오');
+  assert(tokens.includes('알고리즘'));
+  assert(tokens.includes('백엔드'));
+  assert(tokens.includes('스튜디오'));
 });
