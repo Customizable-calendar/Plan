@@ -1,5 +1,31 @@
 import type { Card, ExecutionRecord, ExecutionResult } from '@noteapp/shared';
 
+import type {
+  HdcAlgorithmMode,
+  HdcGoldenHourSample,
+  HdcGoldenHourTransferResult,
+  HdcTestConfig,
+} from './hdcEngine';
+
+export interface HdcGoldenHourRuntime {
+  getActiveConfig: () => HdcTestConfig;
+  computeHdcGoldenHourTransfer: (
+    samples: readonly HdcGoldenHourSample[],
+    targetTags: readonly string[],
+    options?: {
+      tagSimilarity?: (a: string, b: string) => number;
+      mode?: HdcAlgorithmMode;
+    },
+  ) => HdcGoldenHourTransferResult;
+}
+
+let hdcGoldenHourRuntime: HdcGoldenHourRuntime | null = null;
+
+/** 앱/테스트 런타임에서 HDC 골든아워 순환 메모리 엔진을 주입해요. */
+export function registerHdcGoldenHourRuntime(runtime: HdcGoldenHourRuntime | null): void {
+  hdcGoldenHourRuntime = runtime;
+}
+
 export type TimeBucket = 'early' | 'morning' | 'afternoon' | 'evening' | 'night';
 export type DayType = 'weekday' | 'weekend';
 
@@ -128,6 +154,13 @@ export interface ChronotypeProfile {
   bestBucketForDayType: (
     dayType: DayType,
   ) => (ChronotypeBucketStat & { dayTypeSpecific: boolean }) | undefined;
+  hdcTransfer?: {
+    active: boolean;
+    mode: HdcAlgorithmMode;
+    bestHour?: number;
+    confidence: number;
+    matchedTransferTags: string[];
+  };
 }
 
 const PRIOR_RATE = 0.62;
@@ -163,11 +196,15 @@ export function computeChronotypeProfile(
     itemTagsById?: ReadonlyMap<string, readonly string[]>;
     tagSimilarity?: (a: string, b: string) => number;
     now?: number;
+    hdcConfig?: HdcTestConfig;
   },
 ): ChronotypeProfile {
   const nowMs = options?.now ?? Date.now();
   const targetTags = options?.targetTags ?? [];
   const taskById = new Map(tasks.map((task) => [task.id, task]));
+  const runtime = hdcGoldenHourRuntime;
+  const hdcCfg = options?.hdcConfig ?? runtime?.getActiveConfig();
+  const hdcGoldenActive = Boolean(runtime && hdcCfg?.enabled && hdcCfg.goldenHour);
 
   const acc = createEmptyBucketMap();
   const accByDayType: Record<DayType, Map<TimeBucket, BucketAccumulator>> = {
@@ -181,6 +218,7 @@ export function computeChronotypeProfile(
     bucket: TimeBucket;
     dayType: DayType;
   }[] = [];
+  const hdcSamples: HdcGoldenHourSample[] = [];
 
   for (const rec of records) {
     if (rec.result === 'unknown') continue;
@@ -200,7 +238,8 @@ export function computeChronotypeProfile(
       refTags,
       options?.tagSimilarity,
     );
-    const w = recencyWeight(rec.recordedAt, nowMs) * tagWeight;
+    const recency = recencyWeight(rec.recordedAt, nowMs);
+    const w = recency * tagWeight;
     const score = rec.result === 'done' ? 1 : rec.result === 'partial' ? 0.5 : 0;
 
     for (const targetMap of [acc, accByDayType[dayType]]) {
@@ -211,7 +250,18 @@ export function computeChronotypeProfile(
       if (matchedTagSpecific) entry.tagSampleCount += 1;
     }
     hourSamples.push({ midHour, score, weight: w, bucket, dayType });
+    if (hdcGoldenActive && refTags.length > 0) {
+      hdcSamples.push({ midHour, score, recencyWeight: recency, tags: refTags });
+    }
   }
+
+  const hdcTransfer =
+    hdcGoldenActive && runtime && hdcCfg
+      ? runtime.computeHdcGoldenHourTransfer(hdcSamples, targetTags, {
+          tagSimilarity: options?.tagSimilarity,
+          mode: hdcCfg.mode,
+        })
+      : null;
 
   const buckets: ChronotypeBucketStat[] = BUCKET_ORDER.map((bucket) => {
     const entry = acc.get(bucket)!;
@@ -289,10 +339,58 @@ export function computeChronotypeProfile(
     };
   };
 
+  const resolvedBestBucket = (() => {
+    if (
+      hdcTransfer?.active &&
+      hdcTransfer.bestHour !== undefined &&
+      hdcCfg?.mode === 'pure-hdc'
+    ) {
+      const hdcBucket = hourToTimeBucket(hdcTransfer.bestHour);
+      const base = byBucket.get(hdcBucket)!;
+      const hdcScore = hdcTransfer.bonusForHour(hdcTransfer.bestHour);
+      if (hdcScore >= 2) {
+        return {
+          ...base,
+          confident: true,
+          tagSpecific: hdcTransfer.matchedTransferTags.length > 0 || base.tagSpecific,
+          scoreDelta: Math.max(base.scoreDelta, hdcScore),
+          ratePercent: Math.max(base.ratePercent, Math.min(95, Math.round(62 + hdcScore * 2.5))),
+        };
+      }
+    }
+    if (bestBucket && bestBucket.scoreDelta >= 2) return bestBucket;
+    if (hdcTransfer?.active && hdcTransfer.bestHour !== undefined) {
+      const hdcBucket = hourToTimeBucket(hdcTransfer.bestHour);
+      const base = byBucket.get(hdcBucket)!;
+      const hdcScore = hdcTransfer.bonusForHour(hdcTransfer.bestHour);
+      if (hdcScore >= 2) {
+        return {
+          ...base,
+          confident: true,
+          tagSpecific: hdcTransfer.matchedTransferTags.length > 0,
+          scoreDelta: hdcScore,
+          ratePercent: Math.max(base.ratePercent, Math.min(92, Math.round(62 + hdcScore * 3))),
+        };
+      }
+    }
+    return undefined;
+  })();
+
   return {
     buckets,
-    bestBucket: bestBucket && bestBucket.scoreDelta >= 2 ? bestBucket : undefined,
+    bestBucket: resolvedBestBucket,
     avoidBucket: avoidBucket && avoidBucket.scoreDelta <= -2 ? avoidBucket : undefined,
+    ...(hdcTransfer && hdcCfg
+      ? {
+          hdcTransfer: {
+            active: hdcTransfer.active,
+            mode: hdcCfg.mode,
+            bestHour: hdcTransfer.bestHour,
+            confidence: hdcTransfer.confidence,
+            matchedTransferTags: hdcTransfer.matchedTransferTags,
+          },
+        }
+      : {}),
     bestBucketForDayType: (dayType: DayType) => {
       const candidates = BUCKET_ORDER.map((b) => resolveBucketStatForDayType(b, dayType))
         .filter((entry) => entry.stat.confident && entry.stat.scoreDelta >= 2)
@@ -301,13 +399,43 @@ export function computeChronotypeProfile(
             b.stat.posteriorRate - a.stat.posteriorRate ||
             b.stat.sampleCount - a.stat.sampleCount,
         );
-      if (candidates.length === 0) return undefined;
+      if (candidates.length === 0) {
+        return resolvedBestBucket ? { ...resolvedBestBucket, dayTypeSpecific: false } : undefined;
+      }
       return { ...candidates[0].stat, dayTypeSpecific: candidates[0].dayTypeSpecific };
     },
     bonusForHour: (hourKst: number, dayType?: DayType) => {
       const bucket = hourToTimeBucket(hourKst);
       const { stat, dayTypeSpecific } = resolveBucketStatForDayType(bucket, dayType);
-      if (!stat.confident) return undefined;
+      const hdcDelta = hdcTransfer?.active ? hdcTransfer.bonusForHour(hourKst) : 0;
+
+      // 순수 HDC 모드: 24시간 순환 연관 메모리 전이 점수를 우선 적용해요.
+      if (hdcTransfer?.active && hdcCfg?.mode === 'pure-hdc') {
+        if (Math.abs(hdcDelta) < 0.8) return undefined;
+        return {
+          delta: hdcDelta,
+          label: TIME_BUCKET_LABEL[bucket],
+          ratePercent: Math.max(
+            35,
+            Math.min(95, Math.round(62 + hdcDelta * 2.4)),
+          ),
+          sampleCount: Math.max(1, stat.tagSampleCount || stat.sampleCount),
+          tagSpecific: hdcTransfer.matchedTransferTags.length > 0,
+          ...(dayType ? { dayType, dayTypeSpecific: false } : {}),
+        };
+      }
+
+      if (!stat.confident) {
+        if (!hdcTransfer?.active || Math.abs(hdcDelta) < 1.5) return undefined;
+        return {
+          delta: hdcDelta,
+          label: TIME_BUCKET_LABEL[bucket],
+          ratePercent: Math.max(40, Math.min(92, Math.round(62 + hdcDelta * 3.2))),
+          sampleCount: Math.max(1, stat.sampleCount),
+          tagSpecific: hdcTransfer.matchedTransferTags.length > 0,
+          ...(dayType ? { dayType, dayTypeSpecific: false } : {}),
+        };
+      }
 
       // 같은 시간대 버킷 안에서도 실제 성공·실패가 몰린 연속 시각을 가우시안 커널로 세밀 보정해요.
       let num = 0;
@@ -323,7 +451,7 @@ export function computeChronotypeProfile(
       const hourResidual = den > 0 ? Math.max(-3.5, Math.min(3.5, (num / (den + 1.5)) * 7)) : 0;
       const finalDelta = Math.max(
         -12,
-        Math.min(22, Math.round((stat.scoreDelta + hourResidual) * 10) / 10),
+        Math.min(24, Math.round((stat.scoreDelta + hourResidual + hdcDelta) * 10) / 10),
       );
       if (finalDelta === 0) return undefined;
 
@@ -332,7 +460,7 @@ export function computeChronotypeProfile(
         label: stat.label,
         ratePercent: stat.ratePercent,
         sampleCount: stat.tagSampleCount > 0 ? stat.tagSampleCount : stat.sampleCount,
-        tagSpecific: stat.tagSpecific,
+        tagSpecific: stat.tagSpecific || Boolean(hdcTransfer?.matchedTransferTags.length),
         ...(dayType ? { dayType, dayTypeSpecific } : {}),
       };
     },

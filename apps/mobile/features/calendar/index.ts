@@ -26,7 +26,38 @@ export {
   useCalendar,
 } from './data';
 export { useCalendarTagSimilarity } from './embeddingEngine';
-export { computeLexicalSimilarity, createHybridTagSimilarity } from './embeddingMath';
+export {
+  computeGuardedSynonymSimilarity,
+  computeLexicalSimilarity,
+  createHybridTagSimilarity,
+} from './embeddingMath';
+export {
+  getHdcTestConfig,
+  loadHdcTestConfig,
+  resetHdcTestConfig,
+  setHdcAlgorithmMode,
+  setHdcFeatureEnabled,
+  setHdcMasterEnabled,
+  setHdcTestConfig,
+  useHdcTestConfig,
+} from './hdcConfigStore';
+export {
+  buildCorpusRriBsc4096,
+  canonicalizeTagWithHdc,
+  computeHdcGoldenHourTransfer,
+  computeJamoHdcSimilarity,
+  createHdcTagSimilarity,
+  DEFAULT_HDC_TEST_CONFIG,
+  encodeJamoBsc8192,
+  getActiveHdcConfig,
+  isHdcFeatureActive,
+  splitWordsWithPureHdc,
+  trainOnlineHdcTagPrototypes,
+  type HdcAlgorithmMode,
+  type HdcFeatureKey,
+  type HdcSimilarityTelemetry,
+  type HdcTestConfig,
+} from './hdcEngine';
 export {
   buildDurationChipOptions,
   buildRescheduleOptions,

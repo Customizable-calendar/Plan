@@ -15,7 +15,7 @@ export type UnigramVocabIndex = {
   maxPieceLen: number;
 };
 
-export type SemanticLinkReason = 'embedding' | 'synonym' | 'context' | 'category';
+export type SemanticLinkReason = 'embedding' | 'synonym' | 'context' | 'category' | 'hdc';
 
 export type SemanticTagLink = {
   source: string;
@@ -413,9 +413,10 @@ function jamoDiceSimilarity(a: string, b: string): number {
 }
 
 /**
- * 유의어 사전, 부분 문자열/어근 공유, 한글 자모 2-gram Dice 유사도를 합산해요.
+ * 노이즈가 큰 2-gram 자모 Dice를 제외하고 유의어 사전과 엄격한 복합어(접두/3글자 이상 접미)만
+ * 검사하는 안전한 어휘 유사도예요. Guarded Hybrid-BSC에서 오연결 방지 가드로 사용해요.
  */
-export function computeLexicalSimilarity(tagA: string, tagB: string): number {
+export function computeGuardedSynonymSimilarity(tagA: string, tagB: string): number {
   const a = cleanTagWord(tagA);
   const b = cleanTagWord(tagB);
   if (!a || !b) return 0;
@@ -427,7 +428,6 @@ export function computeLexicalSimilarity(tagA: string, tagB: string): number {
     return 0.86;
   }
 
-  // 복합어(예: `알고리즘과제` vs `숙제`)가 같은 유의어 그룹에 속하면 연결하되, 2글자 어근의 단어 중간 오일치는 차단해요.
   const matchesKeyword = (word: string, kw: string) =>
     word === kw || word.startsWith(kw) || (kw.length >= 3 && word.includes(kw));
   let bestStemGroup = 0;
@@ -441,7 +441,6 @@ export function computeLexicalSimilarity(tagA: string, tagB: string): number {
     }
   }
 
-  // 접두 일치(예: #회의↔#회의록, #근력↔#근력운동) 또는 3글자 이상 접미 일치만 허용해 #로그↔#블로그 오연결을 막아요.
   let substringScore = 0;
   const shorter = a.length <= b.length ? a : b;
   const longer = a.length <= b.length ? b : a;
@@ -452,8 +451,20 @@ export function computeLexicalSimilarity(tagA: string, tagB: string): number {
     substringScore = 0.78;
   }
 
+  return Math.max(bestStemGroup, substringScore);
+}
+
+/**
+ * 유의어 사전, 부분 문자열/어근 공유, 한글 자모 2-gram Dice 유사도를 합산해요.
+ */
+export function computeLexicalSimilarity(tagA: string, tagB: string): number {
+  const guarded = computeGuardedSynonymSimilarity(tagA, tagB);
+  if (guarded >= 0.86) return guarded;
+  const a = cleanTagWord(tagA);
+  const b = cleanTagWord(tagB);
+  if (!a || !b) return 0;
   const jamoScore = jamoDiceSimilarity(a, b);
-  return Math.max(bestStemGroup, substringScore, jamoScore);
+  return Math.max(guarded, jamoScore);
 }
 
 function normalizeTagList(rawTags: readonly string[]): string[] {
@@ -600,6 +611,8 @@ export function computeSemanticLinks(
     categories?: readonly Pick<TagCategory, 'tags'>[];
     minSimilarity?: number;
     maxNeighborsPerNode?: number;
+    customTagSimilarity?: (tagA: string, tagB: string) => number;
+    customReason?: SemanticLinkReason;
   },
 ): SemanticTagLink[] {
   const calibratedVectors = options?.vectors
@@ -631,6 +644,19 @@ export function computeSemanticLinks(
       }
 
       if (allTags.length > 25 && nbA?.has(b)) {
+        continue;
+      }
+
+      if (options?.customTagSimilarity) {
+        const customSim = options.customTagSimilarity(a, b);
+        if (customSim >= minSimilarity) {
+          candidates.push({
+            source: a,
+            target: b,
+            similarity: customSim,
+            reason: options.customReason ?? 'hdc',
+          });
+        }
         continue;
       }
 

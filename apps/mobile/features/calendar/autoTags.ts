@@ -1,5 +1,42 @@
 // 자연어 일정/할 일 제목에서 #해시태그를 자동으로 추출하는 순수 알고리즘 모듈이에요.
 // React Native나 Node(node --test) 양쪽에서 바로 불러올 수 있도록 런타임 외부 의존성을 두지 않아요.
+import type {
+  HdcAlgorithmMode,
+  HdcTestConfig,
+  OnlineHdcPrototypeModel,
+} from './hdcEngine';
+
+export interface HdcAutoTagRuntime {
+  getActiveConfig: () => HdcTestConfig;
+  canonicalizeTagWithHdc: (
+    rawTag: string,
+    options?: {
+      knownVocab?: readonly string[];
+      corpusFreq?: ReadonlyMap<string, number>;
+      mode?: HdcAlgorithmMode;
+    },
+  ) => string;
+  splitWordsWithPureHdc: (text: string) => string[];
+  enhanceTagsWithHdcExtraction: (params: {
+    title: string;
+    userHeadings?: readonly string[];
+    bodyText?: string;
+    baseTags: readonly string[];
+    candidateTokens: readonly string[];
+    maxTags: number;
+    mode: HdcAlgorithmMode;
+    corpusFreq?: ReadonlyMap<string, number>;
+    preferredTags?: readonly string[];
+    prototypeModel?: OnlineHdcPrototypeModel;
+  }) => string[];
+}
+
+let hdcAutoTagRuntime: HdcAutoTagRuntime | null = null;
+
+/** 앱/테스트 런타임에서 HDC 단어 분리·추출 엔진을 주입해 순수 모듈의 무의존성을 유지해요. */
+export function registerHdcAutoTagRuntime(runtime: HdcAutoTagRuntime | null): void {
+  hdcAutoTagRuntime = runtime;
+}
 
 export type TagExtractionLevel = 1 | 2 | 3 | 4 | 5;
 
@@ -57,6 +94,8 @@ export interface AutoTagOptions {
   maxTags?: number;
   corpusFreq?: ReadonlyMap<string, number>;
   preferredTags?: readonly string[];
+  hdcConfig?: HdcTestConfig;
+  hdcPrototypeModel?: OnlineHdcPrototypeModel;
 }
 
 const EXPLICIT_HASHTAG_RE = /(?:^|\s)#([0-9A-Za-z가-힣_]+)/g;
@@ -1292,7 +1331,93 @@ export function extractAutoHashtags(title: string, options: AutoTagOptions = {})
     }
   }
 
-  return result;
+  const runtime = hdcAutoTagRuntime;
+  if (!runtime) {
+    return result;
+  }
+  const hdcCfg = options.hdcConfig ?? runtime.getActiveConfig();
+  const useHdcWordSplit = Boolean(hdcCfg.enabled && hdcCfg.wordSplit);
+  const useHdcExtract = Boolean(hdcCfg.enabled && hdcCfg.hashtagExtract);
+
+  if (!useHdcWordSplit && !useHdcExtract) {
+    return result;
+  }
+
+  let finalTags = result;
+
+  if (useHdcWordSplit) {
+    const explicitSet = new Set(explicitTags);
+    const deduped: string[] = [];
+    const seen = new Set<string>();
+    const sourceTags =
+      hdcCfg.mode === 'pure-hdc'
+        ? [
+            ...explicitTags,
+            ...runtime
+              .splitWordsWithPureHdc(cleanTitle)
+              .map((w) => normalizeHashtag(w))
+              .filter(Boolean),
+            ...finalTags,
+          ]
+        : finalTags;
+    for (const tag of sourceTags) {
+      const next = explicitSet.has(tag)
+        ? tag
+        : runtime.canonicalizeTagWithHdc(tag, {
+            knownVocab: options.preferredTags,
+            corpusFreq: options.corpusFreq,
+            mode: hdcCfg.mode,
+          }) || tag;
+      if (!seen.has(next)) {
+        seen.add(next);
+        deduped.push(next);
+      }
+      if (deduped.length >= maxTags) break;
+    }
+    finalTags = deduped;
+  }
+
+  if (useHdcExtract) {
+    const pureTokens =
+      useHdcWordSplit && hdcCfg.mode === 'pure-hdc'
+        ? runtime.splitWordsWithPureHdc(cleanTitle)
+        : [...allTokens, ...compounds.map((c) => c.tag)];
+    const candidateTokens = useHdcWordSplit
+      ? pureTokens.map((tok) => {
+          const canon = runtime.canonicalizeTagWithHdc(`#${tok}`, {
+            knownVocab: options.preferredTags,
+            corpusFreq: options.corpusFreq,
+            mode: hdcCfg.mode,
+          });
+          return canon ? canon.slice(1) : tok;
+        })
+      : pureTokens;
+
+    const enhanced = runtime.enhanceTagsWithHdcExtraction({
+      title: cleanTitle,
+      baseTags: finalTags,
+      candidateTokens,
+      maxTags,
+      mode: hdcCfg.mode,
+      corpusFreq: options.corpusFreq,
+      preferredTags: options.preferredTags,
+      prototypeModel: options.hdcPrototypeModel,
+    });
+
+    // 명시적 `#태그`는 항상 맨 앞에 보존해요.
+    const merged: string[] = [];
+    const seen = new Set<string>();
+    for (const tag of [...explicitTags, ...enhanced]) {
+      if (merged.length >= maxTags) break;
+      if (!seen.has(tag)) {
+        seen.add(tag);
+        merged.push(tag);
+      }
+    }
+    finalTags = merged;
+  }
+
+  return finalTags;
 }
 
 export interface DocumentTemplateHint {
@@ -1738,6 +1863,8 @@ export interface DocumentAutoTagOptions {
   corpusFreq?: ReadonlyMap<string, number>;
   level?: TagExtractionLevel;
   maxTags?: number;
+  hdcConfig?: HdcTestConfig;
+  hdcPrototypeModel?: OnlineHdcPrototypeModel;
 }
 
 export interface DocumentAutoTagResult {
@@ -1941,7 +2068,89 @@ export function extractDocumentAutoHashtags(
     }
   }
 
-  const extractedTags = candidatePool.slice(0, maxTags);
+  let extractedTags = candidatePool.slice(0, maxTags);
+  const runtime = hdcAutoTagRuntime;
+  const hdcCfg = runtime ? (options.hdcConfig ?? runtime.getActiveConfig()) : undefined;
+  const useHdcWordSplit = Boolean(runtime && hdcCfg?.enabled && hdcCfg.wordSplit);
+  const useHdcExtract = Boolean(runtime && hdcCfg?.enabled && hdcCfg.hashtagExtract);
+
+  if (runtime && hdcCfg && (useHdcWordSplit || useHdcExtract)) {
+    const inlineSet = new Set(parsed.inlineTags);
+    const bodyJoined = parsed.bodyLines.slice(0, 60).join(' ');
+    if (useHdcWordSplit) {
+      const sourceTags =
+        hdcCfg.mode === 'pure-hdc'
+          ? [
+              ...parsed.inlineTags,
+              ...runtime
+                .splitWordsWithPureHdc(`${parsed.title} ${parsed.userHeadings.join(' ')} ${bodyJoined}`)
+                .map((w) => normalizeHashtag(w))
+                .filter(Boolean),
+              ...extractedTags,
+            ]
+          : extractedTags;
+      const deduped: string[] = [];
+      const seen = new Set<string>();
+      for (const tag of sourceTags) {
+        const next = inlineSet.has(tag)
+          ? tag
+          : runtime.canonicalizeTagWithHdc(tag, {
+              knownVocab: options.preferredTags,
+              corpusFreq: options.corpusFreq,
+              mode: hdcCfg.mode,
+            }) || tag;
+        if (!seen.has(next)) {
+          seen.add(next);
+          deduped.push(next);
+        }
+        if (deduped.length >= maxTags) break;
+      }
+      extractedTags = deduped;
+    }
+
+    if (useHdcExtract && hasSubstantiveContent) {
+      const rawCandidateTokens =
+        useHdcWordSplit && hdcCfg.mode === 'pure-hdc'
+          ? runtime.splitWordsWithPureHdc(
+              `${parsed.title} ${parsed.userHeadings.join(' ')} ${bodyJoined}`,
+            )
+          : [...allTokenSet];
+      const candidateTokens = useHdcWordSplit
+        ? rawCandidateTokens.map((tok) => {
+            const canon = runtime.canonicalizeTagWithHdc(`#${tok}`, {
+              knownVocab: options.preferredTags,
+              corpusFreq: options.corpusFreq,
+              mode: hdcCfg.mode,
+            });
+            return canon ? canon.slice(1) : tok;
+          })
+        : rawCandidateTokens;
+
+      const enhanced = runtime.enhanceTagsWithHdcExtraction({
+        title: parsed.title,
+        userHeadings: parsed.userHeadings,
+        bodyText: bodyJoined,
+        baseTags: extractedTags,
+        candidateTokens,
+        maxTags,
+        mode: hdcCfg.mode,
+        corpusFreq: options.corpusFreq,
+        preferredTags: options.preferredTags,
+        prototypeModel: options.hdcPrototypeModel,
+      });
+
+      const mergedExtracted: string[] = [];
+      const seen = new Set<string>();
+      for (const tag of [...parsed.inlineTags, ...enhanced]) {
+        if (mergedExtracted.length >= maxTags) break;
+        if (!seen.has(tag)) {
+          seen.add(tag);
+          mergedExtracted.push(tag);
+        }
+      }
+      extractedTags = mergedExtracted;
+    }
+  }
   const mergedTags: string[] = [];
   const mergedKeys = new Set<string>();
   const dedupKey = (tag: string) => normalizeHashtag(tag) || tag.trim().toLowerCase();
