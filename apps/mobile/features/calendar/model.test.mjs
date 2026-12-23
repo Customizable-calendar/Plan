@@ -8,6 +8,8 @@ import {
   DEFAULT_TAG_EXTRACTION_LEVEL,
   extractAutoHashtags,
   extractDocumentAutoHashtags,
+  filterCleanHashtags,
+  isUnnaturalHashtagToken,
   normalizeHashtag,
   parseDocumentForTagging,
   stripInlineHashtags,
@@ -2644,4 +2646,55 @@ test('Tier-2 AI 네이밍 페이로드는 본문 원문을 제외하고 키워�
   assert(payload[0].keywords.length <= 5);
   assert(payload[0].medoidTitle.length <= 80);
   assert.equal(sanitizeClusterLabel('부동산·재건축 — #정리 → 모음'), '부동산 재건축 정리 모음');
+});
+
+test('한국어 용언·연결어미(-며/-고/-더니/-이다/-뿐)·형용사·-도 명사 보호 및 구버전 DB 노이즈 태그 자동 정제', () => {
+  // 1) 체계적 연결어미(-며/-고/-더니)·서술격 조사(-이다)·보조사(-뿐)·형용사 차단
+  for (const bad of ['#만들며', '#싸우며', '#읽어주고', '#손잡고', '#강화했더니', '#쇼핑이다', '#서비스뿐', '#새로운', '#앱을', '#보내기']) {
+    assert.equal(isUnnaturalHashtagToken(bad), true, `expected ${bad} to be flagged unnatural`);
+  }
+  for (const good of ['#여의도', '#난이도', '#만족도', '#보고', '#참고', '#회고', '#바이브코딩', '#재건축', '#추출기']) {
+    assert.equal(isUnnaturalHashtagToken(good), false, `expected ${good} to remain valid`);
+  }
+
+  // 2) 3음절 -도 명사(여의도/난이도/만족도)가 조사 '도'로 잘리지 않아요.
+  const doTags = extractAutoHashtags('여의도 공원 인터벌 러닝 난이도 조절과 만족도 조사', {
+    level: 4,
+    maxTags: 6,
+  });
+  assert(doTags.includes('#여의도'), `expected #여의도 in ${doTags}`);
+  assert(!doTags.includes('#여의'), `unexpected #여의 in ${doTags}`);
+  assert(doTags.includes('#난이도'), `expected #난이도 in ${doTags}`);
+  assert(doTags.includes('#만족도'), `expected #만족도 in ${doTags}`);
+
+  // 3) 과거 DB에 저장된 #만들며/#앱을/#배운 태그가 재추출·정제 시 자동 제거돼요.
+  const staleRes = extractDocumentAutoHashtags(
+    {
+      title: '메모 앱을 바이브 코딩으로 만들며 배운 것',
+      body: '## 도입\n\n## 본문\n\n## 마무리\n',
+      tags: ['#만들며', '#앱을', '#배운', '#바이브코딩'],
+    },
+    { level: 3, maxTags: 5 },
+  );
+  assert(!staleRes.mergedTags.includes('#만들며'));
+  assert(!staleRes.mergedTags.includes('#앱을'));
+  assert(!staleRes.mergedTags.includes('#배운'));
+  assert(staleRes.mergedTags.includes('#바이브코딩'));
+  assert(staleRes.removedTags.includes('#만들며'));
+  assert.deepEqual(filterCleanHashtags(['#만들며', '#앱을', '#보내기', '#회의']), ['#회의']);
+
+  // 4) 긴 글 군집화(documentClustering.ts) 표시 키워드에도 만들며/배운/앱을/보내기/뽑기/나눌이 나오지 않아요.
+  const cl = clusterDocuments([
+    { id: 'b1', title: '메모 앱을 바이브 코딩으로 만들며 배운 것', body: '## 도입\n\n## 본문\n\n## 마무리\n' },
+    { id: 'w1', title: '업무일지 10/24', body: '견적서 보내기 주간 정기 회의 참석 학습일지 양식을 앱 템플릿으로 넣어보기 기획 회의 준비' },
+    { id: 'm1', title: '회의록 10/20', body: '기획 회의는 강남에서 견적서 보내기' },
+    { id: 'r1', title: '논문 리뷰: 메모에서 일정 뽑기', body: '짧은 메모에서 일정과 할 일을 자동으로 나눌 수 있을까 추출기 설계 비교' },
+  ]);
+  const allKeywords = [
+    ...cl.clusters.flatMap((c) => [c.label, ...c.keywords]),
+    ...cl.standaloneDocs.flatMap((s) => s.keywords),
+  ];
+  for (const leaked of ['만들며', '배운', '앱을', '보내기', '뽑기', '나눌', '넣어보기']) {
+    assert(!allKeywords.includes(leaked), `unexpected unnatural keyword "${leaked}" in ${JSON.stringify(allKeywords)}`);
+  }
 });

@@ -8,6 +8,8 @@ export {
   buildCorpusFrequency,
   cleanDocumentBodyExcerpt,
   extractDocumentAutoHashtags,
+  filterCleanHashtags,
+  isUnnaturalHashtagToken,
   parseDocumentForTagging,
   type DocumentAutoTagOptions,
   type DocumentAutoTagResult,

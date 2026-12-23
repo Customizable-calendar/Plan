@@ -273,12 +273,16 @@ export function EditorScreen() {
         templateTags: template?.tags,
         preferredTags,
         corpusFreq,
+        corpusDocCount: allDocs.length,
       });
       const nextTags = normalizeHashtagList(result.mergedTags);
-      const currentSet = new Set(normalizeHashtagList(doc.tags));
+      const currentTags = normalizeHashtagList(doc.tags);
+      const currentSet = new Set(currentTags);
+      const nextSet = new Set(nextTags);
       const added = nextTags.filter((tag) => !currentSet.has(tag));
+      const removed = currentTags.filter((tag) => !nextSet.has(tag));
 
-      if (added.length > 0) {
+      if (added.length > 0 || removed.length > 0) {
         const updatedDoc: Document = {
           ...doc,
           tags: nextTags,
@@ -288,7 +292,12 @@ export function EditorScreen() {
         await saveDocument(updatedDoc);
         setDirty(false);
         setSavedAt(new Date());
-        const message = `해시태그 ${added.length}개를 자동 추출해 저장했어요`;
+        const message =
+          removed.length > 0 && added.length > 0
+            ? `해시태그 ${added.length}개를 추가하고 불필요한 태그 ${removed.length}개를 정리했어요`
+            : removed.length > 0
+              ? `불필요한 해시태그 ${removed.length}개를 정리했어요`
+              : `해시태그 ${added.length}개를 자동 추출해 저장했어요`;
         setTagNotice(message);
         return message;
       }
