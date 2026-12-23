@@ -8,6 +8,7 @@ import {
   FolderIcon,
   FolderOpenIcon,
   HashIcon,
+  LayersIcon,
   PlusIcon,
   SearchIcon,
   SparklesIcon,
@@ -73,7 +74,7 @@ export function SessionsListScreen() {
   const [importing, setImporting] = useState(false);
   const [autoExtracting, setAutoExtracting] = useState(false);
   const [batchExporting, setBatchExporting] = useState(false);
-  const [showHashtags, setShowHashtags] = useState(false);
+  const [graphView, setGraphView] = useState<'tags' | 'documents' | null>(null);
   const [mdNotice, setMdNotice] = useState<{ text: string; tone: 'ok' | 'error' } | null>(null);
   const [reload, setReload] = useState(0);
   const dataVersion = useDataContextVersion();
@@ -239,8 +240,9 @@ export function SessionsListScreen() {
     try {
       const categories = await listTagCategories().catch(() => []);
       const preferredTags = normalizeHashtagList(categories.flatMap((c) => c.tags));
+      const corpusDocs = items ?? targets;
       const corpusFreq = buildCorpusFrequency(
-        (items ?? targets).map(({ document, template }) => ({
+        corpusDocs.map(({ document, template }) => ({
           title: `${document.title} ${cleanDocumentBodyExcerpt(document.body, 320, template)}`,
           tags: document.tags,
         })),
@@ -256,6 +258,7 @@ export function SessionsListScreen() {
             templateTags: template?.tags,
             preferredTags,
             corpusFreq,
+            corpusDocCount: corpusDocs.length,
           });
           if (result.extractedTags.length > 0) anyExtracted = true;
           const nextTags = normalizeHashtagList(result.mergedTags);
@@ -309,7 +312,7 @@ export function SessionsListScreen() {
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="해시태그 연결망 열기"
-                onPress={() => setShowHashtags(true)}
+                onPress={() => setGraphView('tags')}
                 hitSlop={8}
                 className="h-8 w-8 items-center justify-center rounded-full border border-border bg-card active:bg-muted"
               >
@@ -431,21 +434,32 @@ export function SessionsListScreen() {
           </Text>
         ) : (
           <View>
-            <View className="flex-row items-center justify-between gap-2">
+            <View className="flex-row flex-wrap items-center justify-between gap-2">
               <DaySectionTitle label="자료함" count={visibleItems.length} />
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="해시태그 자동추출"
-                accessibilityState={{ disabled: autoExtracting }}
-                disabled={autoExtracting}
-                onPress={() => void handleAutoExtractSessionTags()}
-                className="flex-row items-center gap-1 rounded-full border border-primary/30 bg-primary-soft px-3 py-1 active:opacity-80"
-              >
-                <Icon as={SparklesIcon} size={13} className="text-primary-soft-foreground" />
-                <Text className="text-xs font-semibold text-primary-soft-foreground">
-                  {autoExtracting ? '추출 중' : '해시태그 자동추출'}
-                </Text>
-              </Pressable>
+              <View className="flex-row items-center gap-1.5">
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="긴 글 주제 군집 보기"
+                  onPress={() => setGraphView('documents')}
+                  className="flex-row items-center gap-1 rounded-full border border-border bg-card px-2.5 py-1 active:bg-muted"
+                >
+                  <Icon as={LayersIcon} size={13} className="text-primary" />
+                  <Text className="text-xs font-semibold text-foreground">주제 군집</Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="해시태그 자동추출"
+                  accessibilityState={{ disabled: autoExtracting }}
+                  disabled={autoExtracting}
+                  onPress={() => void handleAutoExtractSessionTags()}
+                  className="flex-row items-center gap-1 rounded-full border border-primary/30 bg-primary-soft px-3 py-1 active:opacity-80"
+                >
+                  <Icon as={SparklesIcon} size={13} className="text-primary-soft-foreground" />
+                  <Text className="text-xs font-semibold text-primary-soft-foreground">
+                    {autoExtracting ? '추출 중' : '해시태그 자동추출'}
+                  </Text>
+                </Pressable>
+              </View>
             </View>
             {groups.map((group) => (
               <FolderTree
@@ -503,12 +517,14 @@ export function SessionsListScreen() {
         items={items ?? []}
         onClose={() => setBatchExporting(false)}
       />
-      {showHashtags ? (
+      {graphView ? (
         <HashtagGraphSheet
           events={calendar.events}
           tasks={calendar.tasks}
+          initialSource={graphView === 'documents' ? 'sessions' : 'all'}
+          initialView={graphView}
           initialTag={effectiveTag}
-          onClose={() => setShowHashtags(false)}
+          onClose={() => setGraphView(null)}
         />
       ) : null}
 

@@ -13,10 +13,17 @@ import {
   stripInlineHashtags,
 } from './autoTags.ts';
 import {
+  buildClusterNamingPayload,
+  clusterDocuments,
+  extractDocumentZoneFeatures,
+  sanitizeClusterLabel,
+} from './documentClustering.ts';
+import {
   blendTagAndContextVectors,
   buildUnigramIndex,
   calibrateEmbeddingCosine,
   centerAndNormalizeVectors,
+  centerDocumentVectors,
   computeLexicalSimilarity,
   computeSemanticLinks,
   cosineSimilarity,
@@ -2399,4 +2406,242 @@ test('빅데이터 검증 시간 추천: Maker Schedule 가장자리 정렬(몰�
     },
   );
   assert.equal(simCalls, 1, `expected memoized tagSimilarity to run once for (#과제, #숙제), ran ${simCalls} times`);
+});
+
+test('저메모리 flat TypedArray Unigram 인덱스는 이스케이프·유니코드를 정확히 토크나이징하고 JS Map을 쓰지 않아요', () => {
+  const json = JSON.stringify({
+    added_tokens: [{ id: 0, content: '[PAD]' }],
+    model: {
+      type: 'Unigram',
+      vocab: [
+        ['[PAD]', -13.5],
+        ['[UNK]', -13.5],
+        [',', -3.4],
+        ['.', -3.6],
+        ['\u2581', -3.9],
+        ['\u2581부동산', -6.2],
+        ['\u2581재건축', -6.8],
+        ['\u2581"인용"', -7.1],
+        ['\u2581AI', -5.5],
+      ],
+    },
+  });
+  const idx = buildUnigramIndex(json);
+  assert.equal(idx.vocabSize, 9);
+  assert(idx.bytes instanceof Uint8Array);
+  assert(idx.offsets instanceof Uint32Array);
+  assert(idx.scores instanceof Float64Array);
+  assert(idx.slots instanceof Int32Array);
+  assert.deepEqual(tokenizeUnigram('부동산 재건축 AI', idx), [5, 6, 8]);
+});
+
+test('문서 임베딩 전용 centerDocumentVectors(k_pcs=0)는 ABTT Top-2와 달리 주요 주제 축(PC1)을 보존해요', () => {
+  // 30개 긴 문서(32차원): 주제 축(dim 0) + 공통 이방성(dim 1) + 문서별 세부 의미(dims 2..31)
+  const dim = 32;
+  const vecs = new Map();
+  for (let i = 0; i < 30; i += 1) {
+    const v = new Float32Array(dim);
+    const sign = i < 15 ? 1 : -1;
+    v[0] = sign * 0.52; // PC1: 핵심 주제 분리축
+    v[1] = 0.55; // 공통 이방성 평균 방향
+    // 각 문서가 고유한 세부 차원에 분산돼 있어 PC1을 깎으면 주제 분리가 무너져요.
+    const slotA = 2 + (i % 15);
+    const slotB = 17 + ((i * 7) % 15);
+    v[slotA] = 0.45;
+    v[slotB] = 0.38;
+    let norm = 0;
+    for (let d = 0; d < dim; d += 1) norm += v[d] * v[d];
+    norm = Math.sqrt(norm);
+    for (let d = 0; d < dim; d += 1) v[d] /= norm;
+    vecs.set(`d${i}`, v);
+  }
+
+  const docCentered = centerDocumentVectors(vecs, 1.0, 4);
+  const abttTop2 = centerAndNormalizeVectors(vecs, 0.5, 6);
+
+  const avgMargin = (map) => {
+    let same = 0;
+    let sameN = 0;
+    let cross = 0;
+    let crossN = 0;
+    for (let i = 0; i < 30; i += 1) {
+      for (let j = i + 1; j < 30; j += 1) {
+        const sim = cosineSimilarity(map.get(`d${i}`), map.get(`d${j}`));
+        if ((i < 15) === (j < 15)) {
+          same += sim;
+          sameN += 1;
+        } else {
+          cross += sim;
+          crossN += 1;
+        }
+      }
+    }
+    return same / sameN - cross / crossN;
+  };
+
+  const docMargin = avgMargin(docCentered);
+  const abttMargin = avgMargin(abttTop2);
+  assert(docMargin > 0.7, `expected strong topic margin with k_pcs=0, got ${docMargin}`);
+  assert(
+    docMargin > abttMargin + 0.45,
+    `expected centerDocumentVectors (${docMargin}) to far exceed ABTT Top-2 (${abttMargin}) on long-doc PC1 topic axis`,
+  );
+});
+
+test('Tier-0 비-해시태그 긴 글 군집화(BM25+CSLS+Leiden)는 주제 묶음·고립 문서·c-TF-IDF 키워드를 분리해요', () => {
+  const docs = [
+    {
+      id: 're-1',
+      title: '강남 재건축 아파트 분양 일정 정리',
+      body: '개포동과 대치동 재건축 단지의 일반 분양 일정과 청약 조건, 분양가 상한제 영향을 정리했다. 중개업소 호가 변동도 함께 추적한다.',
+    },
+    {
+      id: 're-2',
+      title: '서울 아파트 전세와 재건축 대출 한도 분석',
+      body: '서울 주요 재건축 아파트 단지의 전세가율과 주택담보대출 한도, LTV 규제 완화 이후 거래량 변화를 분석했다.',
+    },
+    {
+      id: 're-3',
+      title: '수도권 오피스텔 및 아파트 청약 전략',
+      body: '신규 분양 아파트 청약 가점 계산법과 재건축 입주권 매수 시 취득세 유의사항을 메모했다.',
+    },
+    {
+      id: 'ai-1',
+      title: '트랜스포머 모델 양자화 및 모바일 추론 최적화',
+      body: 'INT8 양자화 임베딩 모델과 온디바이스 신경망 추론 지연 시간을 줄이는 메모리 레이아웃 기법을 실험했다.',
+    },
+    {
+      id: 'ai-2',
+      title: '온디바이스 임베딩 모델 메모리 절감 실험',
+      body: '모바일 환경에서 양자화 임베딩과 TypedArray 해시 테이블을 써서 추론 속도와 힙 메모리를 대폭 개선했다.',
+    },
+    {
+      id: 'ai-3',
+      title: '로컬 LLM 추론과 벡터 검색 인덱스 설계',
+      body: '모바일 온디바이스 벡터 검색과 양자화 모델 경량화 벤치마크 결과를 정리하고 지연 시간을 비교했다.',
+    },
+    {
+      id: 'out-1',
+      title: '남극 펭귄 생태계 다큐멘터리 감상',
+      body: '황제펭귄의 겨울철 번식 이동 경로와 빙하 위 체온 유지 행동에 대한 다큐멘터리 감상 기록.',
+    },
+  ];
+
+  // 언어 적응 피처 검증: 한글 복합어에는 내부 2/3-gram이 붙지만 표시용 단어에는 노출되지 않아요.
+  const feat = extractDocumentZoneFeatures(docs[0]);
+  assert([...feat.bm25Weights.keys()].some((k) => k.startsWith('\u0001')));
+  assert([...feat.displayWords.keys()].every((k) => !k.startsWith('\u0001')));
+
+  const res = clusterDocuments(docs);
+  assert.equal(res.mode, 'bm25_csls');
+  assert.equal(res.clusters.length, 2, `expected 2 topic clusters, got ${res.clusters.length}`);
+
+  const a = res.snapshot.docAssignments;
+  assert.equal(a['re-1'], a['re-2']);
+  assert.equal(a['re-2'], a['re-3']);
+  assert.equal(a['ai-1'], a['ai-2']);
+  assert.equal(a['ai-2'], a['ai-3']);
+  assert.notEqual(a['re-1'], a['ai-1']);
+  // 무관한 남극 펭귄 문서는 부동산/AI 군집에 강제로 섞이지 않고 독립 문서로 분리돼요.
+  assert.equal(res.standaloneDocs.length, 1);
+  assert.equal(res.standaloneDocs[0].medoidDocId, 'out-1');
+  for (const c of res.clusters) {
+    assert(c.keywords.length >= 2 && c.keywords.length <= 5);
+    assert(c.keywords.every((kw) => !kw.startsWith('\u0001')));
+    assert(c.docIds.includes(c.medoidDocId));
+  }
+});
+
+test('Tier-1 DualView RRF Leiden과 Frozen Incremental Assign(0.0% UI Churn)이 정확히 동작해요', () => {
+  const docs = [
+    { id: 'd1', title: '아침 유산소 기록', body: '한강 공원을 따라 천천히 5킬로미터 조깅했다.' },
+    { id: 'd2', title: '실내 체력 단련 노트', body: '하체 스쿼트와 데드리프트 세트를 마무리했다.' },
+    { id: 'd3', title: '마라톤 페이스 훈련', body: '호흡을 일정하게 유지하며 인터벌 달리기 훈련을 했다.' },
+    { id: 'd4', title: '분기 재무제표 검토', body: '영업이익률 추이와 현금흐름표 항목을 점검했다.' },
+    { id: 'd5', title: '배당주 포트폴리오 리밸런싱', body: '채권과 주식 비중을 조정하고 세후 배당수익률을 계산했다.' },
+    { id: 'd6', title: '가계부 월별 예산 정산', body: '고정 지출과 저축 비율을 비교해 다음 달 예산을 짰다.' },
+  ];
+
+  // 어휘 겹침이 적은 동의 주제끼리 가까운 단위 벡터(6차원)를 제공해 DualView RRF가 묶는지 검증해요.
+  const mkVec = (vals) => {
+    const arr = new Float32Array(vals);
+    let n = 0;
+    for (const v of arr) n += v * v;
+    n = Math.sqrt(n);
+    for (let i = 0; i < arr.length; i += 1) arr[i] /= n;
+    return arr;
+  };
+  const dense = new Map([
+    ['d1', mkVec([0.95, 0.1, 0.05, 0.0, 0.0, 0.0])],
+    ['d2', mkVec([0.92, 0.18, 0.02, 0.0, 0.0, 0.0])],
+    ['d3', mkVec([0.96, 0.08, 0.04, 0.0, 0.0, 0.0])],
+    ['d4', mkVec([0.0, 0.0, 0.05, 0.94, 0.12, 0.04])],
+    ['d5', mkVec([0.0, 0.0, 0.02, 0.91, 0.2, 0.05])],
+    ['d6', mkVec([0.0, 0.0, 0.04, 0.95, 0.1, 0.02])],
+  ]);
+
+  const initial = clusterDocuments(docs, { denseVectors: dense });
+  assert.equal(initial.mode, 'dual_view_rrf');
+  assert.equal(initial.clusters.length, 2);
+  assert.equal(initial.snapshot.docAssignments['d1'], initial.snapshot.docAssignments['d2']);
+  assert.equal(initial.snapshot.docAssignments['d2'], initial.snapshot.docAssignments['d3']);
+  assert.equal(initial.snapshot.docAssignments['d4'], initial.snapshot.docAssignments['d5']);
+  assert.equal(initial.snapshot.docAssignments['d5'], initial.snapshot.docAssignments['d6']);
+  assert.notEqual(initial.snapshot.docAssignments['d1'], initial.snapshot.docAssignments['d4']);
+
+  // 사용자가 확인한 AI 군집 이름을 저장한 뒤 새 문서 1건을 추가하면 기존 문서 이동 0%(0.0% churn)와 이름이 보존돼요.
+  const sportCid = initial.snapshot.docAssignments['d1'];
+  const snapWithAiLabel = {
+    ...initial.snapshot,
+    customLabels: { [sportCid]: '운동과 체력 관리' },
+  };
+  const docsPlus1 = [
+    ...docs,
+    { id: 'd7', title: '저녁 스트레칭 루틴', body: '어깨와 허리 유연성 운동으로 피로를 풀었다.' },
+  ];
+  dense.set('d7', mkVec([0.93, 0.15, 0.03, 0.0, 0.0, 0.0]));
+
+  const inc = clusterDocuments(docsPlus1, {
+    denseVectors: dense,
+    previousSnapshot: snapWithAiLabel,
+  });
+  assert.equal(inc.incrementalAddedCount, 1);
+  for (const d of docs) {
+    assert.equal(
+      inc.snapshot.docAssignments[d.id],
+      initial.snapshot.docAssignments[d.id],
+      `Frozen Incremental Assign must have 0% churn for existing doc ${d.id}`,
+    );
+  }
+  assert.equal(inc.snapshot.docAssignments['d7'], sportCid);
+  const sportCluster = inc.clusters.find((c) => c.id === sportCid);
+  assert.equal(sportCluster?.label, '운동과 체력 관리');
+});
+
+test('Tier-2 AI 네이밍 페이로드는 본문 원문을 제외하고 키워드 5개와 대표 제목만 담으며 금지 기호를 정리해요', () => {
+  const res = clusterDocuments([
+    {
+      id: 'a1',
+      title: '부동산 재건축 일정',
+      body: '아파트 재건축 분양 일정과 청약 조건 정리. 개인메모원문998877은 전송되지 않아야 해요.',
+    },
+    {
+      id: 'a2',
+      title: '재건축 아파트 시세',
+      body: '서울 재건축 아파트 분양 시세와 청약 가점 분석.',
+    },
+    { id: 's1', title: '완전히 무관한 우주 다큐', body: '화성 탐사선 로버 착륙 궤도 분석' },
+  ]);
+  const payload = buildClusterNamingPayload(res.clusters);
+  assert.equal(payload.length, 1);
+  assert.deepEqual(Object.keys(payload[0]).sort(), [
+    'clusterId',
+    'docCount',
+    'keywords',
+    'medoidTitle',
+  ]);
+  assert(!JSON.stringify(payload).includes('개인메모원문998877'));
+  assert(payload[0].keywords.length <= 5);
+  assert(payload[0].medoidTitle.length <= 80);
+  assert.equal(sanitizeClusterLabel('부동산·재건축 — #정리 → 모음'), '부동산 재건축 정리 모음');
 });

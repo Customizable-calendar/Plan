@@ -15,7 +15,28 @@ export {
   type ParsedDocumentForTagging,
 } from './autoTags';
 export { CalendarScreen } from './CalendarScreen';
-export { HashtagGraphSheet } from './HashtagGraphSheet';
+export {
+  buildClusterNamingPayload,
+  clusterDocuments,
+  extractDocumentZoneFeatures,
+  type ClusterNamingPayloadItem,
+  type DocumentClusterGroup,
+  type DocumentClusterInput,
+  type DocumentClusterMode,
+  type DocumentClusterResult,
+  type DocumentClusterSnapshot,
+} from './documentClustering';
+export {
+  canNameDocumentClustersWithAi,
+  sanitizeClusterLabel,
+  suggestDocumentClusterNamesWithAi,
+} from './documentClusterNamingAi';
+export { DocumentClusterView } from './DocumentClusterView';
+export {
+  HashtagGraphSheet,
+  type HashtagGraphSource,
+  type HashtagGraphViewMode,
+} from './HashtagGraphSheet';
 export { HiddenTagDisclosure } from './HiddenTagDisclosure';
 export { TodayEventsSection };
 export {
@@ -25,8 +46,14 @@ export {
   loadCalendar,
   useCalendar,
 } from './data';
-export { useCalendarTagSimilarity } from './embeddingEngine';
 export {
+  embedDocumentsWithLocalModel,
+  useCalendarTagSimilarity,
+  useLocalDocumentEmbeddings,
+  type LocalDocumentEmbedding,
+} from './embeddingEngine';
+export {
+  centerDocumentVectors,
   computeGuardedSynonymSimilarity,
   computeLexicalSimilarity,
   createHybridTagSimilarity,

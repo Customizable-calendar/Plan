@@ -42,6 +42,7 @@ import {
   normalizeHashtag,
 } from './autoTags';
 import { useCalendar } from './data';
+import { DocumentClusterView } from './DocumentClusterView';
 import { useCalendarTagSimilarity } from './embeddingEngine';
 import { computeSemanticLinks } from './embeddingMath';
 import { EmbeddingModelCard } from './EmbeddingModelCard';
@@ -88,6 +89,12 @@ function getActiveTouchCount(
 }
 
 export type HashtagGraphSource = 'all' | 'calendar' | 'sessions';
+export type HashtagGraphViewMode = 'tags' | 'documents';
+
+const VIEW_MODE_TABS: readonly { key: HashtagGraphViewMode; label: string }[] = [
+  { key: 'tags', label: '해시태그 연결망' },
+  { key: 'documents', label: '긴 글 주제 군집' },
+];
 
 const SOURCE_TABS: readonly { key: HashtagGraphSource; label: string }[] = [
   { key: 'all', label: '전체' },
@@ -599,6 +606,7 @@ export function HashtagGraphSheet({
   tasks,
   documents,
   initialSource = 'all',
+  initialView = 'tags',
   initialTag,
   onOpenDocument,
   onSelectEvent,
@@ -609,6 +617,7 @@ export function HashtagGraphSheet({
   tasks?: readonly Card[];
   documents?: readonly Document[];
   initialSource?: HashtagGraphSource;
+  initialView?: HashtagGraphViewMode;
   initialTag?: string;
   onOpenDocument?: (docId: string) => void;
   onSelectEvent?: (event: CalendarEvent) => void;
@@ -636,6 +645,7 @@ export function HashtagGraphSheet({
   }, [documents]);
   const effectiveDocuments = documents ?? loadedDocs;
 
+  const [viewMode, setViewMode] = useState<HashtagGraphViewMode>(initialView);
   const [source, setSource] = useState<HashtagGraphSource>(initialSource);
   const [focusedTag, setFocusedTag] = useState<string | undefined>(initialTag);
   const [activeCluster, setActiveCluster] = useState<number | undefined>(undefined);
@@ -954,10 +964,12 @@ export function HashtagGraphSheet({
           <View className="flex-row items-center justify-between gap-3 border-b border-border pb-3">
             <View className="gap-0.5">
               <Text accessibilityRole="header" className="text-xl font-bold text-foreground">
-                해시태그 연결망
+                {viewMode === 'documents' ? '긴 글 주제 군집' : '해시태그 연결망'}
               </Text>
               <Text className="text-xs text-muted-foreground">
-                캘린더와 세션 문서의 태그를 한 지도에서 함께 탐색해요
+                {viewMode === 'documents'
+                  ? '해시태그 없이 세션 문서 본문을 분석해 주제별로 자동 묶어요'
+                  : '캘린더와 세션 문서의 태그를 한 지도에서 함께 탐색해요'}
               </Text>
             </View>
             <Pressable
@@ -970,7 +982,25 @@ export function HashtagGraphSheet({
             </Pressable>
           </View>
 
-          <View className="flex-row flex-wrap items-center justify-between gap-2">
+          <SegmentTabs
+            items={VIEW_MODE_TABS.map((tab) => tab.label)}
+            active={
+              VIEW_MODE_TABS.find((tab) => tab.key === viewMode)?.label ?? VIEW_MODE_TABS[0].label
+            }
+            onChange={(label) => {
+              const found = VIEW_MODE_TABS.find((tab) => tab.label === label);
+              if (found) setViewMode(found.key);
+            }}
+          />
+
+          {viewMode === 'documents' ? (
+            <DocumentClusterView
+              documents={effectiveDocuments}
+              onOpenDocument={handleOpenDocument}
+            />
+          ) : (
+            <>
+              <View className="flex-row flex-wrap items-center justify-between gap-2">
             <SegmentTabs
               items={SOURCE_TABS.map((tab) => tab.label)}
               active={activeSourceLabel}
@@ -1370,6 +1400,8 @@ export function HashtagGraphSheet({
                 </Button>
               ) : null}
             </View>
+          )}
+            </>
           )}
         </ScrollView>
       </SafeAreaView>
