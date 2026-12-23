@@ -2,18 +2,23 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useSyncExternalStore } from 'react';
 
 // 개발자 모드 및 개발용 더미 데이터 표시 모드.
-// - 개발자 계정(noteapp 계정 또는 team_members 팀원)으로 로그인했을 때만 설정에서 켤 수 있어요.
-// - 기본값은 모두 꺼짐(false)이에요. 개발자 모드를 끄면 일반 사용자와 동일하게 동작해요.
-// - 개발자 모드를 켠 뒤 '개발용 더미 데이터 표시'를 켜면 예시(fixture) 데이터를 임시(인메모리)로
-//   보여 주고, 계정 DB에는 절대 저장하지 않아요.
-// - 개발자 모드를 끄거나 로그아웃·일반 사용자 계정으로 바뀌면 더미 데이터도 즉시 꺼져요.
+// - 배포 환경(stage 웹·APK)에서는 기본값이 모두 꺼짐(false)이며, 개발자 계정으로 로그인했을 때만 설정에서 켤 수 있어요.
+// - 로컬 개발 환경(localhost/127.0.0.1 웹 또는 __DEV__)에서는 로그인 없이 바로 화면을 확인할 수 있도록 기본값을 켜짐(true)으로 둬요.
+// - 개발용 더미 데이터 표시가 켜지면 예시(fixture) 데이터를 임시(인메모리)로 보여 주고, 계정 DB에는 절대 저장하지 않아요.
+// - 설정에서 스위치를 끄면 저장된 선택을 그대로 따르며, 배포 환경에서 로그아웃·일반 사용자 계정으로 바뀌면 더미 데이터도 즉시 꺼져요.
 
 const DEV_MODE_STORAGE_KEY = 'noteapp:dev-mode-enabled:v1';
 const DUMMY_STORAGE_KEY = 'noteapp:dev-dummy-mode:v1';
 
-let eligible = false;
-let devModeRequested = false;
-let dummyRequested = false;
+// 로컬 확인 전용: localhost 웹 또는 __DEV__ 환경에서는 기본으로 더미 데이터를 표시해요.
+const LOCAL_DUMMY_DEFAULT =
+  (typeof __DEV__ !== 'undefined' && __DEV__) ||
+  (typeof window !== 'undefined' &&
+    (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'));
+
+let eligible = LOCAL_DUMMY_DEFAULT;
+let devModeRequested = LOCAL_DUMMY_DEFAULT;
+let dummyRequested = LOCAL_DUMMY_DEFAULT;
 let hydrated = false;
 const listeners = new Set<() => void>();
 const modeListeners = new Set<(enabled: boolean) => void>();
@@ -41,7 +46,7 @@ async function hydrateRequested(): Promise<void> {
     ]);
     const prevMode = isDevModeEnabled();
     const prevDummy = isDevDummyMode();
-    const nextDummy = rawDummy === 'true';
+    const nextDummy = rawDummy === null ? LOCAL_DUMMY_DEFAULT : rawDummy === 'true';
     // 예전 버전(#185)에서 더미 스위치를 켜 뒀던 기기는 개발자 모드도 켜짐으로 이어받아요.
     const nextMode = rawMode === null ? nextDummy : rawMode === 'true';
     devModeRequested = nextMode;
@@ -71,10 +76,11 @@ export function isDevDummyMode(): boolean {
 
 /** lib/auth.ts가 로그인·팀 역할 변화에 맞춰 개발자 권한을 반영해요. */
 export function setDeveloperEligibility(next: boolean): void {
-  if (eligible === next) return;
+  const effectiveNext = LOCAL_DUMMY_DEFAULT ? true : next;
+  if (eligible === effectiveNext) return;
   const prevMode = isDevModeEnabled();
   const prevDummy = isDevDummyMode();
-  eligible = next;
+  eligible = effectiveNext;
   emit(prevMode, prevDummy);
 }
 
