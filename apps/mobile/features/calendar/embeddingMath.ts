@@ -15,7 +15,7 @@ export type UnigramVocabIndex = {
   maxPieceLen: number;
 };
 
-export type SemanticLinkReason = 'embedding' | 'synonym' | 'context' | 'category' | 'hdc';
+export type SemanticLinkReason = 'embedding' | 'synonym' | 'context' | 'category';
 
 export type SemanticTagLink = {
   source: string;
@@ -775,7 +775,7 @@ export function computeSemanticLinks(
             source: a,
             target: b,
             similarity: customSim,
-            reason: options.customReason ?? 'hdc',
+            reason: options.customReason ?? 'context',
           });
         }
         continue;

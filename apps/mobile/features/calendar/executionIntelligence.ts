@@ -1,31 +1,5 @@
 import type { Card, ExecutionRecord, ExecutionResult } from '@noteapp/shared';
 
-import type {
-  HdcAlgorithmMode,
-  HdcGoldenHourSample,
-  HdcGoldenHourTransferResult,
-  HdcTestConfig,
-} from './hdcEngine';
-
-export interface HdcGoldenHourRuntime {
-  getActiveConfig: () => HdcTestConfig;
-  computeHdcGoldenHourTransfer: (
-    samples: readonly HdcGoldenHourSample[],
-    targetTags: readonly string[],
-    options?: {
-      tagSimilarity?: (a: string, b: string) => number;
-      mode?: HdcAlgorithmMode;
-    },
-  ) => HdcGoldenHourTransferResult;
-}
-
-let hdcGoldenHourRuntime: HdcGoldenHourRuntime | null = null;
-
-/** 앱/테스트 런타임에서 HDC 골든아워 순환 메모리 엔진을 주입해요. */
-export function registerHdcGoldenHourRuntime(runtime: HdcGoldenHourRuntime | null): void {
-  hdcGoldenHourRuntime = runtime;
-}
-
 export type TimeBucket = 'early' | 'morning' | 'afternoon' | 'evening' | 'night';
 export type DayType = 'weekday' | 'weekend';
 
@@ -162,15 +136,6 @@ export interface ChronotypeProfile {
   bestBucketForDayType: (
     dayType: DayType,
   ) => (ChronotypeBucketStat & { dayTypeSpecific: boolean }) | undefined;
-  hdcTransfer?: {
-    active: boolean;
-    mode: HdcAlgorithmMode;
-    bestHour?: number;
-    bestWeekdayHour?: number;
-    bestWeekendHour?: number;
-    confidence: number;
-    matchedTransferTags: string[];
-  };
 }
 
 const HYPER_PRIOR_RATE = 0.52;
@@ -225,16 +190,12 @@ export function computeChronotypeProfile(
     itemTagsById?: ReadonlyMap<string, readonly string[]>;
     tagSimilarity?: (a: string, b: string) => number;
     now?: number;
-    hdcConfig?: HdcTestConfig;
   },
 ): ChronotypeProfile {
   const nowMs = options?.now ?? Date.now();
   const targetTags = options?.targetTags ?? [];
   const targetSet = new Set(targetTags);
   const taskById = new Map(tasks.map((task) => [task.id, task]));
-  const runtime = hdcGoldenHourRuntime;
-  const hdcCfg = options?.hdcConfig ?? runtime?.getActiveConfig();
-  const hdcGoldenActive = Boolean(runtime && hdcCfg?.enabled && hdcCfg.goldenHour);
 
   const bucketCounts = createEmptyBucketMap();
   const bucketCountsByDayType: Record<DayType, Map<TimeBucket, BucketCountStat>> = {
@@ -255,7 +216,6 @@ export function computeChronotypeProfile(
   }
 
   const samples: ChronoSample[] = [];
-  const hdcSamples: HdcGoldenHourSample[] = [];
   const simMemo = new Map<string, number>();
 
   const getTagSim = (t: string, r: string): number => {
@@ -333,23 +293,12 @@ export function computeChronotypeProfile(
       bucket,
       dayType,
     });
-    if (hdcGoldenActive && refTags.length > 0) {
-      hdcSamples.push({ midHour, score, recencyWeight: recency, tags: refTags, dayType });
-    }
   }
 
   // Level 1 (경험 베이즈 사용자 전역 기저 완료율): 고정 0.62 대신 사용자 자신의 정규화 평균으로 수축해요.
   const userBaseRate =
     (globalSuccessSum + HYPER_PRIOR_RATE * HYPER_PRIOR_STRENGTH) /
     (globalWeightSum + HYPER_PRIOR_STRENGTH);
-
-  const hdcTransfer =
-    hdcGoldenActive && runtime && hdcCfg
-      ? runtime.computeHdcGoldenHourTransfer(hdcSamples, targetTags, {
-          tagSimilarity: options?.tagSimilarity,
-          mode: hdcCfg.mode,
-        })
-      : null;
 
   /**
    * 임의의 연속 시각 `hourKst(0~24)`에 대해 24시간 원형 von Mises 커널과
@@ -526,92 +475,13 @@ export function computeChronotypeProfile(
       : undefined;
 
   const byBucket = new Map(buckets.map((b) => [b.bucket, b]));
-
-  const resolvedBestBucket = (() => {
-    if (
-      hdcTransfer?.active &&
-      hdcTransfer.bestHour !== undefined &&
-      hdcCfg?.mode === 'pure-hdc'
-    ) {
-      const hdcBucket = hourToTimeBucket(hdcTransfer.bestHour);
-      const base = byBucket.get(hdcBucket)!;
-      const hdcScore = hdcTransfer.bonusForHour(hdcTransfer.bestHour);
-      if (hdcScore >= 2) {
-        return {
-          ...base,
-          confident: true,
-          tagSpecific: hdcTransfer.matchedTransferTags.length > 0 || base.tagSpecific,
-          scoreDelta: Math.max(base.scoreDelta, hdcScore),
-          ratePercent: Math.max(
-            base.ratePercent,
-            Math.min(95, Math.round(userBaseRate * 100 + hdcScore * 2.5)),
-          ),
-        };
-      }
-    }
-    if (bestBucket && bestBucket.scoreDelta >= 2) return bestBucket;
-    if (hdcTransfer?.active && hdcTransfer.bestHour !== undefined) {
-      const hdcBucket = hourToTimeBucket(hdcTransfer.bestHour);
-      const base = byBucket.get(hdcBucket)!;
-      const hdcScore = hdcTransfer.bonusForHour(hdcTransfer.bestHour);
-      if (hdcScore >= 2) {
-        return {
-          ...base,
-          confident: true,
-          tagSpecific: hdcTransfer.matchedTransferTags.length > 0,
-          scoreDelta: hdcScore,
-          ratePercent: Math.max(
-            base.ratePercent,
-            Math.min(92, Math.round(userBaseRate * 100 + hdcScore * 3)),
-          ),
-        };
-      }
-    }
-    return undefined;
-  })();
+  const resolvedBestBucket = bestBucket && bestBucket.scoreDelta >= 2 ? bestBucket : undefined;
 
   return {
     buckets,
     bestBucket: resolvedBestBucket,
     avoidBucket: avoidBucket && avoidBucket.scoreDelta <= -2 ? avoidBucket : undefined,
-    ...(hdcTransfer && hdcCfg
-      ? {
-          hdcTransfer: {
-            active: hdcTransfer.active,
-            mode: hdcCfg.mode,
-            bestHour: hdcTransfer.bestHour,
-            bestWeekdayHour: hdcTransfer.bestWeekdayHour,
-            bestWeekendHour: hdcTransfer.bestWeekendHour,
-            confidence: hdcTransfer.confidence,
-            matchedTransferTags: hdcTransfer.matchedTransferTags,
-          },
-        }
-      : {}),
     bestBucketForDayType: (dayType: DayType) => {
-      if (hdcTransfer?.active && hdcCfg?.mode === 'pure-hdc') {
-        const condHour = hdcTransfer.bestHourForDayType(dayType);
-        if (condHour !== undefined) {
-          const hdcBucket = hourToTimeBucket(condHour);
-          const base = byBucket.get(hdcBucket)!;
-          const hdcScore = hdcTransfer.bonusForHour(condHour, dayType);
-          if (hdcScore >= 1.5) {
-            return {
-              ...base,
-              confident: true,
-              tagSpecific: hdcTransfer.matchedTransferTags.length > 0 || base.tagSpecific,
-              scoreDelta: Math.max(base.scoreDelta, hdcScore),
-              ratePercent: Math.max(
-                base.ratePercent,
-                Math.min(95, Math.round(userBaseRate * 100 + hdcScore * 2.5)),
-              ),
-              dayTypeSpecific:
-                hdcTransfer.bestWeekdayHour !== undefined &&
-                hdcTransfer.bestWeekendHour !== undefined &&
-                circularHourDiff(hdcTransfer.bestWeekdayHour, hdcTransfer.bestWeekendHour) >= 1.5,
-            };
-          }
-        }
-      }
       const candidates = BUCKET_ORDER.map((b) => buildBucketStat(b, dayType))
         .filter((entry) => entry.stat.confident && entry.stat.scoreDelta >= 2)
         .sort(
@@ -625,42 +495,15 @@ export function computeChronotypeProfile(
       return { ...candidates[0].stat, dayTypeSpecific: candidates[0].dayTypeSpecific };
     },
     bonusForHour: (hourKst: number, dayType?: DayType) => {
-      const bucket = hourToTimeBucket(hourKst);
-      const hdcDelta = hdcTransfer?.active ? hdcTransfer.bonusForHour(hourKst, dayType) : 0;
-
-      // 순수 HDC 모드: 테스트 모드에서 FHRR 순환 연관 메모리 전이 점수를 우선 적용해요.
-      if (hdcTransfer?.active && hdcCfg?.mode === 'pure-hdc') {
-        if (Math.abs(hdcDelta) < 0.8) return undefined;
-        return {
-          delta: hdcDelta,
-          label: TIME_BUCKET_LABEL[bucket],
-          ratePercent: Math.max(35, Math.min(95, Math.round(userBaseRate * 100 + hdcDelta * 2.4))),
-          sampleCount: Math.max(1, byBucket.get(bucket)?.sampleCount ?? 1),
-          tagSpecific: hdcTransfer.matchedTransferTags.length > 0,
-          ...(dayType ? { dayType, dayTypeSpecific: false } : {}),
-        };
-      }
-
-      if (samples.length < 2 || globalWeightSum < 0.9) {
-        if (!hdcTransfer?.active || Math.abs(hdcDelta) < 1.5) return undefined;
-        return {
-          delta: hdcDelta,
-          label: TIME_BUCKET_LABEL[bucket],
-          ratePercent: Math.max(40, Math.min(92, Math.round(userBaseRate * 100 + hdcDelta * 3.2))),
-          sampleCount: Math.max(1, samples.length),
-          tagSpecific: hdcTransfer.matchedTransferTags.length > 0,
-          ...(dayType ? { dayType, dayTypeSpecific: false } : {}),
-        };
-      }
+      if (samples.length < 2 || globalWeightSum < 0.9) return undefined;
 
       // 24시간 연속 원형 von Mises KDE (버킷 경계 절벽과 자정 단절을 완전히 제거해요)
+      const bucket = hourToTimeBucket(hourKst);
       const evalRes = evaluateContinuousPosterior(hourKst, dayType);
-      if (evalRes.effectiveMass < 0.35 && Math.abs(hdcDelta) < 1.5) {
-        return undefined;
-      }
+      if (evalRes.effectiveMass < 0.35) return undefined;
 
       const gain = evalRes.tagSpecific ? 75 : 52;
-      const rawDelta = (evalRes.posteriorRate - userBaseRate) * gain + hdcDelta;
+      const rawDelta = (evalRes.posteriorRate - userBaseRate) * gain;
       const finalDelta = Math.max(-12, Math.min(24, Math.round(rawDelta * 10) / 10));
       if (finalDelta === 0) return undefined;
 
@@ -679,7 +522,7 @@ export function computeChronotypeProfile(
         label: TIME_BUCKET_LABEL[bucket],
         ratePercent: Math.round(evalRes.posteriorRate * 100),
         sampleCount: reportedSamples,
-        tagSpecific: evalRes.tagSpecific || Boolean(hdcTransfer?.matchedTransferTags.length),
+        tagSpecific: evalRes.tagSpecific,
         ...(dayType ? { dayType, dayTypeSpecific: evalRes.dayTypeSpecific } : {}),
       };
     },

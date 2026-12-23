@@ -13,8 +13,6 @@ import {
   stripInlineHashtags,
   type TagExtractionLevel,
 } from './autoTags';
-import { useHdcTestConfig } from './hdcConfigStore';
-import type { HdcTestConfig } from './hdcEngine';
 
 const LEGACY_STORAGE_KEY = 'calendar:hidden-tags:v1';
 const GUEST_OWNER = 'guest';
@@ -362,7 +360,6 @@ export function resolveItemTags(
     maxTags?: number;
     overrides?: TagOverrides;
     preferredTags?: readonly string[];
-    hdcConfig?: HdcTestConfig;
   },
 ): { cleanTitle: string; tags: string[]; isManual: boolean } {
   const { cleanTitle } = stripInlineHashtags(title);
@@ -384,7 +381,6 @@ export function resolveItemTags(
     maxTags: options?.maxTags,
     corpusFreq,
     preferredTags,
-    hdcConfig: options?.hdcConfig,
   });
 
   return {
@@ -407,7 +403,6 @@ export function useItemTags(
   resetToAuto: () => Promise<void>;
 } {
   const state = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-  const hdcConfig = useHdcTestConfig();
 
   useEffect(() => {
     void loadHiddenTagStore();
@@ -426,9 +421,8 @@ export function useItemTags(
       level: DEFAULT_TAG_EXTRACTION_LEVEL,
       overrides: overridesForItem,
       preferredTags: state.preferredTags,
-      hdcConfig,
     });
-  }, [effectiveCorpus, hdcConfig, itemId, itemOverride, state.preferredTags, title]);
+  }, [effectiveCorpus, itemId, itemOverride, state.preferredTags, title]);
 
   const setTags = useCallback(
     async (nextTags: readonly string[]) => {
@@ -459,7 +453,6 @@ export function useResolvedCalendarTags<T extends { id: string; title: string }>
   itemsWithTags: (T & { cleanTitle: string; tags: string[]; isManualTags: boolean })[];
 } {
   const state = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-  const hdcConfig = useHdcTestConfig();
 
   useEffect(() => {
     void loadHiddenTagStore();
@@ -481,7 +474,6 @@ export function useResolvedCalendarTags<T extends { id: string; title: string }>
         level: DEFAULT_TAG_EXTRACTION_LEVEL,
         overrides: state.overrides,
         preferredTags: state.preferredTags,
-        hdcConfig,
       });
       byId.set(item.id, resolved);
       return {
@@ -493,5 +485,5 @@ export function useResolvedCalendarTags<T extends { id: string; title: string }>
     });
 
     return { corpusFreq, byId, itemsWithTags };
-  }, [hdcConfig, items, state]);
+  }, [items, state]);
 }
