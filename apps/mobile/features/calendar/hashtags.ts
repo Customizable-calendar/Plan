@@ -1441,3 +1441,678 @@ export function applyNodePositionOverrides(
 
   return { nodes: nextNodes, edges: nextEdges };
 }
+
+export type DomainArcSegment = {
+  kind: TagGraphItemKind;
+  count: number;
+  ratio: number;
+  startDeg: number;
+  endDeg: number;
+};
+
+export type DomainArcBreakdown = {
+  eventCount: number;
+  taskCount: number;
+  docCount: number;
+  totalCount: number;
+  isCrossDomain: boolean;
+  segments: readonly DomainArcSegment[];
+};
+
+/**
+ * 하나의 해시태그에 연결된 항목을 일정(event), 할 일(task), 세션 문서(document) 비율로 분해해
+ * Dual-Arc 도넛 링의 시작/끝 각도(12시 기준 시계 방향)를 계산해요.
+ */
+export function computeDomainArcBreakdown(
+  items: readonly CalendarTagItem[],
+): DomainArcBreakdown {
+  let eventCount = 0;
+  let taskCount = 0;
+  let docCount = 0;
+  for (const item of items) {
+    if (item.kind === 'document') docCount += 1;
+    else if (item.kind === 'task') taskCount += 1;
+    else eventCount += 1;
+  }
+  const totalCount = eventCount + taskCount + docCount;
+  const isCrossDomain = eventCount + taskCount > 0 && docCount > 0;
+  if (totalCount === 0) {
+    return { eventCount, taskCount, docCount, totalCount, isCrossDomain, segments: [] };
+  }
+
+  const active: { kind: TagGraphItemKind; count: number }[] = [];
+  if (eventCount > 0) active.push({ kind: 'event', count: eventCount });
+  if (taskCount > 0) active.push({ kind: 'task', count: taskCount });
+  if (docCount > 0) active.push({ kind: 'document', count: docCount });
+
+  if (active.length === 1) {
+    return {
+      eventCount,
+      taskCount,
+      docCount,
+      totalCount,
+      isCrossDomain,
+      segments: [
+        {
+          kind: active[0].kind,
+          count: active[0].count,
+          ratio: 1,
+          startDeg: 0,
+          endDeg: 360,
+        },
+      ],
+    };
+  }
+
+  const gapDeg = 14;
+  const minSweep = 18;
+  const available = 360 - gapDeg * active.length;
+  const rawSweeps = active.map((entry) => Math.max(minSweep, (entry.count / totalCount) * available));
+  const rawTotal = rawSweeps.reduce((acc, v) => acc + v, 0);
+  const scale = rawTotal > 0 ? available / rawTotal : 1;
+
+  // 12시 교차 다이아몬드 노치가 깔끔한 여백 위에 놓이도록 gapDeg/2에서 시작해요.
+  let cursor = gapDeg / 2;
+  const segments: DomainArcSegment[] = active.map((entry, idx) => {
+    const sweep = rawSweeps[idx] * scale;
+    const startDeg = Number(cursor.toFixed(2));
+    const endDeg = Number((cursor + sweep).toFixed(2));
+    cursor += sweep + gapDeg;
+    return {
+      kind: entry.kind,
+      count: entry.count,
+      ratio: entry.count / totalCount,
+      startDeg,
+      endDeg,
+    };
+  });
+
+  return { eventCount, taskCount, docCount, totalCount, isCrossDomain, segments };
+}
+
+function roundCoord(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+/**
+ * 12시(0도) 시계 방향 기준으로 명시적 SVG 원호 경로(`M ... A ...`)를 생성해요.
+ * Android Skia의 음수 strokeDashoffset 및 rotate(-90) 호환성 문제를 피하기 위해 직접 삼각함수로 그려요.
+ */
+export function buildSvgArcPath(
+  cx: number,
+  cy: number,
+  radius: number,
+  startDeg: number,
+  endDeg: number,
+): string {
+  if (
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !Number.isFinite(radius) ||
+    radius <= 0 ||
+    !Number.isFinite(startDeg) ||
+    !Number.isFinite(endDeg) ||
+    endDeg <= startDeg
+  ) {
+    return '';
+  }
+  const sweep = Math.min(359.5, endDeg - startDeg);
+  const startRad = ((startDeg - 90) * Math.PI) / 180;
+  const endRad = ((startDeg + sweep - 90) * Math.PI) / 180;
+  const x1 = roundCoord(cx + radius * Math.cos(startRad));
+  const y1 = roundCoord(cy + radius * Math.sin(startRad));
+  const x2 = roundCoord(cx + radius * Math.cos(endRad));
+  const y2 = roundCoord(cy + radius * Math.sin(endRad));
+  const largeArc = sweep > 180 ? 1 : 0;
+  const r = roundCoord(radius);
+  return `M ${x1} ${y1} A ${r} ${r} 0 ${largeArc} 1 ${x2} ${y2}`;
+}
+
+// 유기적 군집 윤곽 샘플링용 12방위 사전 계산 삼각함수 테이블(렌더당 cos/sin 호출 0회)
+const HULL_SAMPLE_COUNT = 12;
+const HULL_COS_LUT = Float64Array.from({ length: HULL_SAMPLE_COUNT }, (_, i) =>
+  Math.cos((i / HULL_SAMPLE_COUNT) * Math.PI * 2),
+);
+const HULL_SIN_LUT = Float64Array.from({ length: HULL_SAMPLE_COUNT }, (_, i) =>
+  Math.sin((i / HULL_SAMPLE_COUNT) * Math.PI * 2),
+);
+
+export type OrganicHullMember = {
+  x: number;
+  y: number;
+  radius: number;
+  labelWidth: number;
+};
+
+export type OrganicClusterHull = {
+  path: string;
+  auraPath: string;
+  cx: number;
+  cy: number;
+  topAnchor: { x: number; y: number };
+};
+
+type Point2D = { x: number; y: number };
+
+function cross2D(o: Point2D, a: Point2D, b: Point2D): number {
+  return (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+}
+
+function monotoneConvexHull(points: readonly Point2D[]): Point2D[] {
+  if (points.length <= 3) return [...points];
+  const sorted = [...points].sort((a, b) => a.x - b.x || a.y - b.y);
+  const lower: Point2D[] = [];
+  for (const p of sorted) {
+    while (lower.length >= 2 && cross2D(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) {
+      lower.pop();
+    }
+    lower.push(p);
+  }
+  const upper: Point2D[] = [];
+  for (let i = sorted.length - 1; i >= 0; i -= 1) {
+    const p = sorted[i];
+    while (upper.length >= 2 && cross2D(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) {
+      upper.pop();
+    }
+    upper.push(p);
+  }
+  lower.pop();
+  upper.pop();
+  return [...lower, ...upper];
+}
+
+function closedCatmullRomToSvgPath(pts: readonly Point2D[], tension: number): string {
+  const n = pts.length;
+  if (n < 3) return '';
+  const k = tension / 6;
+  const parts: string[] = [`M ${roundCoord(pts[0].x)} ${roundCoord(pts[0].y)}`];
+  for (let i = 0; i < n; i += 1) {
+    const p0 = pts[(i - 1 + n) % n];
+    const p1 = pts[i];
+    const p2 = pts[(i + 1) % n];
+    const p3 = pts[(i + 2) % n];
+    const cp1x = p1.x + (p2.x - p0.x) * k;
+    const cp1y = p1.y + (p2.y - p0.y) * k;
+    const cp2x = p2.x - (p3.x - p1.x) * k;
+    const cp2y = p2.y - (p3.y - p1.y) * k;
+    parts.push(
+      `C ${roundCoord(cp1x)} ${roundCoord(cp1y)} ${roundCoord(cp2x)} ${roundCoord(cp2y)} ${roundCoord(p2.x)} ${roundCoord(p2.y)}`,
+    );
+  }
+  parts.push('Z');
+  return parts.join(' ');
+}
+
+function buildSmoothedHullLoop(
+  members: readonly OrganicHullMember[],
+  padX: number,
+  padY: number,
+  extraExpand: number,
+): Point2D[] {
+  const cloud: Point2D[] = [];
+  for (const m of members) {
+    const rx = Math.max(m.radius + padX, m.labelWidth / 2 + 12) + extraExpand;
+    const ryTop = m.radius + padY + extraExpand;
+    const ryBottom = m.radius + 22 + padY * 0.65 + extraExpand;
+    for (let k = 0; k < HULL_SAMPLE_COUNT; k += 1) {
+      const sinV = HULL_SIN_LUT[k];
+      cloud.push({
+        x: m.x + rx * HULL_COS_LUT[k],
+        y: m.y + (sinV < 0 ? ryTop : ryBottom) * sinV,
+      });
+    }
+  }
+
+  let hull = monotoneConvexHull(cloud);
+  if (hull.length < 3) return hull;
+
+  // 긴 변의 중점을 바깥쪽으로 살짝 부풀려 유기적 수채화 섬 형태를 만들어요.
+  let cx = 0;
+  let cy = 0;
+  for (const p of hull) {
+    cx += p.x;
+    cy += p.y;
+  }
+  cx /= hull.length;
+  cy /= hull.length;
+
+  const subdivided: Point2D[] = [];
+  for (let i = 0; i < hull.length; i += 1) {
+    const a = hull[i];
+    const b = hull[(i + 1) % hull.length];
+    subdivided.push(a);
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const len = Math.hypot(dx, dy);
+    if (len > 48) {
+      const mx = (a.x + b.x) / 2;
+      const my = (a.y + b.y) / 2;
+      // 외향 법선 방향 판정 (중심에서 바깥으로)
+      let nx = dy / len;
+      let ny = -dx / len;
+      if (nx * (mx - cx) + ny * (my - cy) < 0) {
+        nx = -nx;
+        ny = -ny;
+      }
+      const bow = Math.min(9, len * 0.075);
+      subdivided.push({ x: mx + nx * bow, y: my + ny * bow });
+    }
+  }
+  hull = subdivided;
+
+  // 2회 라플라시안 스무딩으로 각진 모서리를 부드럽게 다듬어요.
+  for (let pass = 0; pass < 2; pass += 1) {
+    const n = hull.length;
+    const next: Point2D[] = new Array(n);
+    for (let i = 0; i < n; i += 1) {
+      const prev = hull[(i - 1 + n) % n];
+      const curr = hull[i];
+      const after = hull[(i + 1) % n];
+      next[i] = {
+        x: prev.x * 0.2 + curr.x * 0.6 + after.x * 0.2,
+        y: prev.y * 0.2 + curr.y * 0.6 + after.y * 0.2,
+      };
+    }
+    hull = next;
+  }
+  return hull;
+}
+
+/**
+ * 군집 소속 노드 좌표와 라벨 폭을 바탕으로 닫힌 Catmull-Rom 유기적 영역(본체 + 외곽 오라)과
+ * 상단 군집 이름 앵커(`topAnchor`)를 계산해요.
+ */
+export function buildOrganicClusterHullPath(
+  members: readonly OrganicHullMember[],
+  options: { padX?: number; padY?: number; extraExpand?: number; tension?: number } = {},
+): OrganicClusterHull {
+  if (members.length === 0) {
+    return { path: '', auraPath: '', cx: 0, cy: 0, topAnchor: { x: 0, y: 0 } };
+  }
+  const padX = options.padX ?? 24;
+  const padY = options.padY ?? 26;
+  const baseExpand = options.extraExpand ?? 0;
+  const tension = options.tension ?? 1.0;
+
+  let cx = 0;
+  let cy = 0;
+  for (const m of members) {
+    cx += m.x;
+    cy += m.y;
+  }
+  cx /= members.length;
+  cy /= members.length;
+
+  const innerLoop = buildSmoothedHullLoop(members, padX, padY, baseExpand);
+  const outerLoop = buildSmoothedHullLoop(members, padX, padY, baseExpand + 7);
+  const path = closedCatmullRomToSvgPath(innerLoop, tension);
+  const auraPath = closedCatmullRomToSvgPath(outerLoop, tension);
+
+  // 최상단 능선 지점(topAnchor)을 찾되 군집 중심 X쪽으로 부드럽게 끌어 라벨 이탈을 방지해요.
+  let topPoint = innerLoop[0] ?? { x: cx, y: cy };
+  for (const p of innerLoop) {
+    if (p.y < topPoint.y) topPoint = p;
+  }
+  const topAnchor = {
+    x: roundCoord(topPoint.x * 0.65 + cx * 0.35),
+    y: roundCoord(topPoint.y),
+  };
+
+  return {
+    path,
+    auraPath,
+    cx: roundCoord(cx),
+    cy: roundCoord(cy),
+    topAnchor,
+  };
+}
+
+/**
+ * 두 노드를 잇는 부드러운 2차 베지어 곡선(`M x1 y1 Q qx qy x2 y2`)을 생성해요.
+ * 같은 군집 내부 선은 군집 중심쪽으로 살짝 모이고, 교차·의미 선은 완만한 호를 그려요.
+ */
+export function buildCurvedEdgePath(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  options: {
+    centroid?: { x: number; y: number };
+    sameCluster?: boolean;
+    isSemantic?: boolean;
+    edgeIndex?: number;
+  } = {},
+): string {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const dist = Math.hypot(dx, dy);
+  if (!Number.isFinite(dist) || dist < 1e-3) return '';
+
+  const mx = (x1 + x2) / 2;
+  const my = (y1 + y2) / 2;
+  const nx = -dy / dist;
+  const ny = dx / dist;
+  const sign = (options.edgeIndex ?? 0) % 2 === 0 ? 1 : -1;
+
+  let qx: number;
+  let qy: number;
+  if (options.sameCluster && options.centroid) {
+    const vx = options.centroid.x - mx;
+    const vy = options.centroid.y - my;
+    const perpMag = Math.abs(vx * nx + vy * ny);
+    if (perpMag < 6) {
+      const fallbackBow = Math.min(12, dist * 0.1) * sign;
+      qx = mx + nx * fallbackBow;
+      qy = my + ny * fallbackBow;
+    } else {
+      const pull = 0.24;
+      const maxOffset = Math.min(36, dist * 0.34);
+      const rawOx = vx * pull;
+      const rawOy = vy * pull;
+      const rawLen = Math.hypot(rawOx, rawOy);
+      const scale = rawLen > maxOffset ? maxOffset / rawLen : 1;
+      qx = mx + rawOx * scale;
+      qy = my + rawOy * scale;
+    }
+  } else {
+    const ratio = options.isSemantic ? 0.16 : 0.13;
+    const bow = Math.min(26, Math.max(8, dist * ratio)) * sign;
+    qx = mx + nx * bow;
+    qy = my + ny * bow;
+  }
+
+  return `M ${roundCoord(x1)} ${roundCoord(y1)} Q ${roundCoord(qx)} ${roundCoord(qy)} ${roundCoord(x2)} ${roundCoord(y2)}`;
+}
+
+export type EgoOrbitLayout = {
+  nodes: PositionedTagNode[];
+  edges: PositionedTagEdge[];
+  rings: { cx: number; cy: number; r1: number; r2: number };
+  centerTag: string;
+  ring1Count: number;
+  ring2Count: number;
+  hiddenRing1Count: number;
+  hiddenRing2Count: number;
+};
+
+function normalizeAngleDeg(deg: number): number {
+  return ((deg % 360) + 360) % 360;
+}
+
+/**
+ * 선택한 태그를 중심(0촌)으로 1촌(직접 연결)과 2촌(간접·의미 연결)을 동심원 궤도에
+ * 겹침 없이 결정적으로 배치하는 Ego-Orbit 포커스 레이아웃이에요.
+ */
+export function layoutEgoOrbit(
+  nodes: readonly TagNode[],
+  centerTag: string,
+  options: { width: number; height: number; maxRing1?: number; maxRing2?: number },
+): EgoOrbitLayout {
+  const { width, height, maxRing1 = 8, maxRing2 = 10 } = options;
+  const cx = width / 2;
+  const cy = height / 2;
+  const maxSafeR2 = Math.max(108, Math.min(width / 2 - 46, height / 2 - 40));
+  const r2 = Math.round(Math.min(198, maxSafeR2));
+  const r1 = Math.round(Math.max(70, r2 * 0.57));
+  // 좁은 모바일 화면에서도 1촌·2촌 한글 알약 라벨이 서로 겹치지 않게 궤도 둘레에 맞춰 표시 상한을 보정해요.
+  const effectiveMaxRing1 = r1 < 96 ? Math.min(maxRing1, 6) : maxRing1;
+  const effectiveMaxRing2 = r2 < 160 ? Math.min(maxRing2, 8) : maxRing2;
+
+  const empty: EgoOrbitLayout = {
+    nodes: [],
+    edges: [],
+    rings: { cx, cy, r1, r2 },
+    centerTag,
+    ring1Count: 0,
+    ring2Count: 0,
+    hiddenRing1Count: 0,
+    hiddenRing2Count: 0,
+  };
+  if (width <= 0 || height <= 0 || nodes.length === 0) return empty;
+
+  const nodeMap = new Map(nodes.map((n) => [n.tag, n]));
+  const centerNode = nodeMap.get(centerTag);
+  if (!centerNode) return empty;
+
+  // 1촌 이웃 수집 및 강도순 정렬
+  const ring1Candidates: { node: TagNode; strength: number; direct: boolean }[] = [];
+  const centerCombined = combinedNeighbors(centerNode);
+  for (const [nbTag, strength] of centerCombined.entries()) {
+    const nb = nodeMap.get(nbTag);
+    if (!nb || nb.tag === centerTag) continue;
+    ring1Candidates.push({
+      node: nb,
+      strength,
+      direct: centerNode.links.has(nbTag),
+    });
+  }
+  ring1Candidates.sort(
+    (a, b) =>
+      Number(b.direct) - Number(a.direct) ||
+      b.strength - a.strength ||
+      b.node.weight - a.node.weight ||
+      a.node.tag.localeCompare(b.node.tag, 'ko'),
+  );
+
+  const ring1Selected = ring1Candidates.slice(0, effectiveMaxRing1);
+  const hiddenRing1Count = Math.max(0, ring1Candidates.length - ring1Selected.length);
+  const ring1Set = new Set(ring1Selected.map((c) => c.node.tag));
+
+  // 2촌 이웃 수집 (1촌에 연결된 노드 중 중심·1촌 제외)
+  const ring2ScoreMap = new Map<string, { node: TagNode; score: number; parents: string[] }>();
+  for (const { node: r1Node } of ring1Selected) {
+    for (const [nbTag, w] of combinedNeighbors(r1Node).entries()) {
+      if (nbTag === centerTag || ring1Set.has(nbTag)) continue;
+      const nb = nodeMap.get(nbTag);
+      if (!nb) continue;
+      const existing = ring2ScoreMap.get(nbTag);
+      if (existing) {
+        existing.score += w;
+        existing.parents.push(r1Node.tag);
+      } else {
+        ring2ScoreMap.set(nbTag, {
+          node: nb,
+          score: w + nb.weight * 0.25,
+          parents: [r1Node.tag],
+        });
+      }
+    }
+  }
+  const ring2Candidates = [...ring2ScoreMap.values()].sort(
+    (a, b) =>
+      b.parents.length - a.parents.length ||
+      b.score - a.score ||
+      b.node.weight - a.node.weight ||
+      a.node.tag.localeCompare(b.node.tag, 'ko'),
+  );
+  const ring2Selected = ring2Candidates.slice(0, effectiveMaxRing2);
+  const hiddenRing2Count = Math.max(0, ring2Candidates.length - ring2Selected.length);
+
+  // 각 1촌 노드에 매달린 2촌 자식 수로 1촌 섹터 비중을 계산해요.
+  const childCountByRing1 = new Map<string, number>();
+  for (const r2Item of ring2Selected) {
+    for (const pTag of r2Item.parents) {
+      childCountByRing1.set(pTag, (childCountByRing1.get(pTag) ?? 0) + 1);
+    }
+  }
+
+  // 군집끼리 인접하게 묶어 1촌 각도 배정 (12시 캡션 구간 -108°..-72°는 비워 둠)
+  const orderedRing1 = [...ring1Selected].sort(
+    (a, b) =>
+      a.node.cluster - b.node.cluster ||
+      (childCountByRing1.get(b.node.tag) ?? 0) - (childCountByRing1.get(a.node.tag) ?? 0) ||
+      b.strength - a.strength ||
+      a.node.tag.localeCompare(b.node.tag, 'ko'),
+  );
+
+  const ring1AngleDeg = new Map<string, number>();
+  if (orderedRing1.length === 1) {
+    ring1AngleDeg.set(orderedRing1[0].node.tag, 0);
+  } else if (orderedRing1.length === 2) {
+    ring1AngleDeg.set(orderedRing1[0].node.tag, -18);
+    ring1AngleDeg.set(orderedRing1[1].node.tag, 198);
+  } else if (orderedRing1.length > 2) {
+    const startDeg = -54;
+    const totalSpan = 308; // -54° -> +254° (12시 -90° 기준 좌우 26°씩 52° 캡션 공간 보존)
+    const weights = orderedRing1.map((c) => 1 + 0.35 * (childCountByRing1.get(c.node.tag) ?? 0));
+    const totalWeight = weights.reduce((acc, v) => acc + v, 0);
+    let cursor = startDeg;
+    orderedRing1.forEach((c, idx) => {
+      const span = (weights[idx] / totalWeight) * totalSpan;
+      ring1AngleDeg.set(c.node.tag, cursor + span / 2);
+      cursor += span;
+    });
+  }
+
+  // 2촌 초기 각도(부모 1촌 각도의 원형 평균)를 12시 캡션 보호 구역(270°±24°) 밖의
+  // 연속 구간 [0, 312°]에 매핑한 뒤, Pool-Adjacent-Violators(PAV) 정사영으로
+  // 모든 2촌 쌍 간 최소 간격(>= minAngularGap)과 부모 방향 근접성을 수학적으로 보장해요.
+  const topCaptionHalfDeg = 24;
+  const arcStartDeg = 270 + topCaptionHalfDeg; // 294° (12시 오른쪽 끝)
+  const usableArcSpan = 360 - topCaptionHalfDeg * 2; // 312°
+
+  const ring2CandidatesWithPref = ring2Selected.map((item, idx) => {
+    let sinSum = 0;
+    let cosSum = 0;
+    for (const pTag of item.parents) {
+      const deg = ring1AngleDeg.get(pTag) ?? 0;
+      const rad = (deg * Math.PI) / 180;
+      sinSum += Math.sin(rad);
+      cosSum += Math.cos(rad);
+    }
+    const rawPref =
+      Math.hypot(cosSum, sinSum) > 1e-6
+        ? (Math.atan2(sinSum, cosSum) * 180) / Math.PI
+        : -50 + (idx / Math.max(1, ring2Selected.length)) * 300;
+    const normPref = normalizeAngleDeg(rawPref);
+    // 12시 보호 구역(246°..294°) 안에 들어온 선호 각도는 가까운 쪽 경계로 투영해요.
+    let uPref = normalizeAngleDeg(normPref - arcStartDeg);
+    if (uPref > usableArcSpan) {
+      uPref = uPref - usableArcSpan < (360 - usableArcSpan) / 2 ? usableArcSpan : 0;
+    }
+    return { item, idx, uPref };
+  });
+
+  ring2CandidatesWithPref.sort((a, b) => a.uPref - b.uPref || a.idx - b.idx);
+
+  const n2 = ring2CandidatesWithPref.length;
+  const edgePad = n2 > 1 ? 4 : 0;
+  const minAngularGap =
+    n2 <= 1 ? 0 : Math.min(34, Math.floor((usableArcSpan - edgePad * 2) / (n2 - 1)));
+  const maxBase = Math.max(edgePad, usableArcSpan - edgePad - Math.max(0, n2 - 1) * minAngularGap);
+
+  // L2-최적 단조 제약 정사영 (PAV): u[i+1] - u[i] >= minAngularGap 및 [edgePad, usableArcSpan - edgePad] 엄격 보장
+  const pavBlocks: { start: number; end: number; sum: number; count: number }[] = [];
+  for (let i = 0; i < n2; i += 1) {
+    const shifted = ring2CandidatesWithPref[i].uPref - i * minAngularGap;
+    pavBlocks.push({ start: i, end: i, sum: shifted, count: 1 });
+    while (pavBlocks.length >= 2) {
+      const b = pavBlocks[pavBlocks.length - 1];
+      const a = pavBlocks[pavBlocks.length - 2];
+      if (a.sum / a.count > b.sum / b.count) {
+        a.end = b.end;
+        a.sum += b.sum;
+        a.count += b.count;
+        pavBlocks.pop();
+      } else {
+        break;
+      }
+    }
+  }
+
+  const ring2State: { item: (typeof ring2Selected)[number]; deg: number }[] = new Array(n2);
+  for (const block of pavBlocks) {
+    const mean = Math.max(edgePad, Math.min(maxBase, block.sum / block.count));
+    for (let i = block.start; i <= block.end; i += 1) {
+      const u = mean + i * minAngularGap;
+      ring2State[i] = {
+        item: ring2CandidatesWithPref[i].item,
+        deg: normalizeAngleDeg(arcStartDeg + u),
+      };
+    }
+  }
+
+  const computeOrbitRadius = (node: TagNode, hop: number) => {
+    const base = Math.min(18, 9.5 + Math.sqrt(node.items.length) * 2.1);
+    if (hop === 0) return Math.min(23, Math.max(17, base + 4));
+    if (hop === 1) return Math.min(18, Math.max(13, base + 1));
+    return Math.min(14.5, Math.max(11, base - 0.5));
+  };
+
+  const positionedNodes: PositionedTagNode[] = [
+    {
+      ...centerNode,
+      x: roundCoord(cx),
+      y: roundCoord(cy),
+      radius: computeOrbitRadius(centerNode, 0),
+      hop: 0,
+      isHub: true,
+      labelWidth: estimateLabelWidth(centerNode.tag),
+      displayTier: 'macro',
+    },
+  ];
+
+  for (const { node } of orderedRing1) {
+    const deg = ring1AngleDeg.get(node.tag) ?? 0;
+    const rad = (deg * Math.PI) / 180;
+    positionedNodes.push({
+      ...node,
+      x: roundCoord(cx + r1 * Math.cos(rad)),
+      y: roundCoord(cy + r1 * Math.sin(rad)),
+      radius: computeOrbitRadius(node, 1),
+      hop: 1,
+      isHub: false,
+      labelWidth: estimateLabelWidth(node.tag),
+      displayTier: 'macro',
+    });
+  }
+
+  for (const s of ring2State) {
+    const rad = (s.deg * Math.PI) / 180;
+    positionedNodes.push({
+      ...s.item.node,
+      x: roundCoord(cx + r2 * Math.cos(rad)),
+      y: roundCoord(cy + r2 * Math.sin(rad)),
+      radius: computeOrbitRadius(s.item.node, 2),
+      hop: 2,
+      isHub: false,
+      labelWidth: estimateLabelWidth(s.item.node.tag),
+      displayTier: 'balanced',
+    });
+  }
+
+  const orbitMap = new Map(positionedNodes.map((n) => [n.tag, n]));
+  const rawEdges = buildHashtagEdges(positionedNodes);
+  const positionedEdges: PositionedTagEdge[] = rawEdges.flatMap((edge) => {
+    const s = orbitMap.get(edge.source);
+    const t = orbitMap.get(edge.target);
+    if (!s || !t) return [];
+    // 2촌끼리의 가로지르는 간선은 오빗 가독성을 위해 생략하고 0-1, 1-1, 1-2 연결만 그려요.
+    if (s.hop === 2 && t.hop === 2) return [];
+    const focusDepth = resolveEdgeFocusDepth(s.hop, t.hop, true);
+    return [
+      {
+        ...edge,
+        x1: s.x,
+        y1: s.y,
+        x2: t.x,
+        y2: t.y,
+        active: focusDepth === 1,
+        backbone: true,
+        sameCluster: s.cluster === t.cluster,
+        focusDepth,
+      },
+    ];
+  });
+
+  return {
+    nodes: positionedNodes,
+    edges: positionedEdges,
+    rings: { cx: roundCoord(cx), cy: roundCoord(cy), r1, r2 },
+    centerTag,
+    ring1Count: orderedRing1.length,
+    ring2Count: ring2State.length,
+    hiddenRing1Count,
+    hiddenRing2Count,
+  };
+}

@@ -47,14 +47,19 @@ import {
 } from './executionIntelligence.ts';
 import {
   applyNodePositionOverrides,
+  buildCurvedEdgePath,
   buildHashtagEdges,
   buildHashtagGraph,
+  buildOrganicClusterHullPath,
+  buildSvgArcPath,
   centerCameraOnNode,
   clampGraphCamera,
   computeCompactGraphWorldSize,
+  computeDomainArcBreakdown,
   computeHopDistances,
   computeNodeDisplayTiers,
   extractHashtags,
+  layoutEgoOrbit,
   layoutHashtagGraph,
   NODE_DRAG_SLOP,
   resolveEdgeFocusDepth,
@@ -2697,4 +2702,121 @@ test('한국어 용언·연결어미(-며/-고/-더니/-이다/-뿐)·형용사�
   for (const leaked of ['만들며', '배운', '앱을', '보내기', '뽑기', '나눌', '넣어보기']) {
     assert(!allKeywords.includes(leaked), `unexpected unnatural keyword "${leaked}" in ${JSON.stringify(allKeywords)}`);
   }
+});
+
+test('Daylight Organic Orbit Atlas 기하 유틸(Dual-Arc 도넛, 유기적 Catmull-Rom 군집, 곡선 간선, Ego-Orbit 2촌 배치)', () => {
+  // 1) computeDomainArcBreakdown: 단일 도메인(360도), 교차 도메인(일정+할 일+세션), 빈 배열
+  const singleDoc = computeDomainArcBreakdown([
+    { id: 'd1', title: '메모', kind: 'document' },
+    { id: 'd2', title: '노트', kind: 'document' },
+  ]);
+  assert.equal(singleDoc.isCrossDomain, false);
+  assert.equal(singleDoc.segments.length, 1);
+  assert.equal(singleDoc.segments[0].kind, 'document');
+  assert.equal(singleDoc.segments[0].endDeg - singleDoc.segments[0].startDeg, 360);
+
+  const tri = computeDomainArcBreakdown([
+    { id: 'e1', title: '일정1', kind: 'event' },
+    { id: 'e2', title: '일정2', kind: 'event' },
+    { id: 't1', title: '할일1', kind: 'task' },
+    { id: 'd1', title: '문서1', kind: 'document' },
+  ]);
+  assert.equal(tri.isCrossDomain, true);
+  assert.equal(tri.eventCount, 2);
+  assert.equal(tri.taskCount, 1);
+  assert.equal(tri.docCount, 1);
+  assert.equal(tri.segments.length, 3);
+  const sweepSum = tri.segments.reduce((acc, s) => acc + (s.endDeg - s.startDeg), 0);
+  assert(Math.abs(sweepSum - (360 - 14 * 3)) < 0.2, `expected sweeps sum ~318, got ${sweepSum}`);
+  assert.equal(computeDomainArcBreakdown([]).segments.length, 0);
+
+  // 2) buildSvgArcPath: 유효 SVG 원호, largeArc 판정, 잘못된 반지름 안전 방어
+  const smallArc = buildSvgArcPath(100, 100, 20, 10, 90);
+  assert(smallArc.startsWith('M ') && smallArc.includes(' A 20 20 0 0 1 '), smallArc);
+  const largeArc = buildSvgArcPath(100, 100, 20, 0, 240);
+  assert(largeArc.includes(' A 20 20 0 1 1 '), largeArc);
+  assert.equal(buildSvgArcPath(100, 100, 0, 0, 90), '');
+  assert.equal(buildSvgArcPath(100, 100, 20, 90, 90), '');
+
+  // 3) buildOrganicClusterHullPath: 1개, 2개, 10개 노드 모두 닫힌 유한 Catmull-Rom 경로 생성
+  for (const count of [1, 2, 10]) {
+    const members = Array.from({ length: count }, (_, idx) => ({
+      x: 120 + idx * 38,
+      y: 140 + (idx % 3) * 34,
+      radius: 14,
+      labelWidth: 64,
+    }));
+    const hull = buildOrganicClusterHullPath(members);
+    assert(hull.path.startsWith('M ') && hull.path.endsWith('Z'), `count=${count} invalid path`);
+    assert(hull.auraPath.startsWith('M ') && hull.auraPath.endsWith('Z'), `count=${count} invalid aura`);
+    assert(!hull.path.includes('NaN') && !hull.auraPath.includes('NaN'));
+    assert(Number.isFinite(hull.topAnchor.x) && Number.isFinite(hull.topAnchor.y));
+    assert(hull.topAnchor.y < Math.min(...members.map((m) => m.y)));
+  }
+
+  // 4) buildCurvedEdgePath: 군집 중심 수렴, 공선 폴백, 교차 곡선, 0길이 안전 방어
+  const intra = buildCurvedEdgePath(100, 100, 220, 100, {
+    sameCluster: true,
+    centroid: { x: 160, y: 180 },
+  });
+  assert(intra.startsWith('M 100 100 Q ') && !intra.includes('NaN'), intra);
+  const collinear = buildCurvedEdgePath(100, 100, 220, 100, {
+    sameCluster: true,
+    centroid: { x: 160, y: 100 },
+    edgeIndex: 0,
+  });
+  assert(collinear.startsWith('M 100 100 Q ') && !collinear.includes('NaN'), collinear);
+  assert.equal(buildCurvedEdgePath(50, 50, 50, 50), '');
+
+  // 5) layoutEgoOrbit: 중심·1촌·2촌 동심원 반지름, ±180° 순환 이완 겹침 없음, 12시 캡션 보호, 고립 노드 안전성
+  const orbitItems = [
+    { id: 'i1', title: '일정', kind: 'event', tags: ['#캘린더', '#디자인', '#제스처', '#코드리뷰', '#백엔드', '#일정', '#리뷰'] },
+    { id: 'i2', title: '문서', kind: 'document', tags: ['#캘린더', '#디자인', '#토큰', '#다크모드', '#ui'] },
+    { id: 'i3', title: '문서2', kind: 'document', tags: ['#제스처', '#애니메이션', '#성능', '#모바일'] },
+    { id: 'i4', title: '일정2', kind: 'event', tags: ['#코드리뷰', '#테스트', '#배포', '#품질'] },
+    { id: 'i5', title: '문서3', kind: 'document', tags: ['#백엔드', '#sql', '#api', '#스키마'] },
+    { id: 'i6', title: '고립', kind: 'document', tags: ['#단독태그'] },
+  ];
+  const g = buildHashtagGraph(orbitItems);
+  const t0 = performance.now();
+  const orbit = layoutEgoOrbit(g, '#캘린더', { width: 390, height: 480 });
+  const elapsedMs = performance.now() - t0;
+  assert(elapsedMs < 10, `layoutEgoOrbit should be fast (<10ms), took ${elapsedMs.toFixed(2)}ms`);
+
+  const center = orbit.nodes.find((n) => n.tag === '#캘린더');
+  assert(center, 'center node missing');
+  assert.equal(center.x, orbit.rings.cx);
+  assert.equal(center.y, orbit.rings.cy);
+  assert.equal(center.hop, 0);
+
+  const ring1 = orbit.nodes.filter((n) => n.hop === 1);
+  const ring2 = orbit.nodes.filter((n) => n.hop === 2);
+  assert(ring1.length >= 4, `expected >=4 ring1 nodes, got ${ring1.length}`);
+  assert(ring2.length >= 6, `expected >=6 ring2 nodes, got ${ring2.length}`);
+
+  for (const n of ring1) {
+    const dist = Math.hypot(n.x - orbit.rings.cx, n.y - orbit.rings.cy);
+    assert(Math.abs(dist - orbit.rings.r1) < 1.5, `ring1 dist=${dist} vs r1=${orbit.rings.r1}`);
+  }
+  const ring2Angles = ring2.map((n) => {
+    const dist = Math.hypot(n.x - orbit.rings.cx, n.y - orbit.rings.cy);
+    assert(Math.abs(dist - orbit.rings.r2) < 1.5, `ring2 dist=${dist} vs r2=${orbit.rings.r2}`);
+    return ((Math.atan2(n.y - orbit.rings.cy, n.x - orbit.rings.cx) * 180) / Math.PI + 360) % 360;
+  });
+  for (let i = 0; i < ring2Angles.length; i += 1) {
+    // 12시 캡션(270°) 보호 구역 확인
+    const topDiff = Math.abs((((ring2Angles[i] - 270) % 360) + 540) % 360 - 180);
+    assert(topDiff >= 20, `ring2 node too close to 12 o'clock caption: angle=${ring2Angles[i]}`);
+    for (let j = i + 1; j < ring2Angles.length; j += 1) {
+      const gap = Math.abs((((ring2Angles[j] - ring2Angles[i]) % 360) + 540) % 360 - 180);
+      assert(gap >= 22, `ring2 angular overlap detected across wrap seam: gap=${gap.toFixed(1)}°`);
+    }
+  }
+
+  // 고립 노드(연결 0개)도 크래시 없이 중심 1개만 깔끔히 반환해요.
+  const isolatedOrbit = layoutEgoOrbit(g, '#단독태그', { width: 390, height: 480 });
+  assert.equal(isolatedOrbit.nodes.length, 1);
+  assert.equal(isolatedOrbit.edges.length, 0);
+  assert.equal(isolatedOrbit.ring1Count, 0);
+  assert.equal(isolatedOrbit.ring2Count, 0);
 });
