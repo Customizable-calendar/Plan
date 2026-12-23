@@ -93,6 +93,8 @@ export interface AutoTagOptions {
   level?: TagExtractionLevel;
   maxTags?: number;
   corpusFreq?: ReadonlyMap<string, number>;
+  /** 코퍼스 전체 문서 수(제공 시 BM25 포화 재출현×Smooth-IDF 허브 억제 적용). */
+  corpusDocCount?: number;
   preferredTags?: readonly string[];
   hdcConfig?: HdcTestConfig;
   hdcPrototypeModel?: OnlineHdcPrototypeModel;
@@ -210,6 +212,21 @@ const PROTECTED_WORDS = new Set([
   '패널',
   '터널',
   '서울',
+  '경기도',
+  '강원도',
+  '제주도',
+  '충청남도',
+  '충청북도',
+  '전라남도',
+  '전라북도',
+  '경상남도',
+  '경상북도',
+  '한반도',
+  '독도',
+  '울릉도',
+  '카이로',
+  '도쿄',
+  '교토',
   '추출기',
   '변환기',
   '생성기',
@@ -238,6 +255,19 @@ const NOISE_WORDS = new Set([
   '이번',
   '다음',
   '지난',
+  '올해',
+  '내년',
+  '작년',
+  '지난해',
+  '이달',
+  '위해',
+  '통해',
+  '대해',
+  '또한',
+  '한편',
+  '있다',
+  '없다',
+  '특히',
   '이번주',
   '다음주',
   '주간',
@@ -419,7 +449,7 @@ const VERBAL_NOMINALIZER_SUFFIXES = [
   '받기',
 ] as const;
 
-// 2글자 이상 한국어 용언/서술어 어미만 제한적으로 제외해 `문서·가게·광고·개요` 같은 명사 오차단을 막아요.
+// 2글자 이상 한국어 용언/서술어·관형형 어미만 제한적으로 제외해 명사 오차단 없이 서술어 누수를 막아요.
 const PREDICATE_ENDING_SUFFIXES = [
   '습니다',
   '했어요',
@@ -428,7 +458,42 @@ const PREDICATE_ENDING_SUFFIXES = [
   '했다',
   '한다',
   '된다',
+  '었다',
+  '았다',
+  '였다',
+  '겠다',
+  '있다',
+  '없다',
+  '있는',
+  '없는',
+  '했던',
+  '하는',
+  '되는',
+  '적인',
+  '됐다',
+  '갔다',
+  '왔다',
+  '냈다',
+  '봤다',
+  '줬다',
+  '밝혔다',
+  '전했다',
+  '말했다',
+  '열렸다',
+  '받았다',
+  '보인다',
+  '나온다',
+  '않은',
+  '않다',
+  '않고',
+  '못한',
+  '못해',
+  '듯한',
+  '같은',
+  '싶은',
+  '싶다',
   '을까',
+  '할까',
   '나요',
   '어요',
   '아요',
@@ -455,6 +520,28 @@ const PREDICATE_ENDING_SUFFIXES = [
   '보며',
   '쓰며',
   '이며',
+  '다는',
+  '다고',
+] as const;
+
+const SAFE_HAN_NOUN_ENDINGS = [
+  '북한',
+  '남한',
+  '대한',
+  '제한',
+  '권한',
+  '기한',
+  '시한',
+  '상한',
+  '하한',
+  '무한',
+  '유한',
+  '요한',
+  '방한',
+  '내한',
+  '극한',
+  '혹한',
+  '소한',
 ] as const;
 
 const ONE_CHAR_BOUND_OR_NOUN = new Set([
@@ -478,6 +565,22 @@ const ONE_CHAR_BOUND_OR_NOUN = new Set([
   '폰',
   '툴',
   '맛',
+  '씨',
+  '편',
+  '등',
+  '측',
+  '뒤',
+  '앞',
+  '속',
+  '안',
+  '밖',
+  '위',
+  '명',
+  '개',
+  '건',
+  '차',
+  '회',
+  '번',
 ]);
 
 const EXTRA_PROSE_NOISE_WORDS = new Set([
@@ -540,12 +643,31 @@ const EXTRA_PROSE_NOISE_WORDS = new Set([
 // 한국어 어말 조사/어미 목록이에요 (긴 접미사부터 먼저 검사해요).
 const MULTI_JOSA_SUFFIXES = [
   '에서는',
+  '에서도',
   '으로는',
+  '으로도',
+  '에게는',
+  '에게도',
+  '한테는',
+  '한테도',
+  '부터는',
+  '까지는',
+  '께서는',
+  '께서도',
+  '이라는',
+  '이라고',
+  '이라며',
+  '이라면',
+  '이지만',
+  '으로서',
+  '으로써',
+  '이랑도',
   '에게서',
   '한테서',
   '에서의',
   '까지의',
   '부터의',
+  '으로의',
   '에서',
   '으로',
   '부터',
@@ -560,6 +682,26 @@ const MULTI_JOSA_SUFFIXES = [
   '에도',
   '보다',
   '마다',
+  '과의',
+  '와의',
+  '로의',
+  '랑도',
+  '에선',
+  '으론',
+  '이란',
+  '라는',
+  '라고',
+  '라며',
+  '라면',
+  '께서',
+  '조차',
+  '마저',
+  '밖에',
+  '만큼',
+  '대로',
+  '이나',
+  '로서',
+  '로써',
 ];
 
 const SINGLE_JOSA_SUFFIXES = [
@@ -927,6 +1069,31 @@ const SAFE_HAE_NOUN_ENDINGS = [
   '연해',
 ] as const;
 
+function isPredicateToken(token: string): boolean {
+  if (token.length < 3 || PROTECTED_WORDS.has(token)) return false;
+  for (const ending of PREDICATE_ENDING_SUFFIXES) {
+    if (token.endsWith(ending)) return true;
+  }
+  if (/^[가-힣]+$/.test(token)) {
+    // 3글자 이상 `-해` 축약 서술어(예: 비교해, 정리해, 확인해)는 명사 어말 `-해`(지중해/자연재해)를 제외하고 차단해요.
+    if (
+      token.endsWith('해') &&
+      !SAFE_HAE_NOUN_ENDINGS.some((nounEnd) => token.endsWith(nounEnd) && !token.endsWith('해해'))
+    ) {
+      return true;
+    }
+    // 3글자 이상 관형형 `-된`, `-한`(예: 공개된, 서명한, 거부한)을 안전 명사(북한/제한/권한 등) 제외 후 차단해요.
+    if (token.endsWith('된')) return true;
+    if (
+      token.endsWith('한') &&
+      !SAFE_HAN_NOUN_ENDINGS.some((nounEnd) => token.endsWith(nounEnd))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function stemKoreanToken(rawToken: string): string {
   let token = rawToken.trim().toLowerCase();
   if (!token) return '';
@@ -938,27 +1105,17 @@ function stemKoreanToken(rawToken: string): string {
   if (!token || PROTECTED_WORDS.has(token)) return token;
   if (EXTRA_PROSE_NOISE_WORDS.has(token)) return '';
 
-  // 2글자 이상 용언/서술어 어미(예: 만들며, 연결된, 했어요 등)를 걸러 명사 오차단 없이 서술어 누수를 막아요.
-  if (token.length >= 3) {
-    for (const ending of PREDICATE_ENDING_SUFFIXES) {
-      if (token.endsWith(ending)) return '';
-    }
-    // 3글자 이상 `-해` 축약 서술어(예: 비교해, 정리해, 확인해)는 명사 어말 `-해`(지중해/자연재해 등)를 제외하고 걸러내요.
-    if (
-      token.endsWith('해') &&
-      /^[가-힣]+$/.test(token) &&
-      !SAFE_HAE_NOUN_ENDINGS.some((nounEnd) => token.endsWith(nounEnd) && !token.endsWith('해해'))
-    ) {
-      return '';
-    }
-  }
+  // 2글자 이상 용언/서술어·관형형 어미를 조사 분리 전 먼저 검사해요.
+  if (isPredicateToken(token)) return '';
 
-  // 먼저 긴 조사 접미사를 떼어내요.
+  // 먼저 긴 복합 조사 접미사를 떼어내요. 이미 제거했으면 1음절 조사 이중 절단(예: 카이로에서 -> #카이)을 막아요.
+  let strippedMultiJosa = false;
   for (const suffix of MULTI_JOSA_SUFFIXES) {
     if (token.endsWith(suffix)) {
       const stem = token.slice(0, token.length - suffix.length);
       if (stem.length >= 2 && !PROTECTED_WORDS.has(token)) {
         token = stem;
+        strippedMultiJosa = true;
         break;
       }
       if (stem.length === 1 && ONE_CHAR_BOUND_OR_NOUN.has(stem)) {
@@ -1000,8 +1157,14 @@ function stemKoreanToken(rawToken: string): string {
     }
   }
 
-  // 1음절 조사를 받침 일치 조건과 함께 떼어내 `전문가·에세이·피부과` 같은 단어 오분리를 방지해요.
-  if (!PROTECTED_WORDS.has(token)) {
+  // 1음절 조사를 받침 일치 조건과 함께 떼어내되, 복합 조사를 이미 떼었거나 `-주의/-대로/-도로` 명사는 보호해요.
+  if (
+    !strippedMultiJosa &&
+    !PROTECTED_WORDS.has(token) &&
+    !token.endsWith('주의') &&
+    !token.endsWith('대로') &&
+    !token.endsWith('도로')
+  ) {
     for (const suffix of SINGLE_JOSA_SUFFIXES) {
       if (token.endsWith(suffix)) {
         const stem = token.slice(0, token.length - suffix.length);
@@ -1013,6 +1176,11 @@ function stemKoreanToken(rawToken: string): string {
     }
   }
 
+  // 4글자 순한글 인명 호칭 `-씨`(예: 전재국씨 -> 전재국)를 정리하고 3글자 명사(엠비씨/아저씨)는 보호해요.
+  if (token.length === 4 && token.endsWith('씨') && /^[가-힣]{4}$/.test(token)) {
+    token = token.slice(0, 3);
+  }
+
   // 복수 접미사 `-들`을 정리해요 (예: 팀원들 -> 팀원).
   if (token.endsWith('들') && !PROTECTED_WORDS.has(token)) {
     const stem = token.slice(0, -1);
@@ -1021,6 +1189,8 @@ function stemKoreanToken(rawToken: string): string {
     }
   }
 
+  // 조사 분리 후 드러난 서술어(예: 감원한다는 -> 감원한다)를 한 번 더 차단해요.
+  if (isPredicateToken(token)) return '';
   if (EXTRA_PROSE_NOISE_WORDS.has(token)) return '';
   return token;
 }
@@ -1035,12 +1205,22 @@ function isNoiseToken(token: string): boolean {
   return false;
 }
 
+function hasCaseOrMixedScriptSignal(raw: string): boolean {
+  const cleaned = raw.replace(/[^0-9A-Za-z가-힣]/g, '');
+  if (cleaned.length < 2) return false;
+  if (/[A-Z]{2,}/.test(cleaned)) return true;
+  if (/[A-Z]/.test(cleaned) && /[a-z0-9]/.test(cleaned)) return true;
+  if (/[A-Za-z]/.test(cleaned) && /[가-힣0-9]/.test(cleaned)) return true;
+  return false;
+}
+
 function tokenizeCleanText(cleanTitle: string): {
   phrases: string[][];
   allTokens: string[];
   compounds: { tag: string; parts: [string, string] }[];
+  caseSignalTokens: Set<string>;
 } {
-  // 접속 조사 `와`/`과`/`및`은 구(phrase) 구분자로 취급해 RAKE 공동 출현 점수를 정교하게 계산해요.
+  // 접속 조사 `와`/`과`/`및`은 구(phrase) 구분자로 취급해 공동 출현 응집도를 정교하게 계산해요.
   const preSplit = cleanTitle
     .replace(CHUNK_SPLIT_RE, ' | ')
     .replace(/\s+(?:및|또는|혹은|와|과)\s+/g, ' | ');
@@ -1050,6 +1230,7 @@ function tokenizeCleanText(cleanTitle: string): {
   const allTokens: string[] = [];
   const compounds: { tag: string; parts: [string, string] }[] = [];
   const seenCompounds = new Set<string>();
+  const caseSignalTokens = new Set<string>();
 
   for (const chunk of rawChunks) {
     const rawWords = chunk
@@ -1065,6 +1246,9 @@ function tokenizeCleanText(cleanTitle: string): {
       const stemmed = stemKoreanToken(raw);
       if (stemmed) {
         chunkRawStemmed.push(stemmed);
+        if (hasCaseOrMixedScriptSignal(raw)) {
+          caseSignalTokens.add(stemmed);
+        }
       }
       if (isNoiseToken(stemmed)) {
         if (currentPhrase.length > 0) {
@@ -1094,7 +1278,27 @@ function tokenizeCleanText(cleanTitle: string): {
     }
   }
 
-  return { phrases, allTokens, compounds };
+  return { phrases, allTokens, compounds, caseSignalTokens };
+}
+
+/** 대역통과형 BM25 포화 재출현 × Smooth-IDF 점수로 중빈도 핵심 주제를 살리고 거대 허브 쏠림을 억제해요. */
+function computeBm25CorpusDelta(
+  df: number,
+  corpusSize: number,
+  corpusDocCount: number | undefined,
+  scale: number,
+): number {
+  if (df <= 1) return 0;
+  if (!corpusDocCount && corpusSize < 30) {
+    return Math.min(scale * 1.75, Math.log1p(df) * (scale * 0.74));
+  }
+  const nDocs = Math.max(corpusDocCount ?? Math.max(corpusSize * 0.4, 10), df + 1);
+  const logDf = Math.log1p(df);
+  const satTf = (2.2 * logDf) / (logDf + 1.2);
+  const idfDen = Math.log(1 + (nDocs + 0.5) / 0.5);
+  const idfNorm =
+    idfDen > 0 ? Math.log(1 + (nDocs - df + 0.5) / (df + 0.5)) / idfDen : 0.5;
+  return satTf * Math.max(0.08, idfNorm) * scale;
 }
 
 /** 제목이나 태그 목록 모음에서 태그별 등장 빈도를 집계해 추천 점수 보정에 사용해요. */
@@ -1167,9 +1371,9 @@ export function extractAutoHashtags(title: string, options: AutoTagOptions = {})
     }
   }
 
-  const { phrases, allTokens, compounds } = tokenizeCleanText(cleanTitle);
+  const { phrases, allTokens, compounds, caseSignalTokens } = tokenizeCleanText(cleanTitle);
   const freq = new Map<string, number>();
-  const deg = new Map<string, number>();
+  const maxPhraseLen = new Map<string, number>();
   const firstIndex = new Map<string, number>();
 
   for (let i = 0; i < allTokens.length; i += 1) {
@@ -1181,7 +1385,9 @@ export function extractAutoHashtags(title: string, options: AutoTagOptions = {})
     const phraseLen = phrase.length;
     for (const token of phrase) {
       freq.set(token, (freq.get(token) ?? 0) + 1);
-      deg.set(token, (deg.get(token) ?? 0) + phraseLen);
+      if (phraseLen > (maxPhraseLen.get(token) ?? 0)) {
+        maxPhraseLen.set(token, phraseLen);
+      }
     }
   }
 
@@ -1195,14 +1401,15 @@ export function extractAutoHashtags(title: string, options: AutoTagOptions = {})
     candidateScores.set(key, (candidateScores.get(key) ?? 0) + delta);
   };
 
-  const totalTokens = Math.max(1, allTokens.length);
   for (const [token, tokenFreq] of freq.entries()) {
-    const tokenDeg = deg.get(token) ?? tokenFreq;
-    const rake = tokenDeg / tokenFreq;
     const posIdx = firstIndex.get(token) ?? 0;
-    // 한국어 일정 제목은 핵심 대상·주제 명사가 앞쪽(0번)에 오는 경우가 많아 앞쪽 가중을 줘요.
-    const positionBonus = totalTokens > 1 ? 0.34 * (1 - posIdx / totalTokens) : 0.25;
-    let score = rake + tokenFreq * 0.4 + positionBonus;
+    // 무상한 RAKE 장문 역전을 막기 위해 상한 응집도 + 로그 빈도 + YAKE 로그 위치 + 대소문자/약어 신호를 결합해요.
+    const cappedCohesion = 1.0 + 0.35 * Math.log2(Math.min(maxPhraseLen.get(token) ?? 1, 3));
+    const tfScore = 0.75 * Math.log1p(tokenFreq);
+    const posScore = 0.55 / Math.log2(posIdx + 2);
+    const caseBonus = caseSignalTokens.has(token) ? 0.3 : 0;
+    const morphBonus = token.length >= 3 && token.length <= 7 && /^[가-힣]+$/.test(token) ? 0.06 : 0;
+    let score = cappedCohesion + tfScore + posScore + caseBonus + morphBonus;
     if (DOMAIN_ANCHOR_WORDS.has(token)) {
       score += 0.35;
     }
@@ -1217,7 +1424,12 @@ export function extractAutoHashtags(title: string, options: AutoTagOptions = {})
     }
     const corpusCount = options.corpusFreq?.get(asTag) ?? 0;
     if (corpusCount > 1) {
-      score += Math.min(2.0, Math.log1p(corpusCount) * 0.85);
+      score += computeBm25CorpusDelta(
+        corpusCount,
+        options.corpusFreq?.size ?? 0,
+        options.corpusDocCount,
+        1.15,
+      );
     }
 
     bumpScore(token, score);
@@ -1230,7 +1442,14 @@ export function extractAutoHashtags(title: string, options: AutoTagOptions = {})
     let compoundScore = 3.2;
     if (preferredSet.has(asTag)) compoundScore += 2.0;
     const corpusCount = options.corpusFreq?.get(asTag) ?? 0;
-    if (corpusCount > 1) compoundScore += Math.min(1.6, Math.log1p(corpusCount) * 0.7);
+    if (corpusCount > 1) {
+      compoundScore += computeBm25CorpusDelta(
+        corpusCount,
+        options.corpusFreq?.size ?? 0,
+        options.corpusDocCount,
+        0.95,
+      );
+    }
     bumpScore(compound.tag, compoundScore);
   }
 
@@ -1861,6 +2080,7 @@ export interface DocumentAutoTagOptions {
   templateTags?: readonly string[];
   preferredTags?: readonly string[];
   corpusFreq?: ReadonlyMap<string, number>;
+  corpusDocCount?: number;
   level?: TagExtractionLevel;
   maxTags?: number;
   hdcConfig?: HdcTestConfig;
@@ -1977,8 +2197,8 @@ export function extractDocumentAutoHashtags(
 
   for (const [token, stat] of tokenStats.entries()) {
     // 같은 단어가 소제목·본문에 반복돼도 영역 가중치는 최댓값 1개만 반영해 소제목 독점을 막아요.
-    const repeatBonus = Math.min(0.9, (stat.freq - 1) * 0.3);
-    const posBonus = stat.firstOrder < 4 ? 0.25 * (1 - stat.firstOrder / 4) : 0;
+    const repeatBonus = Math.min(0.95, Math.log1p(stat.freq - 1) * 0.55);
+    const posBonus = 0.35 / Math.log2(stat.firstOrder + 2);
     let score = (stat.maxRake + repeatBonus) * stat.maxZoneWeight + stat.maxBaseBoost + posBonus;
     if (DOMAIN_ANCHOR_WORDS.has(token)) {
       score += 0.35;
@@ -1990,7 +2210,12 @@ export function extractDocumentAutoHashtags(
     if (preferredSet.has(asTag)) score += 2.2;
     const corpusCount = options.corpusFreq?.get(asTag) ?? 0;
     if (corpusCount > 1) {
-      score += Math.min(1.1, Math.log1p(corpusCount) * 0.45);
+      score += computeBm25CorpusDelta(
+        corpusCount,
+        options.corpusFreq?.size ?? 0,
+        options.corpusDocCount,
+        0.65,
+      );
     }
     setMaxScore(token, score);
   }
@@ -2001,7 +2226,14 @@ export function extractDocumentAutoHashtags(
     let score = 3.2 * stat.maxZoneWeight + stat.maxBaseBoost;
     if (preferredSet.has(asTag)) score += 1.8;
     const corpusCount = options.corpusFreq?.get(asTag) ?? 0;
-    if (corpusCount > 1) score += Math.min(1.0, Math.log1p(corpusCount) * 0.4);
+    if (corpusCount > 1) {
+      score += computeBm25CorpusDelta(
+        corpusCount,
+        options.corpusFreq?.size ?? 0,
+        options.corpusDocCount,
+        0.55,
+      );
+    }
     setMaxScore(tag, score);
   }
 
