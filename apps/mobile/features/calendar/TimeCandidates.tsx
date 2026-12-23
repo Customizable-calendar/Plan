@@ -25,7 +25,6 @@ import {
   getSeoulDayType,
 } from './executionIntelligence';
 import { useExecutionRecords } from './executionStore';
-import { useHdcTestConfig } from './hdcConfigStore';
 import {
   busyHoursOnDay,
   dayKey,
@@ -109,12 +108,7 @@ export function TimeCandidates({
     () => itemsWithTags.map((item) => ({ id: item.id, title: item.cleanTitle, tags: item.tags })),
     [itemsWithTags],
   );
-  const hdcConfig = useHdcTestConfig();
-  const { tagSimilarity, embeddingActive, hdcActive, hdcMode } = useCalendarTagSimilarity(
-    itemsForSimilarity,
-    0,
-    { scope: 'goldenHour' },
-  );
+  const { tagSimilarity, embeddingActive } = useCalendarTagSimilarity(itemsForSimilarity);
   const slotFeedbackEntries = useSlotFeedbackEntries();
 
   const itemTagsById = useMemo(() => {
@@ -151,9 +145,8 @@ export function TimeCandidates({
         itemTagsById,
         tagSimilarity,
         now: openedAt,
-        hdcConfig,
       }),
-    [executionRecords, hdcConfig, itemTagsById, openedAt, tagSimilarity, targetTags, tasks],
+    [executionRecords, itemTagsById, openedAt, tagSimilarity, targetTags, tasks],
   );
 
   const preferenceBonus = useMemo(
@@ -572,16 +565,11 @@ export function TimeCandidates({
                   </Pressable>
                 </View>
 
-                {targetTags.length > 0 || embeddingActive || hdcActive ? (
+                {targetTags.length > 0 || embeddingActive ? (
                   <Text className="text-[11px] text-muted-foreground">
                     {[
                       targetTags.length > 0
                         ? `분석 기준 태그: ${targetTags.slice(0, 4).join(', ')}`
-                        : '',
-                      hdcActive
-                        ? hdcMode === 'pure-hdc'
-                          ? '순수 HDC 골든아워 적용 중'
-                          : 'HDC 하이브리드 골든아워 적용 중'
                         : '',
                       embeddingActive ? '로컬 의미 임베딩 적용 중' : '',
                     ]

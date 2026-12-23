@@ -6,10 +6,6 @@ import { listTagCategories } from '@/lib/tag-categories';
 import {
   blendTagAndContextVectors,
   buildUnigramIndex,
-  calibrateEmbeddingCosine,
-  centerAndNormalizeVectors,
-  computeGuardedSynonymSimilarity,
-  cosineSimilarity,
   createHybridTagSimilarity,
   poolQuantizedRows,
   tokenizeUnigram,
@@ -24,14 +20,6 @@ import {
   readEmbeddingRows,
   readEmbeddingTokenizerText,
 } from './embeddingStorage';
-import { useHdcTestConfig } from './hdcConfigStore';
-import {
-  createHdcTagSimilarity,
-  type HdcAlgorithmMode,
-  type HdcSimilarityTelemetry,
-  isHdcFeatureActive,
-  type OnlineHdcPrototypeModel,
-} from './hdcEngine';
 
 export type LocalEmbeddingState = {
   downloaded: boolean;
@@ -214,9 +202,8 @@ export async function embedTagsWithLocalModel(
 }
 
 /**
- * 로컬 INT8 임베딩 모델, 사용자 태그 카테고리, 유의어 사전, 2-hop 문맥, 그리고
- * HDC 테스트 모드 활성화 시 BSC 하이퍼벡터(RRI 4096-bit + 자모 8192-bit + OnlineHD)를 결합해
- * 캘린더·그래프·골든아워 화면에서 공용으로 쓸 수 있는 태그 유사도 함수를 제공해요.
+ * 로컬 INT8 임베딩 모델(Adaptive ABTT Top-2 + 단조 지수 캘리브레이션), 사용자 태그 카테고리,
+ * 유의어 사전, 2-hop 문맥을 결합해 캘린더·그래프·골든아워 화면에서 공용으로 쓸 수 있는 태그 유사도 함수를 제공해요.
  */
 export function useCalendarTagSimilarity(
   items: readonly {
@@ -229,24 +216,13 @@ export function useCalendarTagSimilarity(
     timestamp?: string;
   }[],
   categoryVersion = 0,
-  options?: { scope?: 'graph' | 'goldenHour' },
 ): {
   tagSimilarity: (tagA: string, tagB: string) => number;
   modelVectors: Map<string, Float32Array> | null;
   categories: TagCategory[];
   embeddingActive: boolean;
-  hdcActive: boolean;
-  hdcMode: HdcAlgorithmMode;
-  hdcTelemetry: HdcSimilarityTelemetry | null;
-  hdcPrototypeModel: OnlineHdcPrototypeModel | null;
 } {
   const embeddingModel = useLocalEmbeddingModel();
-  const hdcConfig = useHdcTestConfig();
-  const scope = options?.scope ?? 'goldenHour';
-  const hdcActive = isHdcFeatureActive(
-    hdcConfig,
-    scope === 'graph' ? 'similarityGraph' : 'goldenHour',
-  );
   const [categories, setCategories] = useState<TagCategory[]>([]);
   const [modelVectors, setModelVectors] = useState<Map<string, Float32Array> | null>(null);
 
@@ -304,56 +280,21 @@ export function useCalendarTagSimilarity(
   const activeVectors =
     embeddingModel.downloaded && tagContextInputs.length > 0 ? modelVectors : null;
 
-  const hdcBundle = useMemo(() => {
-    if (!hdcActive) return null;
-    const calibrated = activeVectors ? centerAndNormalizeVectors(activeVectors) : null;
-    const modelVectorSimilarity =
-      calibrated && hdcConfig.mode === 'hybrid'
-        ? (a: string, b: string) => {
-            const vecA = calibrated.get(a);
-            const vecB = calibrated.get(b);
-            if (!vecA || !vecB) return 0;
-            return calibrateEmbeddingCosine(cosineSimilarity(vecA, vecB));
-          }
-        : undefined;
-    const hdcItems = items.map((item) => ({
-      id: item.id,
-      title: item.title,
-      contextText: item.contextText,
-      tags: item.tags,
-      timestamp: item.timestamp ?? item.startAt ?? item.updatedAt,
-    }));
-    return createHdcTagSimilarity({
-      items: hdcItems,
-      categories,
-      mode: hdcConfig.mode,
-      guardedSynonymSimilarity:
-        hdcConfig.mode === 'hybrid' ? computeGuardedSynonymSimilarity : undefined,
-      modelVectorSimilarity,
-    });
-  }, [activeVectors, categories, hdcActive, hdcConfig.mode, items]);
-
-  const fallbackSimilarity = useMemo(
+  const tagSimilarity = useMemo(
     () =>
-      hdcBundle
-        ? hdcBundle.tagSimilarity
-        : createHybridTagSimilarity({
-            vectors: activeVectors,
-            categories,
-            items,
-          }),
-    [activeVectors, categories, hdcBundle, items],
+      createHybridTagSimilarity({
+        vectors: activeVectors,
+        categories,
+        items,
+      }),
+    [activeVectors, categories, items],
   );
 
   return {
-    tagSimilarity: fallbackSimilarity,
+    tagSimilarity,
     modelVectors: activeVectors,
     categories,
     embeddingActive: Boolean(activeVectors && activeVectors.size > 0),
-    hdcActive,
-    hdcMode: hdcConfig.mode,
-    hdcTelemetry: hdcBundle?.telemetry ?? null,
-    hdcPrototypeModel: hdcBundle?.prototypeModel ?? null,
   };
 }
 
