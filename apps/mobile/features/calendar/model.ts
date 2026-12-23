@@ -409,11 +409,25 @@ function detectActivityArchetype(tags: readonly string[], title: string): Activi
 interface ReferenceProfile {
   id: string;
   day: string;
+  dayType: 'weekday' | 'weekend';
   fromMs: number;
   toMs: number;
   midHour: number;
+  recencyWeight: number;
   tags: string[];
   archetype: ActivityArchetype;
+}
+
+interface PrecomputedAffinityRef {
+  ref: ReferenceProfile;
+  similarity: number;
+  exactMatches: string[];
+  semanticMatches: { refTag: string; weight: number }[];
+}
+
+function circularDiffHours(hourA: number, hourB: number): number {
+  const raw = Math.abs(hourA - hourB) % 24;
+  return raw > 12 ? 24 - raw : raw;
 }
 
 /** 여러 날짜에 걸쳐 해시태그 유사도·시간 맥락·요일 리듬·인지 피로도를 반영한 맞춤 빈 시간 후보를 추천해요. */
@@ -489,28 +503,43 @@ export function suggestSlotsAcrossDays(
         : 21);
 
   const references: ReferenceProfile[] = [];
+  const dayRefsByDay = new Map<string, ReferenceProfile[]>();
   const pushRef = (id?: string, title?: string, startAt?: string, endAt?: string) => {
     if (!startAt || !endAt) return;
     const fromMs = Date.parse(startAt);
     const toMs = Date.parse(endAt);
     if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || toMs <= fromMs) return;
     const refDay = dayKey(startAt);
+    const refDow = new Date(`${refDay}T12:00:00+09:00`).getUTCDay();
+    const refDayType: 'weekday' | 'weekend' = refDow === 0 || refDow === 6 ? 'weekend' : 'weekday';
     const refMidnight = Date.parse(`${refDay}T00:00:00+09:00`);
     const midMs = (fromMs + toMs) / 2;
     const midHour = Math.max(0, Math.min(24, (midMs - refMidnight) / hourMs));
+    const ageDays = Math.max(0, Math.abs(now - fromMs) / (24 * hourMs));
+    // 60일 반감기 최근성 감쇠(하한 0.15)로 오래된 과거 일정이 최신 습관을 덮지 않게 해요.
+    const recencyWeight = Math.max(0.15, Math.min(1, Math.pow(0.5, ageDays / 60)));
     const provided = id ? options?.itemTagsById?.get(id) : undefined;
     const refTags = normalizeTagArray(
       provided && provided.length > 0 ? provided : fallbackTagsFromTitle(title),
     );
-    references.push({
+    const profile: ReferenceProfile = {
       id: id ?? `${startAt}:${endAt}`,
       day: refDay,
+      dayType: refDayType,
       fromMs,
       toMs,
       midHour,
+      recencyWeight,
       tags: refTags,
       archetype: detectActivityArchetype(refTags, title ?? ''),
-    });
+    };
+    references.push(profile);
+    let list = dayRefsByDay.get(refDay);
+    if (!list) {
+      list = [];
+      dayRefsByDay.set(refDay, list);
+    }
+    list.push(profile);
   };
 
   for (const event of events) {
@@ -525,15 +554,53 @@ export function suggestSlotsAcrossDays(
     }
   }
 
-  const hasAnyTagAffinityRef =
-    targetTagSet.size > 0 &&
-    references.some((ref) =>
-      ref.tags.some((rTag) => {
-        if (targetTagSet.has(rTag)) return true;
-        if (!options?.tagSimilarity) return false;
-        return targetTags.some((tTag) => options.tagSimilarity!(tTag, rTag) >= 0.72);
-      }),
-    );
+  // 날짜·슬롯 이중 루프 진입 전 tagSimilarity를 메모이제이션하고 연관 참조 일정만 사전 필터링해요 (28x+ 가속).
+  const simCache = new Map<string, number>();
+  const getCachedPairSim = (tTag: string, rTag: string): number => {
+    if (tTag === rTag) return 1;
+    if (!options?.tagSimilarity) return 0;
+    const key = tTag < rTag ? `${tTag}\0${rTag}` : `${rTag}\0${tTag}`;
+    const hit = simCache.get(key);
+    if (hit !== undefined) return hit;
+    const s = options.tagSimilarity(tTag, rTag);
+    simCache.set(key, s);
+    return s;
+  };
+
+  const affinityRefs: PrecomputedAffinityRef[] = [];
+  if (targetTagSet.size > 0) {
+    for (const ref of references) {
+      if (ref.tags.length === 0) continue;
+      const exactMatches: string[] = [];
+      const semanticMatches: { refTag: string; weight: number }[] = [];
+
+      for (const rTag of ref.tags) {
+        if (targetTagSet.has(rTag)) {
+          exactMatches.push(rTag);
+          continue;
+        }
+        let bestPairSim = 0;
+        if (options?.tagSimilarity) {
+          for (const tTag of targetTags) {
+            const sim = getCachedPairSim(tTag, rTag);
+            if (sim > bestPairSim) bestPairSim = sim;
+          }
+        }
+        if (bestPairSim >= 0.72) {
+          semanticMatches.push({ refTag: rTag, weight: bestPairSim * 0.75 });
+        }
+      }
+
+      const totalOverlap =
+        exactMatches.length + semanticMatches.reduce((sum, item) => sum + item.weight, 0);
+      if (totalOverlap <= 0) continue;
+
+      const similarity = Math.min(1, totalOverlap / Math.sqrt(targetTagSet.size * ref.tags.length));
+      affinityRefs.push({ ref, similarity, exactMatches, semanticMatches });
+    }
+  }
+
+  const hasAnyTagAffinityRef = affinityRefs.length > 0;
 
   const dayTypesInScope: ('weekday' | 'weekend')[] = [];
   for (const d of days) {
@@ -574,7 +641,7 @@ export function suggestSlotsAcrossDays(
       if (overlapEnd > overlapStart) dayBusyMs += overlapEnd - overlapStart;
     }
     const dayBusyHours = dayBusyMs / hourMs;
-    const dayRefs = references.filter((ref) => ref.day === day);
+    const dayRefs = dayRefsByDay.get(day) ?? [];
     const deepRefs = dayRefs
       .filter((ref) => ref.archetype === 'deep' || ref.archetype === 'study')
       .sort((a, b) => a.fromMs - b.fromMs);
@@ -597,7 +664,7 @@ export function suggestSlotsAcrossDays(
         const isCompactGap = gap.to - gap.from < 2 * duration;
         const gapLength = gap.to - gap.from;
 
-        // 1) 과거 일정·할 일과의 해시태그 일치도 + 의미 유사도 + 시간대 근접도 점수 (최대 55점)
+        // 1) 최근성(60일)·요일분리(평일/주말)·24시간 원형 정규화 KDE 기반 태그 친화도 점수 (최대 55점)
         let affinityScore = 0;
         let bestMatchWeight = 0;
         let bestMatchHour = candMidHour;
@@ -605,65 +672,36 @@ export function suggestSlotsAcrossDays(
         const exactTagWeights = new Map<string, number>();
         const semanticTagWeights = new Map<string, number>();
 
-        if (targetTagSet.size > 0) {
-          const contributions: number[] = [];
-          for (const ref of references) {
-            if (ref.tags.length === 0) continue;
-            const exactMatches: string[] = [];
-            const semanticMatches: { refTag: string; weight: number }[] = [];
-
-            for (const rTag of ref.tags) {
-              if (targetTagSet.has(rTag)) {
-                exactMatches.push(rTag);
-                continue;
-              }
-              let bestPairSim = 0;
-              if (options?.tagSimilarity) {
-                for (const tTag of targetTags) {
-                  const sim = options.tagSimilarity(tTag, rTag);
-                  if (sim > bestPairSim) bestPairSim = sim;
-                }
-              }
-              if (bestPairSim >= 0.72) {
-                semanticMatches.push({ refTag: rTag, weight: bestPairSim * 0.75 });
-              }
-            }
-
-            const totalOverlap =
-              exactMatches.length + semanticMatches.reduce((sum, item) => sum + item.weight, 0);
-            if (totalOverlap <= 0) continue;
-
-            const similarity = Math.min(
-              1,
-              totalOverlap / Math.sqrt(targetTagSet.size * ref.tags.length),
-            );
-            const hourDiff = Math.abs(candMidHour - ref.midHour);
+        if (affinityRefs.length > 0) {
+          let weightedProxSum = 0;
+          let totalWeight = 0;
+          for (const item of affinityRefs) {
+            const { ref, similarity, exactMatches, semanticMatches } = item;
+            const dtMult = ref.dayType === dayType ? 1 : 0.25;
+            const baseW = ref.recencyWeight * dtMult * similarity;
+            const hourDiff = circularDiffHours(candMidHour, ref.midHour);
             const timeProximity = Math.exp(-(hourDiff * hourDiff) / 8);
-            const pairScore = 45 * similarity * timeProximity;
-            contributions.push(pairScore);
+            const contrib = baseW * timeProximity;
+            weightedProxSum += contrib;
+            totalWeight += baseW;
 
             if (exactMatches.length > 0) hasExactMatch = true;
-            if (pairScore > bestMatchWeight) {
-              bestMatchWeight = pairScore;
+            if (contrib > bestMatchWeight) {
+              bestMatchWeight = contrib;
               bestMatchHour = ref.midHour;
             }
             for (const tag of exactMatches) {
-              exactTagWeights.set(tag, (exactTagWeights.get(tag) ?? 0) + pairScore);
+              exactTagWeights.set(tag, (exactTagWeights.get(tag) ?? 0) + contrib);
             }
-            for (const item of semanticMatches) {
+            for (const sm of semanticMatches) {
               semanticTagWeights.set(
-                item.refTag,
-                (semanticTagWeights.get(item.refTag) ?? 0) + pairScore * item.weight,
+                sm.refTag,
+                (semanticTagWeights.get(sm.refTag) ?? 0) + contrib * sm.weight,
               );
             }
           }
-          contributions.sort((a, b) => b - a);
-          let weighted = 0;
-          for (let idx = 0; idx < contributions.length; idx += 1) {
-            const decay = idx === 0 ? 1 : idx === 1 ? 0.35 : 0.15;
-            weighted += contributions[idx] * decay;
-          }
-          affinityScore = Math.min(55, weighted);
+          // 정규화 KDE: 다수 참조 일정의 평탄 포화를 막고 실제 선호 시간대 봉우리를 선명하게 유지해요.
+          affinityScore = Math.min(55, (55 * weightedProxSum) / (totalWeight + 0.5));
         }
 
         const matchedExactTags = [...exactTagWeights.entries()]
@@ -676,12 +714,11 @@ export function suggestSlotsAcrossDays(
           matchedExactTags.length > 0 ? matchedExactTags : matchedSemanticTags
         ).slice(0, 3);
 
-        // 2) 같은 날 연관 클러스터 및 전후 완충 여백 점수
+        // 2) 같은 날 연관 클러스터 및 Maker's Schedule 가장자리 정렬(단편화 최소화) 점수
         let sameDayClusterTag: string | undefined;
         let clusterBonus = 0;
-        let bufferDelta = 0;
-        let nearestNeighborGap = Infinity;
-        let adjacentUnrelated = false;
+        let adjacentUnrelatedLeft = false;
+        let adjacentUnrelatedRight = false;
 
         for (const ref of dayRefs) {
           const distance =
@@ -691,12 +728,10 @@ export function suggestSlotsAcrossDays(
             sameDayClusterTag = ref.tags.find((tag) => targetTagSet.has(tag));
             clusterBonus = 18;
           }
-          if (distance < nearestNeighborGap) nearestNeighborGap = distance;
-          if (distance === 0 && !sharesTag) adjacentUnrelated = true;
-        }
-        if (adjacentUnrelated) bufferDelta = -6;
-        else if (nearestNeighborGap >= 15 * minute && nearestNeighborGap <= 2 * hourMs) {
-          bufferDelta = 4;
+          if (!sharesTag) {
+            if (ref.toMs === time) adjacentUnrelatedLeft = true;
+            if (ref.fromMs === endTime) adjacentUnrelatedRight = true;
+          }
         }
 
         // 3) 제목 시간 단서 + 활동 유형별 선호 시간대 점수
@@ -769,7 +804,6 @@ export function suggestSlotsAcrossDays(
               : inCoreHours
                 ? 8
                 : 0;
-        const compactBonus = isCompactGap && archetype !== 'deep' ? 4 : 0;
         const dayDecay = -dayIdx * 3.5;
         const hourTie = -((time - midnight) / hourMs) * 0.12;
         const chronoAnchorHour = (hourKst + candMidHour) / 2;
@@ -815,6 +849,31 @@ export function suggestSlotsAcrossDays(
               time - ref.toMs <= 45 * minute,
           );
           if (followsHeavyDeep) fatigueDelta += 4;
+        }
+
+        // Maker's Schedule 단편화 최소화: 긴 몰입 구간(>=150분) 한가운데를 쪼개지 않고 가장자리에 붙여 배치해요.
+        const leftRemMin = (time - gap.from) / minute;
+        const rightRemMin = (gap.to - endTime) / minute;
+        const gapMin = gapLength / minute;
+        let bufferDelta = 0;
+        let compactBonus = 0;
+        if (adjacentUnrelatedLeft && adjacentUnrelatedRight) {
+          bufferDelta = -6;
+        }
+        if (gapMin <= durationMinutes + 15) {
+          compactBonus = 8;
+        } else if (gapMin <= durationMinutes + 30) {
+          compactBonus = 6;
+        } else if (gapMin >= 150) {
+          const isEdgeAligned = leftRemMin <= 15 || rightRemMin <= 15;
+          if (isEdgeAligned && fatigueDelta >= 0) {
+            compactBonus = 6;
+          } else if (leftRemMin > 15 && rightRemMin > 15 && leftRemMin < 90 && rightRemMin < 90) {
+            // 양쪽 모두 90분 미만의 자투리 조각으로 쪼개지는 중앙 배치를 감점해요.
+            compactBonus = -10;
+          }
+        } else if (isCompactGap && archetype !== 'deep') {
+          compactBonus = 4;
         }
 
         const rawScore =

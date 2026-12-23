@@ -16,6 +16,7 @@ import {
 import {
   blendTagAndContextVectors,
   buildUnigramIndex,
+  calibrateEmbeddingCosine,
   centerAndNormalizeVectors,
   computeGuardedSynonymSimilarity,
   computeLexicalSimilarity,
@@ -54,6 +55,7 @@ import {
 import {
   buildDurationChipOptions,
   buildRescheduleOptions,
+  circularHourDiff,
   computeChronotypeProfile,
   computeSlotPreferenceBonus,
   estimateRealisticDuration,
@@ -2574,4 +2576,284 @@ test('모바일 최적화 4096-bit HDC: 고정 원자 메모리, HD-RAG 2음절 
   assert(condTransfer.bestWeekendHour !== undefined && Math.abs(condTransfer.bestWeekendHour - 10.25) <= 1.0);
   assert(condTransfer.bonusForHour(15, 'weekday') > condTransfer.bonusForHour(10, 'weekday'));
   assert(condTransfer.bonusForHour(10, 'weekend') > condTransfer.bonusForHour(15, 'weekend'));
+});
+
+test('빅데이터 검증 해시태그 추출: 복합조사 이중절단 방지, 관형형 서술어 차단, YAKE 상한 응집도 점수', () => {
+  // 1) 복합조사 분리 + 이중 절단 방지(카이로에서 -> #카이로, 일본에서도 -> #일본, 전재국씨 -> #전재국)
+  const geo = extractAutoHashtags('일본에서도 카이로에서 온 전재국씨 인터뷰', { level: 4, maxTags: 4 });
+  assert(geo.includes('#일본'), `expected #일본 in ${geo}`);
+  assert(geo.includes('#카이로'), `expected #카이로 (no double strip) in ${geo}`);
+  assert(!geo.includes('#카이'));
+  assert(geo.includes('#전재국'), `expected #전재국 in ${geo}`);
+
+  // 2) 조사 제거 후 서술어(감원한다는) 및 관형형(-된/-한) 차단 + 안전 명사(북한/제한) 보존
+  const pred = extractAutoHashtags('공개된 문서에 서명한 기업 감원한다는 소식과 북한 제한 해제', {
+    level: 4,
+    maxTags: 5,
+  });
+  assert(!pred.includes('#공개된'));
+  assert(!pred.includes('#서명한'));
+  assert(!pred.includes('#감원한다'));
+  assert(pred.includes('#북한') || pred.includes('#기업'), `got ${pred}`);
+
+  // 3) YAKE 상한 응집도 + 대소문자/약어 신호로 장문 절 역전 없이 고유명사 우선 추출
+  const yake = extractAutoHashtags(
+    '다음은 앞서 공개된 2NE1 산다라박과 공민지 티저 사진과 이번 앨범 수록곡 리스트다',
+    { level: 3, maxTags: 3 },
+  );
+  assert(yake.includes('#2ne1'), `expected #2ne1 in ${yake}`);
+  assert(!yake.includes('#공개된'));
+});
+
+test('빅데이터 검증 의미 유사도: Adaptive ABTT Top-2, 단조 지수 캘리브레이션, 2음절 트랩 감쇠', () => {
+  // 1) 단조 지수 포화 곡선: 0.70 이상 평탄 클램핑(0.98) 없이 순위가 엄격히 보존돼요.
+  assert.equal(calibrateEmbeddingCosine(0.15), 0);
+  const c70 = calibrateEmbeddingCosine(0.7);
+  const c90 = calibrateEmbeddingCosine(0.9);
+  assert(c70 > 0.8 && c90 > c70 && c90 <= 0.98, `expected monotone curve: ${c70} < ${c90}`);
+
+  // 2) Adaptive ABTT Top-2 (16개 이방성 벡터에서 상위 2개 주성분 편향 제거)
+  const aniso = new Map();
+  for (let i = 0; i < 16; i += 1) {
+    const angle = (i / 16) * Math.PI * 2;
+    aniso.set(
+      `#v${i}`,
+      new Float32Array([0.82, 0.45 * (i % 2 === 0 ? 1 : -1), 0.25 * Math.cos(angle), 0.25 * Math.sin(angle)]),
+    );
+  }
+  const rawOpposite = cosineSimilarity(aniso.get('#v0'), aniso.get('#v8'));
+  const abtt = centerAndNormalizeVectors(aniso);
+  const abttOpposite = cosineSimilarity(abtt.get('#v0'), abtt.get('#v8'));
+  assert(abttOpposite < rawOpposite - 0.35, `expected ABTT anisotropy drop: ${rawOpposite} -> ${abttOpposite}`);
+
+  // 3) 2음절 동일 첫글자 서브워드 트랩(#적금/#적도, #치과/#치킨) 임베딩 단독 오연결 차단
+  const trapItems = [
+    { id: '1', title: '적금', tags: ['#적금'] },
+    { id: '2', title: '적도', tags: ['#적도'] },
+    { id: '3', title: '과제', tags: ['#과제'] },
+    { id: '4', title: '숙제', tags: ['#숙제'] },
+  ];
+  const trapVecs = new Map([
+    ['#적금', new Float32Array([1, 0, 0, 0])],
+    ['#적도', new Float32Array([0.99, 0.14, 0, 0])],
+    ['#과제', new Float32Array([0, 0, 1, 0])],
+    ['#숙제', new Float32Array([0, 0, 0.96, 0.28])],
+  ]);
+  const links = computeSemanticLinks(trapItems, { vectors: trapVecs, minSimilarity: 0.65 });
+  assert.equal(
+    links.some((l) => (l.source === '#적금' && l.target === '#적도') || (l.source === '#적도' && l.target === '#적금')),
+    false,
+  );
+  assert.equal(
+    links.some((l) => (l.source === '#과제' && l.target === '#숙제') || (l.source === '#숙제' && l.target === '#과제')),
+    true,
+  );
+});
+
+test('빅데이터 검증 그래프 군집화: NPMI + Leiden-refined 가중 Louvain이 허브 오염을 방어하고 100% 연결 군집을 보장해요', () => {
+  const items = [
+    // 주제 A (개발) + 범용 허브 #메모 오염
+    { id: 'a1', title: '1', tags: ['#리액트', '#타입스크립트', '#메모'] },
+    { id: 'a2', title: '2', tags: ['#리액트', '#넥스트', '#메모'] },
+    { id: 'a3', title: '3', tags: ['#타입스크립트', '#넥스트', '#메모'] },
+    { id: 'a4', title: '4', tags: ['#리액트', '#빌드', '#메모'] },
+    // 주제 B (운동) + 범용 허브 #메모 오염
+    { id: 'b1', title: '5', tags: ['#러닝', '#마라톤', '#메모'] },
+    { id: 'b2', title: '6', tags: ['#러닝', '#스트레칭', '#메모'] },
+    { id: 'b3', title: '7', tags: ['#마라톤', '#스트레칭', '#메모'] },
+    { id: 'b4', title: '8', tags: ['#러닝', '#헬스', '#메모'] },
+    // 주제 C (여행) + 범용 허브 #메모 오염
+    { id: 'c1', title: '9', tags: ['#제주도', '#항공권', '#메모'] },
+    { id: 'c2', title: '10', tags: ['#제주도', '#숙소', '#메모'] },
+    { id: 'c3', title: '11', tags: ['#항공권', '#숙소', '#메모'] },
+    // 고립 노드
+    { id: 'z1', title: '12', tags: ['#세금계산서'] },
+  ];
+  const graph = buildHashtagGraph(items);
+  const byTag = new Map(graph.map((n) => [n.tag, n]));
+
+  // 서로 다른 두 주제가 공통 허브 #메모 때문에 한 덩어리로 무너지지 않아요.
+  assert.equal(byTag.get('#리액트')?.cluster, byTag.get('#타입스크립트')?.cluster);
+  assert.equal(byTag.get('#러닝')?.cluster, byTag.get('#마라톤')?.cluster);
+  assert.equal(byTag.get('#제주도')?.cluster, byTag.get('#항공권')?.cluster);
+  assert.notEqual(byTag.get('#리액트')?.cluster, byTag.get('#러닝')?.cluster);
+  assert.notEqual(byTag.get('#리액트')?.cluster, byTag.get('#제주도')?.cluster);
+  assert.notEqual(byTag.get('#러닝')?.cluster, byTag.get('#제주도')?.cluster);
+  // 고립 노드는 실군집과 분리돼요.
+  assert.notEqual(byTag.get('#세금계산서')?.cluster, byTag.get('#리액트')?.cluster);
+});
+
+test('빅데이터 검증 골든아워: 계층적 경험 베이즈 원형 von Mises KDE의 자정 연속성·버킷 경계 완화·개인 기저율 보정', () => {
+  assert.equal(circularHourDiff(23.5, 0.5), 1);
+  assert.equal(circularHourDiff(0.25, 23.75), 0.5);
+
+  const now = Date.parse('2026-11-01T12:00:00Z');
+  const makeTask = (id, isoStart, isoEnd) => ({
+    id,
+    status: 'confirmed',
+    title: '야간 코딩',
+    startAt: isoStart,
+    endAt: isoEnd,
+  });
+  // 자정 넘김(23:00~00:00 KST) 성공 4건 + 오후(14:00~15:00 KST) 실패 4건
+  const tasks = [
+    makeTask('n1', '2026-10-25T14:00:00Z', '2026-10-25T15:00:00Z'), // 23:00~00:00 KST (mid 23.5)
+    makeTask('n2', '2026-10-26T14:00:00Z', '2026-10-26T15:00:00Z'),
+    makeTask('n3', '2026-10-27T14:00:00Z', '2026-10-27T15:00:00Z'),
+    makeTask('n4', '2026-10-28T14:00:00Z', '2026-10-28T15:00:00Z'),
+    makeTask('d1', '2026-10-25T05:00:00Z', '2026-10-25T06:00:00Z'), // 14:00~15:00 KST (mid 14.5)
+    makeTask('d2', '2026-10-26T05:00:00Z', '2026-10-26T06:00:00Z'),
+    makeTask('d3', '2026-10-27T05:00:00Z', '2026-10-27T06:00:00Z'),
+    makeTask('d4', '2026-10-28T05:00:00Z', '2026-10-28T06:00:00Z'),
+  ];
+  const records = [
+    ...['n1', 'n2', 'n3', 'n4'].map((id) => ({ id: `r-${id}`, cardId: id, result: 'done', recordedAt: '2026-10-29T00:00:00Z' })),
+    ...['d1', 'd2', 'd3', 'd4'].map((id) => ({ id: `r-${id}`, cardId: id, result: 'not_done', recordedAt: '2026-10-29T00:00:00Z' })),
+  ];
+  const tags = new Map(tasks.map((t) => [t.id, ['#야간코딩']]));
+  const profile = computeChronotypeProfile(records, tasks, { targetTags: ['#야간코딩'], itemTagsById: tags, now });
+
+  // 자정 연속성: 23:45(23.75)와 00:15(0.25) 모두 강한 양수이며 단절 절벽이 없어요.
+  const bLate = profile.bonusForHour(23.75);
+  const bAfterMid = profile.bonusForHour(0.25);
+  assert(bLate && bAfterMid && bLate.delta > 8 && bAfterMid.delta > 8);
+  assert(Math.abs(bLate.delta - bAfterMid.delta) < 3.0, `midnight discontinuity: ${bLate.delta} vs ${bAfterMid.delta}`);
+
+  // 개인 기저율 보정: 전반적 완료율이 25%인 사용자에게 고정 0.62 사전확률 때문에 모든 시간대가 -12로 찍히지 않아요.
+  const lowRecords = [
+    { id: 'l1', cardId: 'n1', result: 'done', recordedAt: '2026-10-29T00:00:00Z' },
+    { id: 'l2', cardId: 'n2', result: 'not_done', recordedAt: '2026-10-29T00:00:00Z' },
+    { id: 'l3', cardId: 'n3', result: 'not_done', recordedAt: '2026-10-29T00:00:00Z' },
+    { id: 'l4', cardId: 'n4', result: 'not_done', recordedAt: '2026-10-29T00:00:00Z' },
+    { id: 'l5', cardId: 'd1', result: 'done', recordedAt: '2026-10-29T00:00:00Z' },
+    { id: 'l6', cardId: 'd2', result: 'not_done', recordedAt: '2026-10-29T00:00:00Z' },
+    { id: 'l7', cardId: 'd3', result: 'not_done', recordedAt: '2026-10-29T00:00:00Z' },
+    { id: 'l8', cardId: 'd4', result: 'not_done', recordedAt: '2026-10-29T00:00:00Z' },
+  ];
+  const lowProfile = computeChronotypeProfile(lowRecords, tasks, { targetTags: ['#야간코딩'], itemTagsById: tags, now });
+  const lowB = lowProfile.bonusForHour(23.5);
+  assert(!lowB || Math.abs(lowB.delta) < 4, `expected near-zero relative delta for flat 25% user, got ${lowB?.delta}`);
+});
+
+test('빅데이터 검증 소요 시간 추정: Gated Power-Law Ridge + Mondrian O(1) 온라인 컨포멀(ACI) 구간과 done 전용 정제', () => {
+  const now = Date.parse('2026-11-15T00:00:00Z');
+  const tasks = [];
+  const records = [];
+  const tags = new Map();
+
+  // 짧은 작업(30분 -> 50분, 1.67x) 8건 + 긴 작업(120분 -> 100분, 0.83x) 8건 = 총 16건 (계획 오류 멱법칙)
+  for (let i = 0; i < 8; i += 1) {
+    const day = String(1 + i).padStart(2, '0');
+    const sId = `s-${i}`;
+    tasks.push({
+      id: sId,
+      status: 'confirmed',
+      title: '짧은 구현',
+      startAt: `2026-11-${day}T01:00:00Z`,
+      endAt: `2026-11-${day}T01:30:00Z`, // 30m planned
+    });
+    records.push({
+      id: `rs-${i}`,
+      cardId: sId,
+      result: 'done',
+      actualMinutes: 50 + (i % 2) * 5,
+      recordedAt: `2026-11-${day}T03:00:00Z`,
+    });
+    tags.set(sId, ['#개발']);
+
+    const lId = `l-${i}`;
+    tasks.push({
+      id: lId,
+      status: 'confirmed',
+      title: '긴 설계',
+      startAt: `2026-11-${day}T04:00:00Z`,
+      endAt: `2026-11-${day}T06:00:00Z`, // 120m planned
+    });
+    records.push({
+      id: `rl-${i}`,
+      cardId: lId,
+      result: 'done',
+      actualMinutes: 95 + (i % 2) * 10,
+      recordedAt: `2026-11-${day}T07:00:00Z`,
+    });
+    tags.set(lId, ['#개발']);
+  }
+
+  // partial(actual >= planned) 이상치는 완료 전용 필터로 배제돼요.
+  tasks.push({
+    id: 'partial-leak',
+    status: 'confirmed',
+    title: '중단된 긴 작업',
+    startAt: '2026-11-10T01:00:00Z',
+    endAt: '2026-11-10T02:00:00Z',
+  });
+  records.push({
+    id: 'rp-leak',
+    cardId: 'partial-leak',
+    result: 'partial',
+    actualMinutes: 180,
+    recordedAt: '2026-11-10T05:00:00Z',
+  });
+  tags.set('partial-leak', ['#개발']);
+
+  const estShort = estimateRealisticDuration(30, records, tasks, { targetTags: ['#개발'], itemTagsById: tags, now });
+  const estLong = estimateRealisticDuration(120, records, tasks, { targetTags: ['#개발'], itemTagsById: tags, now });
+
+  assert.equal(estShort.sampleCount, 16);
+  assert.equal(estShort.intervalMethod, 'mondrian-aci');
+  assert.equal(estLong.intervalMethod, 'mondrian-aci');
+  assert(
+    estShort.medianRatio > estLong.medianRatio + 0.25,
+    `expected power-law slope (short ratio > long ratio): short=${estShort.medianRatio}, long=${estLong.medianRatio}`,
+  );
+  assert(estShort.rangeMinMinutes <= estShort.predictedMinutes && estShort.predictedMinutes <= estShort.rangeMaxMinutes);
+  assert(estLong.rangeMinMinutes <= estLong.predictedMinutes && estLong.predictedMinutes <= estLong.rangeMaxMinutes);
+});
+
+test('빅데이터 검증 시간 추천: Maker Schedule 가장자리 정렬(몰입 블록 보존) 및 tagSimilarity 메모이제이션', () => {
+  const now = Date.parse('2026-10-27T23:00:00Z'); // 2026-10-28 08:00 KST
+  // 08~09시, 12~21시가 막혀 09:00~12:00(180분) 단일 몰입 구간만 열린 날
+  const events = [
+    { id: 'b1', title: '스탠드업', startAt: '2026-10-27T23:00:00Z', endAt: '2026-10-28T00:00:00Z' }, // 08~09
+    { id: 'b2', title: '오후 일정', startAt: '2026-10-28T03:00:00Z', endAt: '2026-10-28T12:00:00Z' }, // 12~21
+  ];
+  const slots = suggestSlotsAcrossDays(['2026-10-28'], events, [], {
+    now,
+    durationMinutes: 60,
+    targetTitle: '세금계산서 확인',
+    targetTags: ['#행정'],
+    limit: 3,
+  });
+  const topHour = new Date(Date.parse(slots[0].startAt) + 9 * 3600000).getUTCHours();
+  // 10:00(중앙 분할 -> 60분+60분 자투리)이 아니라 가장자리(09:00 또는 11:00 -> 120분 몰입 블록 보존)를 선택해요.
+  assert(topHour === 9 || topHour === 11, `expected edge-aligned 9 or 11 to preserve 120m block, got ${topHour}시`);
+
+  // tagSimilarity 메모이제이션: 7일 × 26슬롯 × 다수 참조 일정에서도 고유 태그 쌍당 최대 1회만 호출돼요.
+  let simCalls = 0;
+  const countingSim = (a, b) => {
+    simCalls += 1;
+    return computeLexicalSimilarity(a, b);
+  };
+  const refEvents = Array.from({ length: 40 }, (_, i) => ({
+    id: `r-${i}`,
+    title: `과거 숙제 ${i}`,
+    startAt: new Date(Date.parse('2026-10-01T10:00:00Z') + i * 86400000).toISOString(),
+    endAt: new Date(Date.parse('2026-10-01T11:00:00Z') + i * 86400000).toISOString(),
+  }));
+  const refTags = new Map(refEvents.map((e) => [e.id, ['#숙제']]));
+  suggestSlotsAcrossDays(
+    ['2026-10-28', '2026-10-29', '2026-10-30', '2026-10-31', '2026-11-01', '2026-11-02', '2026-11-03'],
+    refEvents,
+    [],
+    {
+      now,
+      durationMinutes: 60,
+      targetTitle: '과제 정리',
+      targetTags: ['#과제'],
+      itemTagsById: refTags,
+      tagSimilarity: countingSim,
+      limit: 6,
+    },
+  );
+  assert.equal(simCalls, 1, `expected memoized tagSimilarity to run once for (#과제, #숙제), ran ${simCalls} times`);
 });

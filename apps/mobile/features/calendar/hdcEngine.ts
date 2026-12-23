@@ -960,9 +960,15 @@ export function trainOnlineHdcTagPrototypes(
     }
   }
 
-  const labels = [...labelCounts.keys()]
-    .sort((a, b) => (labelCounts.get(b) ?? 0) - (labelCounts.get(a) ?? 0) || a.localeCompare(b, 'ko'))
-    .slice(0, maxPrototypes);
+  // 실제 사용자·카테고리 라벨을 우선 보존하고 남은 슬롯에 도메인 시드를 채워 사용자 태그 축출 버그를 막아요.
+  const seedLabelSet = new Set(DOMAIN_SEED_PROTOTYPES.map((s) => s.tag));
+  const userLabels = [...labelCounts.keys()]
+    .filter((lbl) => !seedLabelSet.has(lbl))
+    .sort((a, b) => (labelCounts.get(b) ?? 0) - (labelCounts.get(a) ?? 0) || a.localeCompare(b, 'ko'));
+  const seedLabels = [...labelCounts.keys()]
+    .filter((lbl) => seedLabelSet.has(lbl))
+    .sort((a, b) => (labelCounts.get(b) ?? 0) - (labelCounts.get(a) ?? 0) || a.localeCompare(b, 'ko'));
+  const labels = [...userLabels, ...seedLabels].slice(0, maxPrototypes);
   const labelSet = new Set(labels);
   const filteredSamples = samples.filter((s) => labelSet.has(s.label));
 
@@ -1633,6 +1639,9 @@ export function computeHdcGoldenHourTransfer(
   const posIm = new Float32Array(HDC_FHRR_DIM);
   const negRe = new Float32Array(HDC_FHRR_DIM);
   const negIm = new Float32Array(HDC_FHRR_DIM);
+  // 루프 밖 재사용 스크래치 버퍼로 샘플당 8KB GC 할당 폭주를 제거해요.
+  const tRe = new Float32Array(HDC_FHRR_DIM);
+  const tIm = new Float32Array(HDC_FHRR_DIM);
   const matchedTagWeights = new Map<string, number>();
 
   let effectiveMass = 0;
@@ -1663,8 +1672,8 @@ export function computeHdcGoldenHourTransfer(
       }
     }
 
-    const tRe = new Float32Array(HDC_FHRR_DIM);
-    const tIm = new Float32Array(HDC_FHRR_DIM);
+    tRe.fill(0);
+    tIm.fill(0);
     for (const tag of s.tags) {
       const f = encodeTagFhrr1024(tag);
       for (let d = 0; d < HDC_FHRR_DIM; d += 1) {
@@ -1816,7 +1825,9 @@ export function computeHdcGoldenHourTransfer(
   const weekendSpec = weekendSamples >= 1 ? decodeSpectrum('weekend') : generalSpec;
   const active = generalSpec.active || weekdaySpec.active || weekendSpec.active;
   const peakSignal = Math.max(generalSpec.maxAbs, weekdaySpec.maxAbs, weekendSpec.maxAbs);
-  const confidence = Math.min(1, Math.round(peakSignal * 6.5 * 100) / 100);
+  // 소표본(N=2 상충 노이즈 등)에서 maxAbs 정규화가 보너스를 과대 증폭하지 않도록 표본 수축을 적용해요.
+  const sampleShrink = effectiveMass / (effectiveMass + 2.0);
+  const confidence = Math.min(1, Math.round(peakSignal * 6.5 * sampleShrink * 100) / 100);
 
   const pickSpec = (dayType?: HdcDayType) => {
     if (dayType === 'weekday' && weekdaySpec.active) return weekdaySpec;
@@ -1834,7 +1845,8 @@ export function computeHdcGoldenHourTransfer(
     const frac = slotFloat - Math.floor(slotFloat);
     const interp = spec.centered[lo] * (1 - frac) + spec.centered[hi] * frac;
     const normalized = interp / Math.max(0.06, spec.maxAbs);
-    const delta = Math.round(normalized * gain * 10) / 10;
+    const smallSampleDamp = effectiveMass < 2.2 ? effectiveMass / (effectiveMass + 1.5) : 1;
+    const delta = Math.round(normalized * gain * smallSampleDamp * 10) / 10;
     return Math.max(minBonus, Math.min(maxBonus, delta));
   };
 

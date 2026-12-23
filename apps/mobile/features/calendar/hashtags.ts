@@ -146,7 +146,6 @@ export type LayoutHashtagGraphOptions = {
   backboneOnly?: boolean;
 };
 
-const CLUSTER_COUNT = 6;
 const HASHTAG_RE = /(?:^|[^\p{L}\p{M}\p{N}_/#.-])#([\p{L}\p{N}][\p{L}\p{M}\p{N}_-]*)/gu;
 
 export function extractHashtags(text: string): string[] {
@@ -166,129 +165,341 @@ function combinedNeighbors(node: TagNode): Map<string, number> {
   return combined;
 }
 
-function assignClusters(nodes: TagNode[], categories?: readonly TagCategoryInput[]): void {
-  const neighborMaps = new Map(nodes.map((n) => [n.tag, combinedNeighbors(n)]));
-  const nodeMap = new Map(nodes.map((node) => [node.tag, node]));
-  const locked = new Set<string>();
-  const lockedClusterIds = new Set<number>();
-  const seeds: TagNode[] = [];
-  const seedSet = new Set<string>();
-  const sizes: number[] = [];
+const NPMI_THRESHOLD = 0.08;
+const NPMI_SHRINKAGE_KAPPA = 0.5;
+const LOUVAIN_GAMMA = 0.75;
 
-  // 1) 사용자가 지정한 태그 카테고리가 있으면 같은 카테고리 태그를 하나의 이름 있는 군집으로 고정해요.
-  if (categories && categories.length > 0) {
-    let nextCluster = 0;
-    for (const category of categories) {
-      const members = normalizeProvidedTags(category.tags)
-        .map((tag) => nodeMap.get(tag))
-        .filter((node): node is TagNode => Boolean(node && !locked.has(node.tag)));
-      if (members.length === 0) continue;
-      const clusterId = nextCluster++;
-      sizes[clusterId] = members.length;
-      lockedClusterIds.add(clusterId);
-      const hub = [...members].sort((a, b) => b.weight - a.weight)[0];
-      for (const member of members) {
-        member.cluster = clusterId;
-        member.categoryName = category.name;
-        locked.add(member.tag);
-      }
-      if (hub) {
-        seeds.push(hub);
-        seedSet.add(hub.tag);
-      }
+interface WeightedAdjEdge {
+  to: number;
+  w: number;
+}
+
+/**
+ * 군집 내부 BFS 연결성 정제(Leiden 스타일): 서로 단절된 하위 컴포넌트를 자동 분리해
+ * 100% 연결된 군집만 남기면서 사용자 고정 카테고리 앵커는 보존해요.
+ */
+function refineConnectedCommunities(
+  n: number,
+  adj: readonly WeightedAdjEdge[][],
+  comm: Int32Array,
+  lockedAnchor: Int32Array,
+): Int32Array {
+  const membersByComm = new Map<number, number[]>();
+  for (let i = 0; i < n; i += 1) {
+    const c = comm[i];
+    let list = membersByComm.get(c);
+    if (!list) {
+      list = [];
+      membersByComm.set(c, list);
     }
+    list.push(i);
   }
 
-  const uncategorizedConnected = nodes.filter(
-    (node) => !locked.has(node.tag) && (neighborMaps.get(node.tag)?.size ?? 0) > 0,
-  );
-  if (seeds.length === 0 && uncategorizedConnected.length === 0) {
-    nodes.forEach((node, i) => {
-      if (!locked.has(node.tag)) node.cluster = i % CLUSTER_COUNT;
-    });
-    return;
+  const nextComm = new Int32Array(n);
+  const visited = new Uint8Array(n);
+  let nextId = 0;
+
+  // 사용자 고정 카테고리가 속한 군집 ID는 원래 번호를 유지하도록 먼저 매핑해요.
+  const lockedCommIds = new Set<number>();
+  for (let i = 0; i < n; i += 1) {
+    if (lockedAnchor[i] >= 0) lockedCommIds.add(lockedAnchor[i]);
+  }
+  for (const lid of lockedCommIds) {
+    if (lid >= nextId) nextId = lid + 1;
   }
 
-  // 미분류 연결 노드에는 사용자 고정 카테고리와 별개로 자동 군집 슬롯을 배정해 기아를 막아요.
-  const autoCap = Math.max(1, Math.min(CLUSTER_COUNT, Math.ceil(uncategorizedConnected.length / 3)));
-  const autoTarget = uncategorizedConnected.length === 0 ? 0 : Math.min(autoCap, Math.max(2, CLUSTER_COUNT - Math.min(lockedClusterIds.size, 3)));
-  const autoSeeds: TagNode[] = [];
+  for (const [cId, members] of membersByComm.entries()) {
+    const memberSet = new Set(members);
+    const components: number[][] = [];
 
-  for (let c = 0; c < autoTarget; c++) {
-    let best: TagNode | undefined;
-    let bestScore = -Infinity;
-    for (const cand of uncategorizedConnected) {
-      if (seedSet.has(cand.tag)) continue;
-      const candLinks = neighborMaps.get(cand.tag)!;
-      let linkPenalty = 0;
-      for (const seed of autoSeeds) {
-        const direct = candLinks.get(seed.tag) ?? 0;
-        if (direct > 0) {
-          linkPenalty += direct * 12;
-        } else {
-          // 2촌 이웃으로 이미 닿는 후보에도 감점을 주어 서로 다른 연결 요소에 시드를 고르게 배치해요.
-          const seedLinks = neighborMaps.get(seed.tag);
-          if (seedLinks) {
-            for (const nb of candLinks.keys()) {
-              if (seedLinks.has(nb)) {
-                linkPenalty += 3;
-                break;
-              }
-            }
+    for (const start of members) {
+      if (visited[start]) continue;
+      const comp: number[] = [];
+      const queue = [start];
+      visited[start] = 1;
+      for (let h = 0; h < queue.length; h += 1) {
+        const u = queue[h];
+        comp.push(u);
+        for (const edge of adj[u]) {
+          if (!visited[edge.to] && memberSet.has(edge.to)) {
+            visited[edge.to] = 1;
+            queue.push(edge.to);
           }
         }
       }
-      const score = cand.weight / (1 + linkPenalty);
-      if (score > bestScore) {
-        bestScore = score;
-        best = cand;
-      }
+      components.push(comp);
     }
-    if (!best) break;
-    const clusterId = sizes.length;
-    best.cluster = clusterId;
-    sizes[clusterId] = 1;
-    seeds.push(best);
-    autoSeeds.push(best);
-    seedSet.add(best.tag);
-  }
 
-  // 2) 미분류 연결 노드는 사용자 고정 카테고리를 침범하지 않고 자동 군집 간 레이블 전파로 붙어요.
-  const clusterTotal = Math.max(1, sizes.length);
-  for (let pass = 0; pass < 6; pass++) {
-    for (const node of nodes) {
-      if (locked.has(node.tag) || seedSet.has(node.tag)) continue;
-      const nbMap = neighborMaps.get(node.tag);
-      if (!nbMap || nbMap.size === 0) continue;
-      const scores = new Array<number>(clusterTotal).fill(0);
-      for (const [neighborTag, weight] of nbMap) {
-        const nb = nodeMap.get(neighborTag);
-        if (nb && nb.cluster >= 0 && nb.cluster < clusterTotal && !lockedClusterIds.has(nb.cluster)) {
-          scores[nb.cluster] += weight / Math.sqrt(sizes[nb.cluster] || 1);
-        }
+    // 고정 카테고리 앵커가 있는 컴포넌트(들)는 고정 카테고리 번호를 그대로 유지해요.
+    const anchorTarget = members.find((u) => lockedAnchor[u] >= 0);
+    const primaryId = anchorTarget !== undefined ? lockedAnchor[anchorTarget] : cId;
+    let usedPrimary = false;
+    components.sort((a, b) => b.length - a.length || a[0] - b[0]);
+
+    for (const comp of components) {
+      const compAnchor = comp.find((u) => lockedAnchor[u] >= 0);
+      let assigned: number;
+      if (compAnchor !== undefined) {
+        assigned = lockedAnchor[compAnchor];
+        if (assigned === primaryId) usedPrimary = true;
+      } else if (!usedPrimary && anchorTarget === undefined) {
+        assigned = nextId++;
+        usedPrimary = true;
+      } else {
+        assigned = nextId++;
       }
-      let bestCluster = -1;
-      let bestVal = 0;
-      for (let idx = 0; idx < clusterTotal; idx++) {
-        if (scores[idx] > bestVal) {
-          bestVal = scores[idx];
-          bestCluster = idx;
-        }
-      }
-      if (bestCluster >= 0 && bestCluster !== node.cluster) {
-        if (node.cluster >= 0 && node.cluster < clusterTotal) {
-          sizes[node.cluster] = Math.max(0, sizes[node.cluster] - 1);
-        }
-        node.cluster = bestCluster;
-        sizes[bestCluster] = (sizes[bestCluster] ?? 0) + 1;
-      }
+      for (const u of comp) nextComm[u] = assigned;
     }
   }
 
-  // 3) 아직 군집에 배정되지 않은 연결 요소나 고립(0차수) 노드는 기존 실군집에 섞지 않고 전용 슬롯으로 분리해요.
-  const unreachedSlot = sizes.length;
-  for (const node of nodes) {
-    if (node.cluster < 0) node.cluster = unreachedSlot;
+  return nextComm;
+}
+
+/**
+ * NPMI 허브 억제 + 반지도 Leiden-refined 가중 Louvain 모듈성(Q) 최적화로 해시태그 군집을 배정해요.
+ * - 범용 허브 태그(#메모 등)의 우연한 동시 출현 쏠림을 NPMI로 억제해요.
+ * - 사용자가 묶은 카테고리는 고정 앵커로 보존하면서 미분류 연결 태그와 자연스럽게 군집을 구성해요.
+ * - 차수 0인 고립 노드는 기존 실군집에 섞지 않고 전용 슬롯으로 분리해요.
+ */
+function assignClusters(
+  nodes: TagNode[],
+  categories?: readonly TagCategoryInput[],
+  totalItems = 0,
+): void {
+  const n = nodes.length;
+  if (n === 0) return;
+
+  const indexByTag = new Map<string, number>();
+  for (let i = 0; i < n; i += 1) indexByTag.set(nodes[i].tag, i);
+
+  const lockedAnchor = new Int32Array(n).fill(-1);
+  let lockedGroupCount = 0;
+
+  // 1) 사용자가 지정한 태그 카테고리는 고정 앵커 군집으로 보존해요.
+  if (categories && categories.length > 0) {
+    for (const category of categories) {
+      const memberIndices = normalizeProvidedTags(category.tags)
+        .map((tag) => indexByTag.get(tag))
+        .filter((idx): idx is number => idx !== undefined && lockedAnchor[idx] < 0);
+      if (memberIndices.length === 0) continue;
+      const clusterId = lockedGroupCount++;
+      for (const idx of memberIndices) {
+        lockedAnchor[idx] = clusterId;
+        nodes[idx].categoryName = category.name;
+      }
+    }
+  }
+
+  // 2) NPMI(정규화 점별 상호정보량) + 경험 베이즈 수축 가중 인접 리스트를 구성해요.
+  let maxItemFreq = 1;
+  for (let i = 0; i < n; i += 1) {
+    if (nodes[i].items.length > maxItemFreq) maxItemFreq = nodes[i].items.length;
+  }
+  const nEff = Math.max(totalItems, maxItemFreq + 1, 4);
+
+  const adj: WeightedAdjEdge[][] = Array.from({ length: n }, () => []);
+  const degree = new Float64Array(n);
+  let twoM = 0;
+
+  for (let i = 0; i < n; i += 1) {
+    const nodeA = nodes[i];
+    const freqA = Math.max(1, nodeA.items.length);
+    const candidateNeighborTags = new Set<string>([
+      ...nodeA.links.keys(),
+      ...(nodeA.semanticLinks?.keys() ?? []),
+    ]);
+
+    for (const nbTag of candidateNeighborTags) {
+      const j = indexByTag.get(nbTag);
+      if (j === undefined || j <= i) continue;
+      const nodeB = nodes[j];
+      const c = nodeA.links.get(nbTag) ?? 0;
+      const sem = nodeA.semanticLinks?.get(nbTag)?.similarity ?? 0;
+
+      let wCooc = 0;
+      if (c > 0) {
+        const freqB = Math.max(1, nodeB.items.length);
+        const pA = Math.min(0.9999, freqA / nEff);
+        const pB = Math.min(0.9999, freqB / nEff);
+        const pAB = Math.min(0.9999, Math.min(c, freqA, freqB) / nEff);
+        const denom = -Math.log(pAB);
+        const npmi = denom > 1e-9 ? Math.log(pAB / (pA * pB)) / denom : 0;
+
+        if (npmi > NPMI_THRESHOLD) {
+          const e = (npmi - NPMI_THRESHOLD) / (1 - NPMI_THRESHOLD);
+          wCooc =
+            e *
+            (0.65 + 0.35 * e) *
+            (1 + Math.log(c)) *
+            (c / (c + NPMI_SHRINKAGE_KAPPA)) *
+            2.2;
+        } else if (totalItems > 0 && totalItems <= 5) {
+          // 아주 작은 그래프(문서 5건 이하)에서는 NPMI 표본 천장 왜곡을 완화해 실제 동시 출현을 살려요.
+          wCooc = 0.45 * (1 + Math.log(c));
+        }
+      }
+
+      const w = wCooc + 1.45 * sem;
+      if (!Number.isFinite(w) || w <= 1e-6) continue;
+      adj[i].push({ to: j, w });
+      adj[j].push({ to: i, w });
+      degree[i] += w;
+      degree[j] += w;
+      twoM += 2 * w;
+    }
+  }
+
+  // 연결된 간선이 전혀 없는 경우: 고정 카테고리 외 고립 노드는 전용 슬롯으로 배치해요.
+  if (twoM <= 1e-9) {
+    const fallbackSlot = lockedGroupCount;
+    for (let i = 0; i < n; i += 1) {
+      nodes[i].cluster = lockedAnchor[i] >= 0 ? lockedAnchor[i] : fallbackSlot;
+    }
+    return;
+  }
+
+  // 3) 다단계 반지도 가중 Louvain + Leiden-style 연결성 정제
+  let curN = n;
+  let curAdj = adj;
+  let curDeg = degree;
+  let curLocked = new Int32Array(lockedAnchor);
+  const nodeToSuper = new Int32Array(n);
+  for (let i = 0; i < n; i += 1) nodeToSuper[i] = i;
+
+  for (let level = 0; level < 6; level += 1) {
+    const comm = new Int32Array(curN);
+    const commTot = new Float64Array(curN + lockedGroupCount);
+    const commAnchor = new Int32Array(curN + lockedGroupCount).fill(-1);
+    let nextFreeComm = lockedGroupCount;
+
+    for (let u = 0; u < curN; u += 1) {
+      const c = curLocked[u] >= 0 ? curLocked[u] : nextFreeComm++;
+      comm[u] = c;
+      commTot[c] += curDeg[u];
+      if (curLocked[u] >= 0) commAnchor[c] = curLocked[u];
+    }
+
+    let movedAny = false;
+    const neighborWeightByComm = new Map<number, number>();
+
+    for (let pass = 0; pass < 12; pass += 1) {
+      let movedInPass = false;
+      for (let u = 0; u < curN; u += 1) {
+        if (curLocked[u] >= 0 || curDeg[u] <= 0) continue;
+        const origComm = comm[u];
+        const ku = curDeg[u];
+
+        neighborWeightByComm.clear();
+        for (const edge of curAdj[u]) {
+          const nbComm = comm[edge.to];
+          neighborWeightByComm.set(nbComm, (neighborWeightByComm.get(nbComm) ?? 0) + edge.w);
+        }
+
+        commTot[origComm] -= ku;
+        const kiOrig = neighborWeightByComm.get(origComm) ?? 0;
+        const baseScore = kiOrig - LOUVAIN_GAMMA * ((ku * commTot[origComm]) / twoM);
+
+        let bestComm = origComm;
+        let bestGain = 1e-9;
+
+        for (const [candComm, kIn] of neighborWeightByComm.entries()) {
+          if (candComm === origComm) continue;
+          const gain = kIn - LOUVAIN_GAMMA * ((ku * commTot[candComm]) / twoM) - baseScore;
+          if (gain > bestGain + 1e-12 || (Math.abs(gain - bestGain) <= 1e-12 && candComm < bestComm && gain > 1e-9)) {
+            bestGain = gain;
+            bestComm = candComm;
+          }
+        }
+
+        comm[u] = bestComm;
+        commTot[bestComm] += ku;
+        if (bestComm !== origComm) {
+          movedInPass = true;
+          movedAny = true;
+        }
+      }
+      if (!movedInPass) break;
+    }
+
+    // Leiden 스타일 연결성 정제: 군집 내 단절 컴포넌트를 분리해 100% 연결 군집을 보장해요.
+    const refined = refineConnectedCommunities(curN, curAdj, comm, curLocked);
+
+    // 압축된 슈퍼노드 ID 매핑
+    const uniqueComms = new Map<number, number>();
+    let superCount = 0;
+    for (let u = 0; u < curN; u += 1) {
+      const c = refined[u];
+      if (!uniqueComms.has(c)) uniqueComms.set(c, superCount++);
+    }
+
+    for (let orig = 0; orig < n; orig += 1) {
+      nodeToSuper[orig] = uniqueComms.get(refined[nodeToSuper[orig]])!;
+    }
+
+    if (!movedAny || superCount >= curN) break;
+
+    // Phase 2: 슈퍼노드 그래프 집계 (서로 다른 고정 카테고리 앵커는 절대 병합되지 않아요)
+    const nextLocked = new Int32Array(superCount).fill(-1);
+    const nextDeg = new Float64Array(superCount);
+    const superEdgeMaps: Map<number, number>[] = Array.from({ length: superCount }, () => new Map());
+
+    for (let u = 0; u < curN; u += 1) {
+      const su = uniqueComms.get(refined[u])!;
+      if (curLocked[u] >= 0) nextLocked[su] = curLocked[u];
+      nextDeg[su] += curDeg[u];
+      for (const edge of curAdj[u]) {
+        const sv = uniqueComms.get(refined[edge.to])!;
+        if (su === sv) continue;
+        superEdgeMaps[su].set(sv, (superEdgeMaps[su].get(sv) ?? 0) + edge.w);
+      }
+    }
+
+    const nextAdj: WeightedAdjEdge[][] = Array.from({ length: superCount }, (_, su) =>
+      [...superEdgeMaps[su].entries()].map(([to, w]) => ({ to, w })),
+    );
+
+    curN = superCount;
+    curAdj = nextAdj;
+    curDeg = nextDeg;
+    curLocked = nextLocked;
+  }
+
+  // 4) 최종 연결성 보증 및 안정적 군집 번호 재부여 (고정 카테고리 우선 -> 크기순, 고립 노드 분리)
+  const finalRefined = refineConnectedCommunities(n, adj, nodeToSuper, lockedAnchor);
+  const groupMembers = new Map<number, number[]>();
+  const isolatedIndices: number[] = [];
+
+  for (let i = 0; i < n; i += 1) {
+    if (lockedAnchor[i] < 0 && degree[i] <= 1e-9) {
+      isolatedIndices.push(i);
+      continue;
+    }
+    const c = finalRefined[i];
+    let list = groupMembers.get(c);
+    if (!list) {
+      list = [];
+      groupMembers.set(c, list);
+    }
+    list.push(i);
+  }
+
+  const orderedGroups = [...groupMembers.values()].sort((a, b) => {
+    const aLock = a.find((i) => lockedAnchor[i] >= 0);
+    const bLock = b.find((i) => lockedAnchor[i] >= 0);
+    if (aLock !== undefined && bLock !== undefined) return lockedAnchor[aLock] - lockedAnchor[bLock];
+    if (aLock !== undefined) return -1;
+    if (bLock !== undefined) return 1;
+    return b.length - a.length || a[0] - b[0];
+  });
+
+  let nextClusterId = 0;
+  for (const members of orderedGroups) {
+    const cid = nextClusterId++;
+    for (const idx of members) nodes[idx].cluster = cid;
+  }
+  const isolatedSlot = nextClusterId;
+  for (const idx of isolatedIndices) {
+    nodes[idx].cluster = isolatedSlot;
   }
 }
 
@@ -347,7 +558,7 @@ export function buildHashtagGraph(
       (b.semanticLinks?.size ?? 0) - (a.semanticLinks?.size ?? 0) ||
       a.tag.localeCompare(b.tag, 'ko'),
   );
-  assignClusters(sorted, options?.categories);
+  assignClusters(sorted, options?.categories, items.length);
   return sorted;
 }
 

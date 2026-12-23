@@ -107,12 +107,18 @@ export function buildUnigramIndex(tokenizerJsonText: string): UnigramVocabIndex 
   return { pieces, maxPieceLen };
 }
 
+const UNIGRAM_PUNCT_PAD_RE = /([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])/g;
+
 /**
  * Unigram Viterbi DP로 문장을 가장 확률이 높은 서브워드 ID 목록으로 나눠요.
  * 특수 토큰과 공백 마커(`id <= 4`)는 제외해 의미 있는 토큰만 남겨요.
  */
 export function tokenizeUnigram(text: string, index: UnigramVocabIndex): number[] {
-  const cleaned = text.normalize('NFKC').trim().replace(/\s+/g, '▁');
+  const cleaned = text
+    .normalize('NFKC')
+    .replace(UNIGRAM_PUNCT_PAD_RE, ' $1 ')
+    .trim()
+    .replace(/\s+/g, '▁');
   if (!cleaned) return [];
 
   const norm = `▁${cleaned}`;
@@ -236,9 +242,9 @@ export function blendTagAndContextVectors(
 }
 
 /**
- * 정적 임베딩(Model2Vec 등)의 공통 평균 방향(이방성)을 완만하게 제거해
- * 무관한 한국어 태그 간 기저 코사인 유사도를 낮추고 진짜 의미 이웃을 선명하게 해요.
- * 표본이 적은 경우(6개 미만)에는 왜곡을 막기 위해 원형 벡터를 그대로 돌려줘요.
+ * 정적 임베딩(Model2Vec 등)의 공통 평균 방향과 상위 주성분 편향(Adaptive ABTT Top-2)을
+ * 제로할당 거듭제곱 반복(power iteration)으로 제거해 무관한 태그 간 이방성 기저 유사도를 낮춰요.
+ * 표본이 적은 경우(minCount 미만)에는 왜곡을 막기 위해 원형 벡터를 그대로 돌려줘요.
  */
 export function centerAndNormalizeVectors(
   vectors: ReadonlyMap<string, Float32Array>,
@@ -257,42 +263,118 @@ export function centerAndNormalizeVectors(
   }
   if (dim === 0) return new Map(vectors);
 
-  const mean = new Float32Array(dim);
-  let validCount = 0;
-  for (const vec of vectors.values()) {
-    if (vec.length !== dim) continue;
-    for (let d = 0; d < dim; d++) {
-      mean[d] += vec[d];
+  const validKeys: string[] = [];
+  const validVecs: Float32Array[] = [];
+  for (const [key, vec] of vectors.entries()) {
+    if (vec.length === dim) {
+      validKeys.push(key);
+      validVecs.push(vec);
     }
-    validCount += 1;
   }
-  if (validCount < minCount) {
+  const m = validVecs.length;
+  if (m < minCount) {
     return new Map(vectors);
   }
-  for (let d = 0; d < dim; d++) {
-    mean[d] /= validCount;
+
+  const mean = new Float32Array(dim);
+  for (let i = 0; i < m; i += 1) {
+    const vec = validVecs[i];
+    for (let d = 0; d < dim; d += 1) {
+      mean[d] += vec[d];
+    }
+  }
+  const invM = 1 / m;
+  for (let d = 0; d < dim; d += 1) {
+    mean[d] *= invM;
   }
 
+  // 소규모(m < 9)는 완만한 평균 중심화, 중·대규모(m >= 9 / 14)는 Adaptive ABTT Top-1/Top-2 PC 제거를 적용해요.
+  const effPcs = m >= 14 ? 2 : m >= 9 ? 1 : 0;
   const s = Math.max(0, Math.min(1, shrinkage));
+  const flat = new Float32Array(m * dim);
+  for (let i = 0; i < m; i += 1) {
+    const vec = validVecs[i];
+    const base = i * dim;
+    for (let d = 0; d < dim; d += 1) {
+      flat[base + d] = vec[d] - s * mean[d];
+    }
+  }
+
+  if (effPcs > 0) {
+    const pcs: Float32Array[] = [];
+    const u = new Float32Array(dim);
+    const next = new Float32Array(dim);
+    const proj = new Float32Array(m);
+    const pcShrink = m / (m + 10);
+
+    for (let r = 0; r < effPcs; r += 1) {
+      let normSq = 0;
+      for (let d = 0; d < dim; d += 1) {
+        const val = Math.sin((d + 1) * (r + 1.37));
+        u[d] = val;
+        normSq += val * val;
+      }
+      if (normSq <= 1e-12) break;
+      let invNorm = 1 / Math.sqrt(normSq);
+      for (let d = 0; d < dim; d += 1) u[d] *= invNorm;
+
+      for (let iter = 0; iter < 15; iter += 1) {
+        next.fill(0);
+        for (let i = 0; i < m; i += 1) {
+          const base = i * dim;
+          let dot = 0;
+          for (let d = 0; d < dim; d += 1) dot += flat[base + d] * u[d];
+          proj[i] = dot;
+        }
+        for (let i = 0; i < m; i += 1) {
+          const p = proj[i];
+          const base = i * dim;
+          for (let d = 0; d < dim; d += 1) next[d] += p * flat[base + d];
+        }
+        for (const prevPc of pcs) {
+          let overlap = 0;
+          for (let d = 0; d < dim; d += 1) overlap += next[d] * prevPc[d];
+          for (let d = 0; d < dim; d += 1) next[d] -= overlap * prevPc[d];
+        }
+        let nSq = 0;
+        for (let d = 0; d < dim; d += 1) nSq += next[d] * next[d];
+        if (nSq <= 1e-12) {
+          normSq = 0;
+          break;
+        }
+        invNorm = 1 / Math.sqrt(nSq);
+        for (let d = 0; d < dim; d += 1) u[d] = next[d] * invNorm;
+        normSq = nSq;
+      }
+
+      if (normSq <= 1e-12) break;
+      const pc = new Float32Array(u);
+      pcs.push(pc);
+      for (let i = 0; i < m; i += 1) {
+        const base = i * dim;
+        let dot = 0;
+        for (let d = 0; d < dim; d += 1) dot += flat[base + d] * pc[d];
+        const remove = pcShrink * dot;
+        for (let d = 0; d < dim; d += 1) flat[base + d] -= remove * pc[d];
+      }
+    }
+  }
+
   const out = new Map<string, Float32Array>();
   for (const [key, vec] of vectors.entries()) {
-    if (vec.length !== dim) {
-      out.set(key, vec);
-      continue;
-    }
-    const centered = new Float32Array(dim);
-    for (let d = 0; d < dim; d++) {
-      centered[d] = vec[d] - s * mean[d];
-    }
-    out.set(key, l2NormalizeVector(centered) ?? vec);
+    if (vec.length !== dim) out.set(key, vec);
+  }
+  for (let i = 0; i < m; i += 1) {
+    const centered = flat.slice(i * dim, (i + 1) * dim);
+    out.set(validKeys[i], l2NormalizeVector(centered) ?? validVecs[i]);
   }
   return out;
 }
 
-/** 보정된 임베딩 코사인 유사도를 그래프/추천 임계치 기준 `[0, 0.98]` 점수로 정규화해요. */
+/** 보정된 임베딩 코사인 유사도를 평탄 클램핑 없이 단조 지수 포화 곡선(`[0, 0.98]`)으로 정규화해요. */
 export function calibrateEmbeddingCosine(rawCos: number): number {
-  if (rawCos < 0.2) return 0;
-  return Math.min(0.98, 0.55 + ((rawCos - 0.2) / 0.5) * 0.43);
+  if (!Number.isFinite(rawCos) || rawCos < 0.16) return 0;
+  return 0.55 + 0.43 * (1 - Math.exp(-3.4 * (rawCos - 0.16)));
 }
 
 // ---------- 기본 내장 한국어/영어 유의어 · 형태소 유사도 ----------
@@ -384,6 +466,13 @@ function cleanTagWord(tag: string): string {
 }
 
 function jamoDiceSimilarity(a: string, b: string): number {
+  const minLen = Math.min(a.length, b.length);
+  const maxLen = Math.max(a.length, b.length);
+  if (minLen <= 1) return 0;
+  // 첫 글자만 같은 2음절 한자어/서브워드 함정(적금/적도, 치과/치킨)과 짧은 길이 불균형 오연결을 차단해요.
+  if (a.length === 2 && b.length === 2 && a[0] === b[0] && a[1] !== b[1]) return 0;
+  if (minLen <= 2 && maxLen - minLen > 2) return 0;
+
   const nfdA = a.normalize('NFD');
   const nfdB = b.normalize('NFD');
   if (nfdA.length < 4 || nfdB.length < 4) return 0;
@@ -407,7 +496,7 @@ function jamoDiceSimilarity(a: string, b: string): number {
   }
   const dice = (2 * overlap) / (bigramsA.length + (nfdB.length - 1));
   // 2글자 이하 짧은 단어와 앞글자가 다른 단어(예: 로그 vs 블로그)는 우연한 자모 겹침을 엄격히 차단해요.
-  const minDice = Math.min(a.length, b.length) <= 2 && a[0] !== b[0] ? 0.78 : 0.48;
+  const minDice = minLen <= 2 && a[0] !== b[0] ? 0.78 : 0.48;
   if (dice < minDice) return 0;
   return Math.min(0.8, dice * 1.05);
 }
@@ -631,11 +720,43 @@ export function computeSemanticLinks(
   const maxNeighborsPerNode = options?.maxNeighborsPerNode ?? autoMaxNeighbors;
   const candidates: SemanticTagLink[] = [];
 
+  // O(N) 사전 인덱싱으로 O(N^2) 루프 안의 유의어 그룹 반복 스캔과 NFD 재할당 병목을 제거해요.
+  const tagWords = allTags.map((tag) => cleanTagWord(tag));
+  const exactGroupMask = new Int32Array(allTags.length);
+  const stemGroupMask = new Int32Array(allTags.length);
+  for (let i = 0; i < allTags.length; i += 1) {
+    const word = tagWords[i];
+    if (!word) continue;
+    const exactGroups = GROUP_INDEX_BY_WORD.get(word);
+    if (exactGroups) {
+      let mask = 0;
+      for (const g of exactGroups) {
+        if (g < 31) mask |= 1 << g;
+      }
+      exactGroupMask[i] = mask;
+    }
+    let sMask = 0;
+    for (let gIdx = 0; gIdx < SYNONYM_GROUPS.length && gIdx < 31; gIdx += 1) {
+      const group = SYNONYM_GROUPS[gIdx];
+      if (
+        group.some(
+          (kw) => kw.length >= 2 && (word === kw || word.startsWith(kw) || (kw.length >= 3 && word.includes(kw))),
+        )
+      ) {
+        sMask |= 1 << gIdx;
+      }
+    }
+    stemGroupMask[i] = sMask;
+  }
+
   for (let i = 0; i < allTags.length; i++) {
+    const a = allTags[i];
+    const wordA = tagWords[i];
+    const nbA = coNeighbors.get(a);
+    const vecA = calibratedVectors?.get(a);
     for (let j = i + 1; j < allTags.length; j++) {
-      const a = allTags[i];
       const b = allTags[j];
-      const nbA = coNeighbors.get(a);
+      const wordB = tagWords[j];
       const nbB = coNeighbors.get(b);
 
       if (sameCategoryPairs.has(`${a}:${b}`)) {
@@ -661,13 +782,43 @@ export function computeSemanticLinks(
       }
 
       let modelSim = 0;
-      const vecA = calibratedVectors?.get(a);
       const vecB = calibratedVectors?.get(b);
       if (vecA && vecB) {
         modelSim = calibrateEmbeddingCosine(cosineSimilarity(vecA, vecB));
       }
 
-      const lexicalSim = computeLexicalSimilarity(a, b);
+      // 사전 계산된 비트마스크로 O(1) 유의어·어근 판정 수행
+      let lexicalSim = 0;
+      if ((exactGroupMask[i] & exactGroupMask[j]) !== 0) {
+        lexicalSim = 0.86;
+      } else {
+        if ((stemGroupMask[i] & stemGroupMask[j]) !== 0) lexicalSim = 0.74;
+        const shorter = wordA.length <= wordB.length ? wordA : wordB;
+        const longer = wordA.length <= wordB.length ? wordB : wordA;
+        if (
+          shorter.length >= 2 &&
+          (longer.startsWith(shorter) || (shorter.length >= 3 && longer.endsWith(shorter)))
+        ) {
+          lexicalSim = Math.max(lexicalSim, 0.78);
+        }
+        // 임베딩 벡터가 모두 있으면 느린 2-gram 자모 Dice를 생략하고, 없을 때만 자모 폴백을 실행해요.
+        if (lexicalSim < 0.86 && !(vecA && vecB)) {
+          lexicalSim = Math.max(lexicalSim, jamoDiceSimilarity(wordA, wordB));
+        }
+      }
+
+      // 임베딩 단독 2음절 동일 첫글자 서브워드 함정(적금/적도, 치과/치킨)을 감쇠 차단해요.
+      if (
+        modelSim > 0 &&
+        lexicalSim === 0 &&
+        wordA.length === 2 &&
+        wordB.length === 2 &&
+        wordA[0] === wordB[0] &&
+        wordA[1] !== wordB[1]
+      ) {
+        modelSim *= 0.55;
+      }
+
       const contextSim = computeCoNeighborJaccard(nbA, nbB);
 
       if (modelSim >= minSimilarity && modelSim >= lexicalSim * 0.95) {
