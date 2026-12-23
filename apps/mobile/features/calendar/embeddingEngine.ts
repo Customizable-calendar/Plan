@@ -42,6 +42,12 @@ const listeners = new Set<() => void>();
 let cachedVocab: UnigramVocabIndex | null = null;
 const cachedPureTagVectors = new Map<string, Float32Array>();
 const cachedVectors = new Map<string, Float32Array>();
+const cachedDocumentEmbeddings = new Map<string, LocalDocumentEmbedding>();
+
+export type LocalDocumentEmbedding = {
+  vec: Float32Array;
+  tokenIds: number[];
+};
 
 function publish(next: Partial<LocalEmbeddingState>): void {
   storeState = { ...storeState, ...next };
@@ -52,6 +58,17 @@ function clearVectorCache(): void {
   cachedVocab = null;
   cachedPureTagVectors.clear();
   cachedVectors.clear();
+  cachedDocumentEmbeddings.clear();
+}
+
+function quickContentFingerprint(text: string): string {
+  let h = 2166136261;
+  const limit = Math.min(text.length, 2400);
+  for (let i = 0; i < limit; i += 1) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return `${text.length}:${h >>> 0}`;
 }
 
 export async function refreshEmbeddingModelState(): Promise<void> {
@@ -199,6 +216,125 @@ export async function embedTagsWithLocalModel(
   }
 
   return out;
+}
+
+/**
+ * 긴 세션 문서(제목 2배 강조 + 정리된 본문)를 로컬 INT8 임베딩 모델로 벡터화해요.
+ * - 저메모리 flat TypedArray Unigram 인덱스를 공유하고, 토큰 ID도 함께 반환해 추가 토크나이징 없이 재사용해요.
+ * - Model2Vec 자체가 내장한 Zipf 토큰 스케일(`weights`)을 그대로 쓰며 ABTT Top-2는 적용하지 않아요.
+ */
+export async function embedDocumentsWithLocalModel(
+  docs: readonly { id: string; title: string; body: string }[],
+): Promise<Map<string, LocalDocumentEmbedding> | null> {
+  if (docs.length === 0) return new Map();
+  if (!(await isEmbeddingModelDownloaded())) return null;
+
+  if (!cachedVocab) {
+    const tokText = await readEmbeddingTokenizerText();
+    if (!tokText) return null;
+    cachedVocab = buildUnigramIndex(tokText);
+  }
+
+  const out = new Map<string, LocalDocumentEmbedding>();
+  const pending: { id: string; cacheKey: string; tokenIds: number[] }[] = [];
+  const neededIds = new Set<number>();
+
+  for (const doc of docs) {
+    const title = doc.title.trim();
+    const body = doc.body.trim().slice(0, 1400);
+    const combined = title ? `${title} ${title} ${body}`.trim() : body;
+    const cacheKey = `${doc.id}::${quickContentFingerprint(combined)}`;
+    const hit = cachedDocumentEmbeddings.get(cacheKey);
+    if (hit) {
+      out.set(doc.id, hit);
+      continue;
+    }
+    const tokenIds = combined ? tokenizeUnigram(combined, cachedVocab) : [];
+    for (const tid of tokenIds) neededIds.add(tid);
+    pending.push({ id: doc.id, cacheKey, tokenIds });
+  }
+
+  if (pending.length === 0) return out;
+
+  const rowMap =
+    neededIds.size > 0
+      ? await readEmbeddingRows([...neededIds])
+      : new Map<number, { scale: number; values: Int8Array }>();
+  if (!rowMap) return null;
+
+  let dim = 256;
+  for (const row of rowMap.values()) {
+    dim = row.values.length;
+    break;
+  }
+
+  for (const item of pending) {
+    const rows: { scale: number; values: Int8Array }[] = [];
+    for (const tid of item.tokenIds) {
+      const row = rowMap.get(tid);
+      if (row) rows.push(row);
+    }
+    if (rows.length === 0) continue;
+    const vec = poolQuantizedRows(rows, dim);
+    const entry: LocalDocumentEmbedding = { vec, tokenIds: item.tokenIds };
+    cachedDocumentEmbeddings.set(item.cacheKey, entry);
+    out.set(item.id, entry);
+  }
+
+  return out;
+}
+
+/**
+ * 로컬 임베딩 모델이 설치된 경우에만 세션 문서 벡터를 비동기 계산·캐싱하고,
+ * 미설치 상태에서는 즉시 `null`을 반환해 Tier-0(0 MB BM25)으로 매끄럽게 폴백해요.
+ */
+export function useLocalDocumentEmbeddings(
+  docs: readonly { id: string; title: string; body: string }[],
+): {
+  embeddings: Map<string, LocalDocumentEmbedding> | null;
+  loading: boolean;
+  downloaded: boolean;
+} {
+  const embeddingModel = useLocalEmbeddingModel();
+  const [resolved, setResolved] = useState<{
+    signature: string;
+    embeddings: Map<string, LocalDocumentEmbedding> | null;
+  }>({ signature: '', embeddings: null });
+
+  const signature = useMemo(
+    () =>
+      docs
+        .map((d) => `${d.id}:${quickContentFingerprint(`${d.title}\n${d.body.slice(0, 1400)}`)}`)
+        .join('|'),
+    [docs],
+  );
+
+  useEffect(() => {
+    if (!embeddingModel.downloaded || docs.length === 0) {
+      return;
+    }
+    let active = true;
+    void embedDocumentsWithLocalModel(docs).then(
+      (result) => {
+        if (!active) return;
+        setResolved({ signature, embeddings: result });
+      },
+      () => {
+        if (!active) return;
+        setResolved({ signature, embeddings: null });
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [docs, embeddingModel.downloaded, signature]);
+
+  const active = embeddingModel.downloaded && docs.length > 0;
+  return {
+    embeddings: active && resolved.signature === signature ? resolved.embeddings : null,
+    loading: active && resolved.signature !== signature,
+    downloaded: embeddingModel.downloaded,
+  };
 }
 
 /**

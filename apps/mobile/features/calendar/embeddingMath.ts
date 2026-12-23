@@ -10,9 +10,18 @@ export type SafetensorsLayout = {
   dim: number;
 };
 
+/**
+ * 500k+ Unigram 어휘를 JS `Map`(132MB+ 힙) 대신 flat UTF-8 바이트 버퍼와
+ * 오픈-어드레싱 FNV-1a TypedArray 해시 테이블(~15MB)로 보관해 모바일 OOM을 방지해요.
+ */
 export type UnigramVocabIndex = {
-  pieces: Map<string, { id: number; score: number }>;
+  vocabSize: number;
   maxPieceLen: number;
+  bytes: Uint8Array;
+  offsets: Uint32Array;
+  scores: Float64Array;
+  slots: Int32Array;
+  mask: number;
 };
 
 export type SemanticLinkReason = 'embedding' | 'synonym' | 'context' | 'category';
@@ -79,10 +88,371 @@ export function parseSafetensorsHeader(buffer: ArrayBuffer): SafetensorsLayout {
   };
 }
 
+const FNV_OFFSET_BASIS = 2166136261;
+const FNV_PRIME = 16777619;
+
+function hashBytesFnv1a(buf: Uint8Array, start: number, end: number): number {
+  let h = FNV_OFFSET_BASIS;
+  for (let i = start; i < end; i += 1) {
+    h ^= buf[i];
+    h = Math.imul(h, FNV_PRIME);
+  }
+  return h >>> 0;
+}
+
+function bytesEqualSlice(
+  a: Uint8Array,
+  aStart: number,
+  aEnd: number,
+  b: Uint8Array,
+  bStart: number,
+  bEnd: number,
+): boolean {
+  const len = aEnd - aStart;
+  if (len !== bEnd - bStart) return false;
+  for (let i = 0; i < len; i += 1) {
+    if (a[aStart + i] !== b[bStart + i]) return false;
+  }
+  return true;
+}
+
+/** 단일 UTF-16 코드포인트를 UTF-8 바이트로 버퍼에 쓰고 다음 쓰기 위치를 반환해요. */
+function writeCodePointUtf8(cp: number, out: Uint8Array, pos: number): number {
+  if (cp <= 0x7f) {
+    out[pos] = cp;
+    return pos + 1;
+  }
+  if (cp <= 0x7ff) {
+    out[pos] = 0xc0 | (cp >> 6);
+    out[pos + 1] = 0x80 | (cp & 0x3f);
+    return pos + 2;
+  }
+  if (cp <= 0xffff) {
+    out[pos] = 0xe0 | (cp >> 12);
+    out[pos + 1] = 0x80 | ((cp >> 6) & 0x3f);
+    out[pos + 2] = 0x80 | (cp & 0x3f);
+    return pos + 3;
+  }
+  out[pos] = 0xf0 | (cp >> 18);
+  out[pos + 1] = 0x80 | ((cp >> 12) & 0x3f);
+  out[pos + 2] = 0x80 | ((cp >> 6) & 0x3f);
+  out[pos + 3] = 0x80 | (cp & 0x3f);
+  return pos + 4;
+}
+
+function encodeStringToUtf8WithOffsets(text: string): {
+  bytes: Uint8Array;
+  charToByte: Int32Array;
+} {
+  const n = text.length;
+  const bytes = new Uint8Array(n * 3 + 4);
+  const charToByte = new Int32Array(n + 1);
+  let bytePos = 0;
+  for (let i = 0; i < n; i += 1) {
+    charToByte[i] = bytePos;
+    const code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < n) {
+      const low = text.charCodeAt(i + 1);
+      if (low >= 0xdc00 && low <= 0xdfff) {
+        const cp = ((code - 0xd800) << 10) + (low - 0xdc00) + 0x10000;
+        bytePos = writeCodePointUtf8(cp, bytes, bytePos);
+        i += 1;
+        charToByte[i] = bytePos;
+        continue;
+      }
+    }
+    bytePos = writeCodePointUtf8(code, bytes, bytePos);
+  }
+  charToByte[n] = bytePos;
+  return { bytes: bytes.subarray(0, bytePos), charToByte };
+}
+
+function parseHex4(text: string, pos: number): number {
+  let val = 0;
+  for (let k = 0; k < 4; k += 1) {
+    const ch = text.charCodeAt(pos + k);
+    val <<= 4;
+    if (ch >= 48 && ch <= 57) val |= ch - 48;
+    else if (ch >= 65 && ch <= 70) val |= ch - 55;
+    else if (ch >= 97 && ch <= 102) val |= ch - 87;
+    else return -1;
+  }
+  return val;
+}
+
+function finalizeCompactUnigramIndex(
+  vocabSize: number,
+  maxPieceLen: number,
+  rawBytes: Uint8Array,
+  byteLen: number,
+  rawOffsets: Uint32Array,
+  rawScores: Float64Array,
+): UnigramVocabIndex {
+  const bytes =
+    rawBytes.byteLength > byteLen + 65536 ? rawBytes.slice(0, byteLen) : rawBytes.subarray(0, byteLen);
+  const offsets =
+    rawOffsets.length > vocabSize + 4096
+      ? rawOffsets.slice(0, vocabSize + 1)
+      : rawOffsets.subarray(0, vocabSize + 1);
+  const scores =
+    rawScores.length > vocabSize + 4096
+      ? rawScores.slice(0, vocabSize)
+      : rawScores.subarray(0, vocabSize);
+
+  let cap = 16;
+  const minCap = Math.max(16, Math.ceil(vocabSize * 1.5));
+  while (cap < minCap) cap <<= 1;
+  const mask = cap - 1;
+  const slots = new Int32Array(cap).fill(-1);
+
+  for (let id = 0; id < vocabSize; id += 1) {
+    const start = offsets[id];
+    const end = offsets[id + 1];
+    if (end <= start && id > 0) continue;
+    let slot = hashBytesFnv1a(bytes, start, end) & mask;
+    while (true) {
+      const existing = slots[slot];
+      if (existing === -1) {
+        slots[slot] = id;
+        break;
+      }
+      if (bytesEqualSlice(bytes, offsets[existing], offsets[existing + 1], bytes, start, end)) {
+        // 중복 piece가 있을 때 기존 Map.set과 동일하게 나중 ID가 우선해요.
+        slots[slot] = id;
+        break;
+      }
+      slot = (slot + 1) & mask;
+    }
+  }
+
+  return {
+    vocabSize,
+    maxPieceLen,
+    bytes,
+    offsets,
+    scores,
+    slots,
+    mask,
+  };
+}
+
 /**
- * Hugging Face `tokenizer.json`의 SentencePiece Unigram vocab(`[piece, score][]`)을 색인해요.
+ * 대용량 `tokenizer.json`(50만+ 어휘)에서 `JSON.parse` 중간 배열/객체 폭증 없이
+ * `"model": { ... "vocab": [[piece, score], ...] }` 구간을 스트리밍 스캔해 flat TypedArray로 적재해요.
+ */
+function tryBuildUnigramIndexStreaming(text: string): UnigramVocabIndex | null {
+  const len = text.length;
+  // 문자열 리터럴을 건너뛰며 최상위/중첩 `"model"` 안의 `"vocab"` 배열 시작 `[`을 찾아요.
+  let pos = 0;
+  let inModel = false;
+  let modelDepth = -1;
+  let depth = 0;
+  let vocabArrayStart = -1;
+
+  while (pos < len) {
+    const ch = text.charCodeAt(pos);
+    if (ch === 34) {
+      // '"'
+      const strStart = pos + 1;
+      pos += 1;
+      while (pos < len) {
+        const c = text.charCodeAt(pos);
+        if (c === 92) {
+          pos += 2;
+          continue;
+        }
+        if (c === 34) break;
+        pos += 1;
+      }
+      const strEnd = pos;
+      pos += 1;
+      // 키인지 확인하기 위해 공백 뒤 ':' 검사
+      let look = pos;
+      while (look < len && text.charCodeAt(look) <= 32) look += 1;
+      if (look < len && text.charCodeAt(look) === 58) {
+        const keyLen = strEnd - strStart;
+        if (keyLen === 5 && text.startsWith('model', strStart)) {
+          let valPos = look + 1;
+          while (valPos < len && text.charCodeAt(valPos) <= 32) valPos += 1;
+          if (valPos < len && text.charCodeAt(valPos) === 123) {
+            inModel = true;
+            modelDepth = depth + 1;
+          }
+        } else if (inModel && depth === modelDepth && keyLen === 5 && text.startsWith('vocab', strStart)) {
+          let valPos = look + 1;
+          while (valPos < len && text.charCodeAt(valPos) <= 32) valPos += 1;
+          if (valPos < len && text.charCodeAt(valPos) === 91) {
+            vocabArrayStart = valPos + 1;
+            break;
+          }
+        }
+      }
+      continue;
+    }
+    if (ch === 123 || ch === 91) {
+      depth += 1;
+    } else if (ch === 125 || ch === 93) {
+      if (inModel && depth === modelDepth) {
+        inModel = false;
+        modelDepth = -1;
+      }
+      depth -= 1;
+    }
+    pos += 1;
+  }
+
+  if (vocabArrayStart < 0) return null;
+
+  let byteCap = Math.max(4096, Math.min(12 * 1024 * 1024, Math.floor(len * 0.42)));
+  let entryCap = Math.max(256, Math.min(600_000, Math.floor(len / 28)));
+  let rawBytes = new Uint8Array(byteCap);
+  let rawOffsets = new Uint32Array(entryCap + 1);
+  let rawScores = new Float64Array(entryCap);
+  let byteLen = 0;
+  let vocabSize = 0;
+  let maxPieceLen = 1;
+
+  const ensureBytes = (extra: number) => {
+    if (byteLen + extra <= byteCap) return;
+    while (byteCap < byteLen + extra) byteCap *= 2;
+    const grown = new Uint8Array(byteCap);
+    grown.set(rawBytes.subarray(0, byteLen));
+    rawBytes = grown;
+  };
+  const ensureEntry = () => {
+    if (vocabSize < entryCap) return;
+    entryCap *= 2;
+    const nextOff = new Uint32Array(entryCap + 1);
+    nextOff.set(rawOffsets.subarray(0, vocabSize + 1));
+    rawOffsets = nextOff;
+    const nextScores = new Float64Array(entryCap);
+    nextScores.set(rawScores.subarray(0, vocabSize));
+    rawScores = nextScores;
+  };
+
+  let p = vocabArrayStart;
+  while (p < len) {
+    while (p < len && (text.charCodeAt(p) <= 32 || text.charCodeAt(p) === 44)) p += 1;
+    if (p >= len) return null;
+    if (text.charCodeAt(p) === 93) {
+      // ']' vocab 배열 끝
+      rawOffsets[vocabSize] = byteLen;
+      return finalizeCompactUnigramIndex(
+        vocabSize,
+        maxPieceLen,
+        rawBytes,
+        byteLen,
+        rawOffsets,
+        rawScores,
+      );
+    }
+    if (text.charCodeAt(p) !== 91) return null; // '['
+    p += 1;
+    while (p < len && text.charCodeAt(p) <= 32) p += 1;
+    if (p >= len || text.charCodeAt(p) !== 34) return null; // '"'
+    p += 1;
+
+    ensureEntry();
+    rawOffsets[vocabSize] = byteLen;
+    let pieceUtf16Len = 0;
+
+    while (p < len) {
+      const c = text.charCodeAt(p);
+      if (c === 34) {
+        p += 1;
+        break;
+      }
+      ensureBytes(4);
+      if (c === 92) {
+        // '\' escape
+        p += 1;
+        if (p >= len) return null;
+        const esc = text.charCodeAt(p);
+        p += 1;
+        let cp = -1;
+        if (esc === 34) cp = 34;
+        else if (esc === 92) cp = 92;
+        else if (esc === 47) cp = 47;
+        else if (esc === 98) cp = 8;
+        else if (esc === 102) cp = 12;
+        else if (esc === 110) cp = 10;
+        else if (esc === 114) cp = 13;
+        else if (esc === 116) cp = 9;
+        else if (esc === 117 && p + 4 <= len) {
+          const u1 = parseHex4(text, p);
+          if (u1 < 0) return null;
+          p += 4;
+          if (
+            u1 >= 0xd800 &&
+            u1 <= 0xdbff &&
+            p + 6 <= len &&
+            text.charCodeAt(p) === 92 &&
+            text.charCodeAt(p + 1) === 117
+          ) {
+            const u2 = parseHex4(text, p + 2);
+            if (u2 >= 0xdc00 && u2 <= 0xdfff) {
+              p += 6;
+              cp = ((u1 - 0xd800) << 10) + (u2 - 0xdc00) + 0x10000;
+              byteLen = writeCodePointUtf8(cp, rawBytes, byteLen);
+              pieceUtf16Len += 2;
+              continue;
+            }
+          }
+          cp = u1;
+        } else {
+          return null;
+        }
+        byteLen = writeCodePointUtf8(cp, rawBytes, byteLen);
+        pieceUtf16Len += 1;
+        continue;
+      }
+      if (c >= 0xd800 && c <= 0xdbff && p + 1 < len) {
+        const low = text.charCodeAt(p + 1);
+        if (low >= 0xdc00 && low <= 0xdfff) {
+          const cp = ((c - 0xd800) << 10) + (low - 0xdc00) + 0x10000;
+          byteLen = writeCodePointUtf8(cp, rawBytes, byteLen);
+          pieceUtf16Len += 2;
+          p += 2;
+          continue;
+        }
+      }
+      byteLen = writeCodePointUtf8(c, rawBytes, byteLen);
+      pieceUtf16Len += 1;
+      p += 1;
+    }
+
+    while (p < len && text.charCodeAt(p) <= 32) p += 1;
+    if (p >= len || text.charCodeAt(p) !== 44) return null; // ','
+    p += 1;
+    while (p < len && text.charCodeAt(p) <= 32) p += 1;
+    const numStart = p;
+    while (p < len) {
+      const nc = text.charCodeAt(p);
+      if (nc === 93 || nc <= 32 || nc === 44) break;
+      p += 1;
+    }
+    const score = Number(text.slice(numStart, p));
+    if (!Number.isFinite(score)) return null;
+    while (p < len && text.charCodeAt(p) <= 32) p += 1;
+    if (p >= len || text.charCodeAt(p) !== 93) return null; // ']'
+    p += 1;
+
+    rawScores[vocabSize] = score;
+    if (pieceUtf16Len > maxPieceLen) maxPieceLen = pieceUtf16Len;
+    vocabSize += 1;
+  }
+
+  return null;
+}
+
+/**
+ * Hugging Face `tokenizer.json`의 SentencePiece Unigram vocab(`[piece, score][]`)을
+ * 저메모리 flat TypedArray 해시 테이블(~15MB)로 색인해요.
  */
 export function buildUnigramIndex(tokenizerJsonText: string): UnigramVocabIndex {
+  const streamed = tryBuildUnigramIndexStreaming(tokenizerJsonText);
+  if (streamed) return streamed;
+
   const parsed = JSON.parse(tokenizerJsonText) as {
     model?: { vocab?: unknown };
   };
@@ -91,26 +461,60 @@ export function buildUnigramIndex(tokenizerJsonText: string): UnigramVocabIndex 
     throw new Error('지원하지 않는 토크나이저 형식이에요.');
   }
 
-  const pieces = new Map<string, { id: number; score: number }>();
+  let byteCap = Math.max(256, vocab.length * 12);
+  let rawBytes = new Uint8Array(byteCap);
+  const rawOffsets = new Uint32Array(vocab.length + 1);
+  const rawScores = new Float64Array(vocab.length);
+  let byteLen = 0;
   let maxPieceLen = 1;
-  for (let i = 0; i < vocab.length; i++) {
+
+  for (let i = 0; i < vocab.length; i += 1) {
+    rawOffsets[i] = byteLen;
     const entry = vocab[i];
     if (!Array.isArray(entry) || typeof entry[0] !== 'string' || typeof entry[1] !== 'number') {
+      rawScores[i] = -1e9;
       continue;
     }
     const piece = entry[0];
-    pieces.set(piece, { id: i, score: entry[1] });
-    if (piece.length > maxPieceLen) {
-      maxPieceLen = piece.length;
+    if (piece.length > maxPieceLen) maxPieceLen = piece.length;
+    const needed = piece.length * 3 + 4;
+    if (byteLen + needed > byteCap) {
+      while (byteCap < byteLen + needed) byteCap *= 2;
+      const grown = new Uint8Array(byteCap);
+      grown.set(rawBytes.subarray(0, byteLen));
+      rawBytes = grown;
     }
+    for (let k = 0; k < piece.length; k += 1) {
+      const code = piece.charCodeAt(k);
+      if (code >= 0xd800 && code <= 0xdbff && k + 1 < piece.length) {
+        const low = piece.charCodeAt(k + 1);
+        if (low >= 0xdc00 && low <= 0xdfff) {
+          const cp = ((code - 0xd800) << 10) + (low - 0xdc00) + 0x10000;
+          byteLen = writeCodePointUtf8(cp, rawBytes, byteLen);
+          k += 1;
+          continue;
+        }
+      }
+      byteLen = writeCodePointUtf8(code, rawBytes, byteLen);
+    }
+    rawScores[i] = entry[1];
   }
-  return { pieces, maxPieceLen };
+  rawOffsets[vocab.length] = byteLen;
+  return finalizeCompactUnigramIndex(
+    vocab.length,
+    maxPieceLen,
+    rawBytes,
+    byteLen,
+    rawOffsets,
+    rawScores,
+  );
 }
 
 const UNIGRAM_PUNCT_PAD_RE = /([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])/g;
 
 /**
  * Unigram Viterbi DP로 문장을 가장 확률이 높은 서브워드 ID 목록으로 나눠요.
+ * 롤링 FNV-1a 해시와 flat UTF-8 슬라이스 비교로 문자열 할당 없이 O(1) 조회해요.
  * 특수 토큰과 공백 마커(`id <= 4`)는 제외해 의미 있는 토큰만 남겨요.
  */
 export function tokenizeUnigram(text: string, index: UnigramVocabIndex): number[] {
@@ -123,25 +527,60 @@ export function tokenizeUnigram(text: string, index: UnigramVocabIndex): number[
 
   const norm = `▁${cleaned}`;
   const n = norm.length;
+  const { bytes: normBytes, charToByte } = encodeStringToUtf8WithOffsets(norm);
   const maxStep = Math.max(1, Math.min(index.maxPieceLen, 16));
   const dp = new Float64Array(n + 1).fill(-1e18);
   const back = new Int32Array(n + 1).fill(-1);
   const backId = new Int32Array(n + 1).fill(-1);
   dp[0] = 0;
 
-  for (let i = 0; i < n; i++) {
+  const { bytes: vocabBytes, offsets: vocabOffsets, scores: vocabScores, slots, mask } = index;
+
+  for (let i = 0; i < n; i += 1) {
     if (dp[i] <= -1e17) continue;
+    const bStart = charToByte[i];
     const limit = Math.min(n, i + maxStep);
     let matchedAny = false;
-    for (let j = i + 1; j <= limit; j++) {
-      const hit = index.pieces.get(norm.slice(i, j));
-      if (hit) {
+    let rollingHash = FNV_OFFSET_BASIS;
+    let prevByteEnd = bStart;
+
+    for (let j = i + 1; j <= limit; j += 1) {
+      const bEnd = charToByte[j];
+      for (let b = prevByteEnd; b < bEnd; b += 1) {
+        rollingHash ^= normBytes[b];
+        rollingHash = Math.imul(rollingHash, FNV_PRIME);
+      }
+      prevByteEnd = bEnd;
+      if (bEnd === bStart) continue;
+
+      let slot = (rollingHash >>> 0) & mask;
+      let hitId = -1;
+      while (true) {
+        const candId = slots[slot];
+        if (candId === -1) break;
+        if (
+          bytesEqualSlice(
+            vocabBytes,
+            vocabOffsets[candId],
+            vocabOffsets[candId + 1],
+            normBytes,
+            bStart,
+            bEnd,
+          )
+        ) {
+          hitId = candId;
+          break;
+        }
+        slot = (slot + 1) & mask;
+      }
+
+      if (hitId >= 0) {
         matchedAny = true;
-        const cand = dp[i] + hit.score;
+        const cand = dp[i] + vocabScores[hitId];
         if (cand > dp[j]) {
           dp[j] = cand;
           back[j] = i;
-          backId[j] = hit.id;
+          backId[j] = hitId;
         }
       }
     }
@@ -250,6 +689,7 @@ export function centerAndNormalizeVectors(
   vectors: ReadonlyMap<string, Float32Array>,
   shrinkage = 0.5,
   minCount = 6,
+  maxRemovedPcs?: number,
 ): Map<string, Float32Array> {
   if (vectors.size < minCount) {
     return new Map(vectors);
@@ -288,8 +728,11 @@ export function centerAndNormalizeVectors(
     mean[d] *= invM;
   }
 
-  // 소규모(m < 9)는 완만한 평균 중심화, 중·대규모(m >= 9 / 14)는 Adaptive ABTT Top-1/Top-2 PC 제거를 적용해요.
-  const effPcs = m >= 14 ? 2 : m >= 9 ? 1 : 0;
+  // 짧은 태그 기본값: Adaptive ABTT Top-1/Top-2 제거.
+  // 긴 문서(`maxRemovedPcs = 0`): 상위 PC가 주제 분산(52~81%)을 담으므로 평균 중심화만 적용해요.
+  const autoPcs = m >= 14 ? 2 : m >= 9 ? 1 : 0;
+  const effPcs =
+    maxRemovedPcs === undefined ? autoPcs : Math.max(0, Math.min(autoPcs, maxRemovedPcs));
   const s = Math.max(0, Math.min(1, shrinkage));
   const flat = new Float32Array(m * dim);
   for (let i = 0; i < m; i += 1) {
@@ -369,6 +812,19 @@ export function centerAndNormalizeVectors(
     out.set(validKeys[i], l2NormalizeVector(centered) ?? validVecs[i]);
   }
   return out;
+}
+
+/**
+ * 긴 문서 임베딩 전용 보정(`k_pcs = 0`, 평균 중심화 + L2 정규화만 적용해요).
+ * 긴 글 코퍼스에서는 상위 2개 주성분(PC1·PC2)이 주제 분리 분산의 52~81%를 차지하므로
+ * 짧은 태그용 ABTT Top-2 제거를 분리해 주제 축 손상을 막아요.
+ */
+export function centerDocumentVectors(
+  vectors: ReadonlyMap<string, Float32Array>,
+  shrinkage = 1.0,
+  minCount = 4,
+): Map<string, Float32Array> {
+  return centerAndNormalizeVectors(vectors, shrinkage, minCount, 0);
 }
 
 /** 보정된 임베딩 코사인 유사도를 평탄 클램핑 없이 단조 지수 포화 곡선(`[0, 0.98]`)으로 정규화해요. */
