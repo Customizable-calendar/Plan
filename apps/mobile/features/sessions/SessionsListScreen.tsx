@@ -249,6 +249,7 @@ export function SessionsListScreen() {
       );
       let updatedCount = 0;
       let totalAdded = 0;
+      let totalRemoved = 0;
       let anyExtracted = false;
 
       try {
@@ -262,12 +263,16 @@ export function SessionsListScreen() {
           });
           if (result.extractedTags.length > 0) anyExtracted = true;
           const nextTags = normalizeHashtagList(result.mergedTags);
-          const currentSet = new Set(normalizeHashtagList(document.tags));
+          const currentTags = normalizeHashtagList(document.tags);
+          const currentSet = new Set(currentTags);
+          const nextSet = new Set(nextTags);
           const added = nextTags.filter((tag) => !currentSet.has(tag));
-          if (added.length > 0) {
+          const removed = currentTags.filter((tag) => !nextSet.has(tag));
+          if (added.length > 0 || removed.length > 0) {
             await saveDocumentTags(document, nextTags);
             updatedCount += 1;
             totalAdded += added.length;
+            totalRemoved += removed.length;
           }
         }
       } finally {
@@ -277,8 +282,14 @@ export function SessionsListScreen() {
       }
 
       if (updatedCount > 0) {
+        const cleanText =
+          totalRemoved > 0 && totalAdded > 0
+            ? `세션 문서 ${updatedCount}건에 해시태그 ${totalAdded}개를 추가하고 불필요한 태그 ${totalRemoved}개를 정리했어요.`
+            : totalRemoved > 0
+              ? `세션 문서 ${updatedCount}건에서 불필요한 해시태그 ${totalRemoved}개를 정리했어요.`
+              : `세션 문서 ${updatedCount}건에 해시태그 ${totalAdded}개를 자동 추출해 저장했어요.`;
         setMdNotice({
-          text: `세션 문서 ${updatedCount}건에 해시태그 ${totalAdded}개를 자동 추출해 저장했어요.`,
+          text: cleanText,
           tone: 'ok',
         });
       } else if (!anyExtracted) {

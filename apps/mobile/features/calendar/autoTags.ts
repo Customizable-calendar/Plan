@@ -173,6 +173,7 @@ const PROTECTED_WORDS = new Set([
   '패널',
   '터널',
   '서울',
+  '여의도',
   '경기도',
   '강원도',
   '제주도',
@@ -182,9 +183,48 @@ const PROTECTED_WORDS = new Set([
   '전라북도',
   '경상남도',
   '경상북도',
+  '거제도',
+  '강화도',
+  '영종도',
+  '대부도',
+  '선유도',
   '한반도',
   '독도',
   '울릉도',
+  '난이도',
+  '만족도',
+  '완성도',
+  '신뢰도',
+  '유사도',
+  '중요도',
+  '참여도',
+  '인지도',
+  '기여도',
+  '정확도',
+  '정밀도',
+  '효율도',
+  '위험도',
+  '밀집도',
+  '선호도',
+  '편의도',
+  '자유도',
+  '집중도',
+  '이해도',
+  '활용도',
+  '성취도',
+  '충성도',
+  '해상도',
+  '선명도',
+  '투명도',
+  '체감도',
+  '포화도',
+  '숙련도',
+  '적합도',
+  '연관도',
+  '의존도',
+  '사이다',
+  '라이다',
+  '레이다',
   '카이로',
   '도쿄',
   '교토',
@@ -413,9 +453,16 @@ const VERBAL_NOMINALIZER_SUFFIXES = [
 // 2글자 이상 한국어 용언/서술어·관형형 어미만 제한적으로 제외해 명사 오차단 없이 서술어 누수를 막아요.
 const PREDICATE_ENDING_SUFFIXES = [
   '습니다',
+  '입니다',
+  'ㅂ니다',
   '했어요',
   '해요',
   '돼요',
+  '예요',
+  '이에요',
+  '네요',
+  '군요',
+  '구나',
   '했다',
   '한다',
   '된다',
@@ -466,15 +513,33 @@ const PREDICATE_ENDING_SUFFIXES = [
   '으면',
   '하면',
   '다면',
+  '라면',
   '지만',
   '는데',
+  '은데',
+  '던데',
   '니까',
+  '더니',
   '도록',
+  '려고',
+  '거나',
+  '든지',
+  '는지',
+  '은지',
   '면서',
   '하게',
   '되게',
   '스럽게',
   '롭게',
+  '스러운',
+  '로운',
+  '거운',
+  '려운',
+  '가운',
+  '까운',
+  '다운',
+  '쉬운',
+  '어려운',
   '으며',
   '하며',
   '들며',
@@ -483,7 +548,109 @@ const PREDICATE_ENDING_SUFFIXES = [
   '이며',
   '다는',
   '다고',
+  '라고',
+  '자고',
+  '냐고',
+  '하고',
+  '했고',
+  '되고',
+  '됐고',
+  '주고',
+  '받고',
+  '잡고',
+  '쓰고',
+  '찾고',
+  '알고',
+  '열고',
+  '들고',
+  '가고',
+  '오고',
+  '나고',
+  '타고',
+  '놓고',
+  '넣고',
+  '빼고',
+  '읽고',
+  '짓고',
+  '풀고',
+  '묶고',
+  '뽑고',
+  '처럼',
 ] as const;
+
+const SAFE_GO_NOUNS = new Set([
+  '보고',
+  '참고',
+  '창고',
+  '재고',
+  '회고',
+  '광고',
+  '사고',
+  '공고',
+  '경고',
+  '권고',
+  '선고',
+  '원고',
+  '피고',
+  '잔고',
+  '금고',
+  '냉장고',
+  '중고',
+  '비고',
+  '예고',
+  '투고',
+  '출고',
+  '입고',
+  '해고',
+  '상고',
+  '항고',
+  '고고',
+  '망고',
+  '탱고',
+  '빙고',
+]);
+
+const SAFE_IDA_NOUNS = new Set(['사이다', '라이다', '레이다', '아이다호']);
+
+const EXACT_PREDICATE_OR_MODIFIER_WORDS = new Set([
+  '하고',
+  '자고',
+  '했다',
+  '됐다',
+  '있다',
+  '없다',
+  '있는',
+  '없는',
+  '하는',
+  '되는',
+  '같은',
+  '배운',
+  '남은',
+  '만든',
+  '받은',
+  '보낸',
+  '찾은',
+  '적은',
+  '읽은',
+  '쓰는',
+  '보는',
+  '가는',
+  '오는',
+  '주는',
+  '새로운',
+  '다양한',
+  '중요한',
+  '필요한',
+  '가능한',
+  '적절한',
+  '충분한',
+  '복잡한',
+  '간단한',
+  '명확한',
+  '맛보기',
+  '누구나',
+  '모처럼',
+]);
 
 const SAFE_HAN_NOUN_ENDINGS = [
   '북한',
@@ -1031,11 +1198,19 @@ const SAFE_HAE_NOUN_ENDINGS = [
 ] as const;
 
 function isPredicateToken(token: string): boolean {
-  if (token.length < 3 || PROTECTED_WORDS.has(token)) return false;
+  if (!token || PROTECTED_WORDS.has(token) || SAFE_GO_NOUNS.has(token) || SAFE_IDA_NOUNS.has(token)) {
+    return false;
+  }
+  if (EXACT_PREDICATE_OR_MODIFIER_WORDS.has(token)) return true;
+  if (token.length < 3) return false;
   for (const ending of PREDICATE_ENDING_SUFFIXES) {
     if (token.endsWith(ending)) return true;
   }
   if (/^[가-힣]+$/.test(token)) {
+    // 3글자 이상 순한글 `-며` 연결어미(만들며, 싸우며, 배우며, 찾으며, 읽으며 등)를 체계적으로 차단해요.
+    if (token.endsWith('며')) return true;
+    // 3글자 이상 서술격 조사 `-이다`(쇼핑이다, 계획이다, 창작물이다 등)와 `-뿐` 보조사(서비스뿐)를 차단해요.
+    if (token.endsWith('이다') || token.endsWith('뿐')) return true;
     // 3글자 이상 `-해` 축약 서술어(예: 비교해, 정리해, 확인해)는 명사 어말 `-해`(지중해/자연재해)를 제외하고 차단해요.
     if (
       token.endsWith('해') &&
@@ -1053,6 +1228,48 @@ function isPredicateToken(token: string): boolean {
     }
   }
   return false;
+}
+
+/**
+ * 해시태그나 군집 대표 이름으로 부자연스러운 용언·연결어미(`#만들며`, `#읽어주고`),
+ * 1글자 명사+조사 누수(`#앱을`, `#것을`), 동사성 명사화(`#보내기`, `#뽑기`)인지 판별해요.
+ * 과거 DB에 저장된 구버전 자동추출 태그를 그래프·재추출 시 자동 정제할 때도 공용으로 써요.
+ */
+export function isUnnaturalHashtagToken(rawTagOrWord: string): boolean {
+  const cleaned = rawTagOrWord.trim().replace(/^#+/, '').replace(/#+$/g, '').toLowerCase();
+  if (!cleaned || cleaned.length < 2) return true;
+  if (PROTECTED_WORDS.has(cleaned)) return false;
+  if (isPredicateToken(cleaned)) return true;
+  if (EXTRA_PROSE_NOISE_WORDS.has(cleaned)) return true;
+  if (cleaned === '보내기' || cleaned === '풀기' || cleaned === '잡기' || cleaned === '보기' || cleaned === '쓰기' || cleaned === '만들기' || cleaned === '찾기' || cleaned === '고치기' || cleaned === '하기' || cleaned === '해보기') {
+    return true;
+  }
+  if (cleaned.length === 2 && /^[가-힣]{2}$/.test(cleaned)) {
+    const first = cleaned[0];
+    const second = cleaned[1];
+    if (
+      (second === '을' || second === '은' || second === '를' || second === '는') &&
+      isBatchimCompatibleJosa(first, second) &&
+      ONE_CHAR_BOUND_OR_NOUN.has(first)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** 저장된 태그 목록에서 과거 자동추출이 남긴 부자연스러운 서술어·조사 누수 태그를 걸러내요. */
+export function filterCleanHashtags(tags: readonly string[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of tags) {
+    const normalized = normalizeHashtag(raw);
+    if (!normalized || seen.has(normalized)) continue;
+    if (isUnnaturalHashtagToken(normalized)) continue;
+    seen.add(normalized);
+    out.push(normalized);
+  }
+  return out;
 }
 
 function stemKoreanToken(rawToken: string): string {
@@ -1963,6 +2180,7 @@ export interface DocumentAutoTagOptions {
 export interface DocumentAutoTagResult {
   extractedTags: string[];
   addedTags: string[];
+  removedTags: string[];
   mergedTags: string[];
 }
 
@@ -2175,6 +2393,7 @@ export function extractDocumentAutoHashtags(
 
   const extractedTags = candidatePool.slice(0, maxTags);
   const mergedTags: string[] = [];
+  const removedTags: string[] = [];
   const mergedKeys = new Set<string>();
   const dedupKey = (tag: string) => normalizeHashtag(tag) || tag.trim().toLowerCase();
 
@@ -2182,6 +2401,11 @@ export function extractDocumentAutoHashtags(
     const trimmed = raw.trim();
     if (!trimmed) continue;
     const formatted = trimmed.startsWith('#') ? trimmed : `#${trimmed}`;
+    // 과거 자동추출이 남긴 부자연스러운 용언/조사 누수 태그(#만들며, #앱을 등)는 재추출 시 자동 정리해요.
+    if (isUnnaturalHashtagToken(formatted)) {
+      removedTags.push(formatted);
+      continue;
+    }
     const key = dedupKey(formatted);
     if (!mergedKeys.has(key)) {
       mergedKeys.add(key);
@@ -2199,5 +2423,5 @@ export function extractDocumentAutoHashtags(
     }
   }
 
-  return { extractedTags, addedTags, mergedTags };
+  return { extractedTags, addedTags, removedTags, mergedTags };
 }

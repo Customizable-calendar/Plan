@@ -39,7 +39,8 @@ import {
   buildCorpusFrequency,
   cleanDocumentBodyExcerpt,
   extractDocumentAutoHashtags,
-  normalizeHashtag,
+  filterCleanHashtags,
+  isUnnaturalHashtagToken,
 } from './autoTags';
 import { useCalendar } from './data';
 import { DocumentClusterView } from './DocumentClusterView';
@@ -158,19 +159,16 @@ const SEMANTIC_REASON_LABEL = {
 
 type InspectedItemFilter = 'all' | 'event' | 'task' | 'document';
 
-/** DB의 Document.tags(있을 때)를 우선 쓰고, 없으면 템플릿 보일러플레이트를 제외한 문서 자동추출 결과를 써요. */
+/** DB의 Document.tags(있을 때)에서 과거 서술어·조사 누수 태그(#만들며, #앱을 등)를 정리해 쓰고, 없으면 자동추출 결과를 써요. */
 function resolveSessionDocumentTags(
   doc: Document,
   corpusFreq?: ReadonlyMap<string, number>,
 ): string[] {
   const rawField = 'tags' in doc ? (doc as { tags?: unknown }).tags : undefined;
   const storedTags = Array.isArray(rawField)
-    ? rawField
-        .filter((item): item is string => typeof item === 'string')
-        .map((tag) => normalizeHashtag(tag))
-        .filter(Boolean)
+    ? filterCleanHashtags(rawField.filter((item): item is string => typeof item === 'string'))
     : [];
-  if (storedTags.length > 0) return [...new Set(storedTags)];
+  if (storedTags.length > 0) return storedTags;
 
   const template = TEMPLATE_BY_ID.get(doc.templateId);
   return extractDocumentAutoHashtags(doc, {
@@ -787,6 +785,12 @@ export function HashtagGraphSheet({
 
   const legend = useMemo(() => {
     const clusters = new Map<number, { rep: TagNode; count: number; categoryName?: string }>();
+    const isBetterRep = (cand: TagNode, current: TagNode) => {
+      const candBad = isUnnaturalHashtagToken(cand.tag);
+      const curBad = isUnnaturalHashtagToken(current.tag);
+      if (candBad !== curBad) return !candBad;
+      return cand.weight > current.weight;
+    };
     for (const node of graph) {
       const existing = clusters.get(node.cluster);
       if (!existing) {
@@ -797,7 +801,7 @@ export function HashtagGraphSheet({
         });
       } else {
         existing.count += 1;
-        if (node.weight > existing.rep.weight) existing.rep = node;
+        if (isBetterRep(node, existing.rep)) existing.rep = node;
         if (!existing.categoryName && node.categoryName) existing.categoryName = node.categoryName;
       }
     }
