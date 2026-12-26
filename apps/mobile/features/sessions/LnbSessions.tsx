@@ -1,9 +1,10 @@
-import { type TemplateCategory, templates } from '@noteapp/shared';
+import { type Template, type TemplateCategory } from '@noteapp/shared';
 import { SymbolView, type SymbolViewProps } from 'expo-symbols';
 import { useEffect, useState } from 'react';
 import { Pressable, Text } from 'react-native';
 
 import { useDataContextVersion } from '@/lib/local-first';
+import { useAllTemplates } from '@/lib/my-templates';
 import { useThemeColors } from '@/lib/theme';
 
 import { listMySessions, type SessionItem } from './data';
@@ -25,7 +26,7 @@ type Entry =
   | { kind: 'session'; session: SessionItem }
   | { kind: 'group'; category: TemplateCategory; sessions: SessionItem[] };
 
-function toEntries(sessions: SessionItem[]): Entry[] {
+function toEntries(sessions: SessionItem[], templates: Template[]): Entry[] {
   const entries: Entry[] = [];
   for (const s of sessions) {
     const category = groupOf(templates.find((t) => t.id === s.templateId));
@@ -47,6 +48,7 @@ export function LnbSessions({ onNavigate }: { onNavigate: (href: string) => void
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const { colors } = useThemeColors();
   const dataVersion = useDataContextVersion();
+  const templates = useAllTemplates();
   useEffect(() => {
     listMySessions()
       .then(setItems)
@@ -59,7 +61,7 @@ export function LnbSessions({ onNavigate }: { onNavigate: (href: string) => void
 
   return (
     <>
-      {toEntries(sessions).map((entry) =>
+      {toEntries(sessions, templates).map((entry) =>
         entry.kind === 'session' ? (
           <SessionRow
             key={entry.session.id}

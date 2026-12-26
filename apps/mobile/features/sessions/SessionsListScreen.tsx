@@ -36,7 +36,7 @@ import {
   deleteDocument,
   listDocuments,
   listDraftSessions,
-  listTemplates,
+  useTemplates,
   removeDraftSession,
   saveDocumentTags,
 } from './data';
@@ -61,7 +61,7 @@ export function SessionsListScreen() {
   const [selectedTag, setSelectedTag] = useState<string>();
   const [query, setQuery] = useState('');
   const [items, setItems] = useState<DocumentItem[] | null>(null);
-  const [templates, setTemplates] = useState<Template[]>([]);
+  const templates = useTemplates();
   const [picking, setPicking] = useState(false);
   // 시작 방법 고르기 시트. draft가 있으면 미완성 세션을 이어 쓰는 중이에요.
   const [choosing, setChoosing] = useState<{ draft?: Session } | null>(null);
@@ -81,10 +81,6 @@ export function SessionsListScreen() {
   const calendar = useCalendar();
 
   useFocusEffect(useCallback(() => setReload((n) => n + 1), []));
-
-  useEffect(() => {
-    listTemplates().then(setTemplates);
-  }, []);
 
   useEffect(() => {
     listDraftSessions()
