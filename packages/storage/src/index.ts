@@ -23,7 +23,8 @@ export async function uploadFile(target: UploadTarget, body: Blob, mime: string)
   const response = await fetch(target.url, {
     method: 'PUT',
     headers: { 'Content-Type': mime },
-    body,
+    // 폰의 fetch는 Content-Type 헤더를 Blob의 형식으로 덮어써요. 기기 파일로 만든 Blob은 형식이 비어 있어서 맞춰 줘요.
+    body: body.slice(0, body.size, mime),
   });
   if (!response.ok) throw new Error(`파일을 올리지 못했어요. (${response.status})`);
 }
