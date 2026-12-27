@@ -4,7 +4,7 @@ import {
   normalizeHashtagList,
   type Template,
 } from '@noteapp/shared';
-import { Icon, palette, SaveStatus, Text } from '@noteapp/ui';
+import { Icon, SaveStatus, Text } from '@noteapp/ui';
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import {
   CalendarPlusIcon,
@@ -39,6 +39,7 @@ import {
 } from '@/features/calendar';
 import { EditorDictationBar, isSttAvailable } from '@/features/stt';
 import { listTagCategories } from '@/lib/tag-categories';
+import { useThemeColors } from '@/lib/theme';
 
 import {
   fileUrl,
@@ -87,6 +88,7 @@ const STUDY_LOG = 'study-log';
 
 /** 편집기: 상자 없는 흰 바탕, 상단바 양식 이름, 제목 아래 상태 칩, 키보드 위 서식 막대 */
 export function EditorScreen() {
+  const { colors } = useThemeColors();
   const { id, templateId, seed } = useLocalSearchParams<{
     id: string;
     templateId?: string;
@@ -559,7 +561,7 @@ export function EditorScreen() {
           value={doc.title}
           onChangeText={(title) => edit({ title })}
           placeholder="제목"
-          placeholderTextColor={palette.mutedForeground}
+          placeholderTextColor={colors.mutedForeground}
           className="p-0 text-2xl font-bold tracking-tight text-foreground web:outline-none"
         />
         <View className="flex-row flex-wrap items-center gap-2">
@@ -670,7 +672,7 @@ export function EditorScreen() {
             // 명령 목록을 누르면 본문 칸 포커스가 먼저 빠져요. 바로 닫으면 누른 항목이 안 들어가서 조금 뒤에 닫아요.
             onBlur={() => setTimeout(() => setBodyFocused(false), 250)}
             placeholder="자유롭게 써 보세요. // 를 치면 일정을 넣을 수 있어요."
-            placeholderTextColor={palette.mutedForeground}
+            placeholderTextColor={colors.mutedForeground}
             multiline
             scrollEnabled={false}
             textAlignVertical="top"

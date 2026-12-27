@@ -1,6 +1,5 @@
-import { palette } from '@noteapp/ui';
 import { memo, useMemo } from 'react';
-import { Platform, StyleSheet } from 'react-native';
+import { StyleSheet } from 'react-native';
 import Svg, { Circle, G, Line, Path } from 'react-native-svg';
 
 import { useThemeColors } from '@/lib/theme';
@@ -69,13 +68,7 @@ export const HashtagGraphSvgLayer = memo(function HashtagGraphSvgLayer({
   dragNeighbors,
   matchedTags,
 }: HashtagGraphSvgLayerProps) {
-  const { dark, colors: themeColors } = useThemeColors();
-  // 웹에서 시스템 다크 모드여도 HTML에 .dark 클래스가 없으면 CSS 토큰은 밝은 테마(:root)를 유지해요.
-  const effectiveDark =
-    Platform.OS === 'web' && typeof document !== 'undefined'
-      ? document.documentElement.classList.contains('dark')
-      : dark;
-  const colors = effectiveDark ? themeColors : palette;
+  const { colors } = useThemeColors();
 
   const clusterPalette = useMemo(
     () => [

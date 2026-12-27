@@ -1,6 +1,7 @@
-import { palette } from '@noteapp/ui';
 import { SymbolView } from 'expo-symbols';
 import { Pressable, Text, TextInput, View } from 'react-native';
+
+import { useThemeColors } from '@/lib/theme';
 
 import { nextResult, summarize, type TaskResult, type TaskRow } from './tasks';
 
@@ -28,6 +29,7 @@ const RESULT_STYLE: Record<
 
 /** 할 일 표: 과목, 할 일, 예상 분, 실제 분, 결과(O, △, X). 칸을 눌러 바로 고쳐요. */
 export function TaskTable({ rows, onRow, onAdd, onRemove, showSummary = true }: Props) {
+  const { colors } = useThemeColors();
   const sum = summarize(rows);
   const change = (row: TaskRow, patch: Partial<TaskRow>) => onRow({ ...row, ...patch });
 
@@ -93,7 +95,7 @@ export function TaskTable({ rows, onRow, onAdd, onRemove, showSummary = true }: 
             <SymbolView
               name={{ ios: 'xmark', android: 'close', web: 'close' }}
               size={13}
-              tintColor={palette.mutedForeground}
+              tintColor={colors.mutedForeground}
             />
           </Pressable>
         </View>
@@ -107,7 +109,7 @@ export function TaskTable({ rows, onRow, onAdd, onRemove, showSummary = true }: 
         <SymbolView
           name={{ ios: 'plus', android: 'add', web: 'add' }}
           size={15}
-          tintColor={palette.primary}
+          tintColor={colors.primary}
         />
         <Text className="text-sm font-medium text-primary">할 일 추가</Text>
       </Pressable>
@@ -137,13 +139,14 @@ function Cell(props: {
   wrap?: boolean;
   onChange: (value: string) => void;
 }) {
+  const { colors } = useThemeColors();
   return (
     <TextInput
       value={props.value}
       // 표 한 칸은 한 줄이라 줄바꿈과 칸 구분 글자는 받지 않아요.
       onChangeText={(text) => props.onChange(text.replace(/[\n|]/g, ' '))}
       placeholder={props.placeholder}
-      placeholderTextColor={palette.mutedForeground}
+      placeholderTextColor={colors.mutedForeground}
       accessibilityLabel={props.label}
       keyboardType={props.numeric ? 'number-pad' : 'default'}
       multiline={props.wrap}

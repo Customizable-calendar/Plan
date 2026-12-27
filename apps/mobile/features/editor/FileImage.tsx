@@ -1,4 +1,3 @@
-import { palette } from '@noteapp/ui';
 import { SymbolView } from 'expo-symbols';
 import { useEffect, useRef, useState } from 'react';
 import {
@@ -23,6 +22,7 @@ interface Props {
 
 /** 본문에 넣은 사진 한 장. 주소를 받아 오고, 사진 비율대로 보여줘요. */
 export function FileImage({ fileId, resolve, inRow }: Props) {
+  const { colors } = useThemeColors();
   const [url, setUrl] = useState<string | null>(null);
   const [ratio, setRatio] = useState<number | null>(null);
   const [failed, setFailed] = useState(false);
@@ -58,7 +58,7 @@ export function FileImage({ fileId, resolve, inRow }: Props) {
       <View
         className={`items-center justify-center rounded-lg bg-muted ${inRow ? 'h-full w-full' : 'h-48'}`}
       >
-        <ActivityIndicator color={palette.mutedForeground} />
+        <ActivityIndicator color={colors.mutedForeground} />
       </View>
     );
   }

@@ -1,5 +1,4 @@
 import type { Note } from '@noteapp/shared';
-import { palette } from '@noteapp/ui';
 import { SymbolView, type SymbolViewProps } from 'expo-symbols';
 import { useState } from 'react';
 import { Image, Pressable, Text, TextInput, View } from 'react-native';
@@ -11,6 +10,8 @@ import {
   takePhoto,
   uploadPhoto,
 } from '@/features/editor';
+
+import { useThemeColors } from '@/lib/theme';
 
 import { saveNote } from './data';
 import { withPhotos } from './photos';
@@ -30,6 +31,7 @@ const MAX_PHOTOS = 10;
  * 리마인드, 공동 작업자, 해시태그, 체크리스트는 메모 화면에서 기록을 꾹 누르면 정해요.
  */
 export function QuickNoteInput({ onSaved, autoFocus }: Props) {
+  const { colors } = useThemeColors();
   const [text, setText] = useState('');
   const [photos, setPhotos] = useState<PickedImage[]>([]);
   const [saving, setSaving] = useState(false);
@@ -86,7 +88,7 @@ export function QuickNoteInput({ onSaved, autoFocus }: Props) {
         autoFocus={autoFocus}
         editable={!saving}
         placeholder="생각나는 대로 적어 보세요"
-        placeholderTextColor={palette.mutedForeground}
+        placeholderTextColor={colors.mutedForeground}
         accessibilityLabel="메모 입력"
         textAlignVertical="top"
         className="min-h-20 text-lg leading-7 text-foreground"
@@ -108,7 +110,7 @@ export function QuickNoteInput({ onSaved, autoFocus }: Props) {
                 <SymbolView
                   name={{ ios: 'xmark', android: 'close', web: 'close' }}
                   size={12}
-                  tintColor={palette.background}
+                  tintColor={colors.background}
                 />
               </Pressable>
             </View>
@@ -153,6 +155,7 @@ function PhotoButton(props: {
   disabled: boolean;
   onPress: () => void;
 }) {
+  const { colors } = useThemeColors();
   return (
     <Pressable
       onPress={props.onPress}
@@ -164,7 +167,7 @@ function PhotoButton(props: {
         props.disabled ? 'opacity-40' : ''
       }`}
     >
-      <SymbolView name={props.icon} size={18} tintColor={palette.foreground} />
+      <SymbolView name={props.icon} size={18} tintColor={colors.foreground} />
     </Pressable>
   );
 }

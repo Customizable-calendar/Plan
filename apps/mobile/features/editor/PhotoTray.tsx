@@ -1,7 +1,9 @@
-import { Button, palette } from '@noteapp/ui';
+import { Button } from '@noteapp/ui';
 import { SymbolView } from 'expo-symbols';
 import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Image, Pressable, ScrollView, Text, View } from 'react-native';
+
+import { useThemeColors } from '@/lib/theme';
 
 import {
   listPhotos,
@@ -24,6 +26,7 @@ interface Props {
  * 폰이나 다른 기기에서 올린 사진도 실시간으로 바로 나타나요. 사진을 누르면 본문에 들어가요.
  */
 export function PhotoTray({ onClose, onPick }: Props) {
+  const { colors } = useThemeColors();
   const [access, setAccess] = useState<PhotoAccess | null>(null);
   const [photos, setPhotos] = useState<Photo[] | null>(null);
   const [busy, setBusy] = useState(0);
@@ -90,19 +93,19 @@ export function PhotoTray({ onClose, onPick }: Props) {
           <SymbolView
             name={{ ios: 'xmark', android: 'close', web: 'close' }}
             size={18}
-            tintColor={palette.mutedForeground}
+            tintColor={colors.mutedForeground}
           />
         </Pressable>
       </View>
 
       {access === null ? (
-        <ActivityIndicator color={palette.mutedForeground} />
+        <ActivityIndicator color={colors.mutedForeground} />
       ) : access === 'unavailable' ? (
         <Note text="이 빌드는 계정 연결이 꺼져 있어서 사진함을 쓸 수 없어요." />
       ) : access === 'signed-out' ? (
         <Note text="설정의 계정 칸에서 로그인하면 사진함을 쓸 수 있어요. 폰에서 올린 사진이 여기에 바로 보여요." />
       ) : photos === null ? (
-        <ActivityIndicator color={palette.mutedForeground} />
+        <ActivityIndicator color={colors.mutedForeground} />
       ) : photos.length === 0 ? (
         <Note text="아직 올린 사진이 없어요. 폰이나 다른 기기에서 올려도 여기에 바로 보여요." />
       ) : (
@@ -130,7 +133,7 @@ export function PhotoTray({ onClose, onPick }: Props) {
                 />
               ) : (
                 <View className="flex-1 items-center justify-center gap-1">
-                  <ActivityIndicator size="small" color={palette.mutedForeground} />
+                  <ActivityIndicator size="small" color={colors.mutedForeground} />
                   <Text className="text-[11px] text-muted-foreground">올리는 중</Text>
                 </View>
               )}

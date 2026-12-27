@@ -1,6 +1,7 @@
-import { palette } from '@noteapp/ui';
 import { SymbolView } from 'expo-symbols';
 import { Pressable, Text, View } from 'react-native';
+
+import { useThemeColors } from '@/lib/theme';
 
 import { REVIEW_DAYS } from './widgets';
 
@@ -23,6 +24,7 @@ interface Props {
  * 일지를 눌러 열고, 내용을 가린 채 답해 봤으면 체크해요(간격 반복 복습).
  */
 export function ReviewList({ targets, done, onToggle, onOpen }: Props) {
+  const { colors } = useThemeColors();
   return (
     <View className="overflow-hidden rounded-lg border border-border">
       {REVIEW_DAYS.map((d, i) => {
@@ -52,7 +54,7 @@ export function ReviewList({ targets, done, onToggle, onOpen }: Props) {
                       }
                 }
                 size={22}
-                tintColor={checked ? palette.primary : palette.mutedForeground}
+                tintColor={checked ? colors.primary : colors.mutedForeground}
               />
             </Pressable>
             <View className="w-14">
@@ -72,7 +74,7 @@ export function ReviewList({ targets, done, onToggle, onOpen }: Props) {
                 <SymbolView
                   name={{ ios: 'chevron.right', android: 'chevron_right', web: 'chevron_right' }}
                   size={15}
-                  tintColor={palette.primary}
+                  tintColor={colors.primary}
                 />
               </Pressable>
             ) : (

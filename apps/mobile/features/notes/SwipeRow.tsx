@@ -1,7 +1,8 @@
-import { palette, space } from '@noteapp/ui';
+import { space } from '@noteapp/ui';
 import { SymbolView, type SymbolViewProps } from 'expo-symbols';
 import { useMemo, useState, type ReactNode } from 'react';
 import { Animated, PanResponder, Platform, Text, View } from 'react-native';
+import { useThemeColors } from '@/lib/theme';
 
 // 이만큼(px) 넘기면 동작해요. 덜 넘기면 제자리로 돌아와요.
 const THRESHOLD = 80;
@@ -92,6 +93,7 @@ function Hint({
   side: 'left' | 'right';
   opacity: Animated.AnimatedInterpolation<number>;
 }) {
+  const { colors } = useThemeColors();
   const danger = side === 'right'; // 왼쪽으로 넘기기(버리기)는 빨간색
   return (
     // 자리 잡기는 보통 View(className)로, 투명도 애니메이션만 Animated.View(style)로 해요.
@@ -102,7 +104,7 @@ function Hint({
         <SymbolView
           name={action.icon}
           size={16}
-          tintColor={danger ? palette.destructive : palette.primary}
+          tintColor={danger ? colors.destructive : colors.primary}
         />
         <Text
           className={`text-[13px] font-semibold ${danger ? 'text-destructive' : 'text-primary'}`}

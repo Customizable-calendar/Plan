@@ -1,7 +1,9 @@
-import { Button, palette } from '@noteapp/ui';
+import { Button } from '@noteapp/ui';
 import { SymbolView, type SymbolViewProps } from 'expo-symbols';
 import { useEffect, useRef, useState } from 'react';
 import { Pressable, Text, TextInput, type TextInputInstance, View } from 'react-native';
+
+import { useThemeColors } from '@/lib/theme';
 
 import {
   insertLineAfter,
@@ -83,6 +85,7 @@ export function Preview({
   onSlot,
   study,
 }: Props) {
+  const { colors } = useThemeColors();
   const blocks = parseBlocks(body);
   const setFocusLine = onFocusLine;
 
@@ -238,7 +241,7 @@ export function Preview({
                     onChange(replaceLine(body, row.line, `- ${name}: ${row.text}`));
                   }}
                   placeholder="이름"
-                  placeholderTextColor={palette.mutedForeground}
+                  placeholderTextColor={colors.mutedForeground}
                   onFocus={() => onActiveLine(row.line)}
                   accessibilityLabel="항목 이름"
                   className="w-28 p-0 text-sm leading-6 text-muted-foreground web:outline-none"
@@ -295,7 +298,7 @@ export function Preview({
                       }
                 }
                 size={22}
-                tintColor={block.checked ? palette.primary : palette.mutedForeground}
+                tintColor={block.checked ? colors.primary : colors.mutedForeground}
               />
             </Pressable>
             <LineInput
@@ -340,7 +343,7 @@ export function Preview({
                   : { ios: 'doc', android: 'description', web: 'description' }
               }
               size={22}
-              tintColor={palette.primary}
+              tintColor={colors.primary}
             />
             <Text className="flex-1 text-sm font-medium text-foreground" numberOfLines={1}>
               {block.name || '붙인 파일'}
@@ -373,7 +376,7 @@ export function Preview({
                   web: 'add_photo_alternate',
                 }}
                 size={22}
-                tintColor={palette.mutedForeground}
+                tintColor={colors.mutedForeground}
               />
               <View className="flex-1">
                 <Text className="text-sm font-medium text-foreground" numberOfLines={1}>
@@ -470,6 +473,7 @@ const FIELD_ICONS: Record<FieldKind, { icon: SymbolViewProps['name']; label: str
 
 /** 날짜, 사람, 장소 칸 오른쪽의 도우미 버튼. 그 밖의 칸에는 아무것도 없어요. */
 function FieldHelper({ label, onPress }: { label: string; onPress: (kind: FieldKind) => void }) {
+  const { colors } = useThemeColors();
   const kind = fieldKind(label);
   if (!kind) return null;
   return (
@@ -480,7 +484,7 @@ function FieldHelper({ label, onPress }: { label: string; onPress: (kind: FieldK
       onPress={() => onPress(kind)}
       className="h-6 w-6 items-center justify-center rounded-md active:bg-muted"
     >
-      <SymbolView name={FIELD_ICONS[kind].icon} size={18} tintColor={palette.primary} />
+      <SymbolView name={FIELD_ICONS[kind].icon} size={18} tintColor={colors.primary} />
     </Pressable>
   );
 }
@@ -499,6 +503,7 @@ interface LineInputProps {
 
 /** 꾸민 모양 그대로 고칠 수 있는 한 줄 입력칸. 길면 여러 줄로 넘어가요. */
 function LineInput(props: LineInputProps) {
+  const { colors } = useThemeColors();
   const ref = useRef<TextInputInstance>(null);
   // 커서를 이미 옮겼는지. 글자를 칠 때마다 커서가 끝으로 튀지 않게, focused가 켜질 때 한 번만 옮겨요.
   const moved = useRef(false);
@@ -551,7 +556,7 @@ function LineInput(props: LineInputProps) {
       rows={1} // 웹 입력칸은 기본이 두 줄 높이라 한 줄로 시작해요
       scrollEnabled={false}
       placeholder={props.placeholder}
-      placeholderTextColor={palette.mutedForeground}
+      placeholderTextColor={colors.mutedForeground}
       onFocus={props.onFocused}
       onChangeText={(text) => {
         // 엔터는 줄바꿈 글자로 들어와요. 한 줄은 본문의 한 줄이라 줄바꿈을 넣지 않고 엔터로 처리해요.
