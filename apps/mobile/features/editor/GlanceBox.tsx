@@ -48,3 +48,17 @@ export function GlanceStats({ items }: { items: { label: string; value: string }
     </View>
   );
 }
+
+/** 색이 무슨 뜻인지 알려주는 작은 설명 줄. 색만으로 구분하지 않게 글자를 같이 써요. */
+export function GlanceLegend({ items }: { items: { color: string; label: string }[] }) {
+  return (
+    <View className="mt-2 flex-row flex-wrap gap-x-4 gap-y-1">
+      {items.map((item) => (
+        <View key={item.label} className="flex-row items-center gap-1">
+          <View className={`h-3 w-3 rounded ${item.color}`} />
+          <Text className="text-[11px] text-muted-foreground">{item.label}</Text>
+        </View>
+      ))}
+    </View>
+  );
+}

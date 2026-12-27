@@ -1,6 +1,6 @@
 import { Pressable, Text, View } from 'react-native';
 
-import { GlanceBox, GlanceStats } from './GlanceBox';
+import { GlanceBox, GlanceStats, GlanceLegend } from './GlanceBox';
 import type { StudyWeek } from './studylog';
 import { minutesLabel } from './widgets';
 
@@ -80,6 +80,12 @@ export function StudyWeekView({ week, onOpen }: Props) {
             );
           })}
         </View>
+        <GlanceLegend
+          items={[
+            { color: 'bg-primary', label: '보고 있는 날' },
+            { color: 'bg-primary/40', label: '이번 주 다른 날' },
+          ]}
+        />
       </GlanceBox>
 
       <GlanceBox title="쓴 날">

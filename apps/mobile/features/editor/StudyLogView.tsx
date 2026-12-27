@@ -1,6 +1,6 @@
 import { Text, View } from 'react-native';
 
-import { GlanceBox, GlanceEmpty, GlanceStats } from './GlanceBox';
+import { GlanceBox, GlanceEmpty, GlanceStats, GlanceLegend } from './GlanceBox';
 import { dDayLabel } from './study';
 import { parseStudyLog } from './studylog';
 import type { TaskResult } from './tasks';
@@ -69,6 +69,13 @@ export function StudyLogView({ body, dDay, onWrite }: Props) {
                 </Text>
               ))}
             </View>
+            <GlanceLegend
+              items={[
+                { color: 'bg-primary', label: '1시간 다 함' },
+                { color: 'bg-primary/40', label: '조금 함' },
+                { color: 'bg-muted', label: '안 함' },
+              ]}
+            />
           </>
         ) : (
           <GlanceEmpty label="시간 기록에 공부한 시간을 칠해 보세요" onPress={onWrite} />
