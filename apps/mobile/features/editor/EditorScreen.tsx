@@ -75,6 +75,7 @@ import { Preview } from './Preview';
 import { StudyLogView } from './StudyLogView';
 import { isEmptyStudyLog, parseStudyLog, studyWeek } from './studylog';
 import { BlogPrepView } from './BlogPrepView';
+import { BlogReaderView } from './BlogReaderView';
 import { StudyWeekView } from './StudyWeekView';
 import { WorkWeekView } from './WorkWeekView';
 import { WorkLogView } from './WorkLogView';
@@ -663,12 +664,24 @@ export function EditorScreen() {
           />
         ) : isBlog ? (
           <SegmentTabs
-            items={['발행 준비', '쓰기']}
-            active={glance ? '발행 준비' : '쓰기'}
-            onChange={(v) => setGlance(v === '발행 준비')}
+            items={['발행 준비', '미리보기', '쓰기']}
+            active={!glance ? '쓰기' : weekly ? '미리보기' : '발행 준비'}
+            onChange={(v) => {
+              setGlance(v !== '쓰기');
+              // 블로그에서는 weekly 자리를 「미리보기」로 써요(두 번째 보기).
+              setWeekly(v === '미리보기');
+            }}
           />
         ) : null}
-        {glance && isBlog ? (
+        {glance && isBlog && weekly ? (
+          <BlogReaderView
+            title={doc.title}
+            body={doc.body}
+            template={template?.defaultContent}
+            imageUrl={filesAvailable ? fileUrl : undefined}
+            onWrite={() => setGlance(false)}
+          />
+        ) : glance && isBlog ? (
           <BlogPrepView title={doc.title} body={doc.body} onChange={(body) => edit({ body })} />
         ) : glance && workWeekData ? (
           <WorkWeekView
