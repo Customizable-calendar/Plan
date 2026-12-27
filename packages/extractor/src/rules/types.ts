@@ -10,6 +10,7 @@ export type Field =
   | 'allDay'
   | 'location'
   | 'attendee'
+  | 'method'
   | 'calendar'
   | 'url';
 
@@ -51,6 +52,8 @@ export interface ParsedEvent {
   allDay: boolean;
   durationMinutes?: number;
   location?: string;
+  /** 만나는 방법("줌으로", "전화로"). 장소와 따로 둬요. */
+  method?: string;
   attendees: string[];
   recurrence?: Recurrence;
   /** 시작 몇 분 전에 알릴지 */
@@ -95,6 +98,10 @@ export interface Lexicon {
   alarmWords: string[];
   alarmOffWords: string[];
   companionSuffixes: string[];
+  /** 사람 이름 뒤에 붙는 호칭 ("대리", "선배"). "님"은 따로 붙여 봐요. */
+  personTitles: string[];
+  /** "~으로/로"가 붙으면 장소가 아니라 만나는 방법인 말 ("줌", "전화") */
+  methodWords: string[];
   /** 양력 고정 공휴일: [월, 일] */
   holidays: Record<string, [number, number]>;
   /** 제목에서 지울 남은 조사/기호 */
