@@ -115,6 +115,17 @@ export async function listRecentDocuments(limit = 3): Promise<Document[]> {
   return (await listAllDocuments()).slice(0, limit);
 }
 
+/** 새 문서 시트 맨 위 「최근에 쓴 양식」. 최근에 고친 문서들의 양식을 겹치지 않게 limit개. */
+export async function listRecentTemplates(limit = 3): Promise<Template[]> {
+  const picked: Template[] = [];
+  for (const doc of await listAllDocuments()) {
+    if (picked.length >= limit) break;
+    const template = templates.find((t) => t.id === doc.templateId);
+    if (template && !picked.includes(template)) picked.push(template);
+  }
+  return picked;
+}
+
 // ── 미완성 세션 ──
 // 막 쓰기 기록을 오른쪽으로 넘기면 만들어져요. 양식(templateId)을 아직 고르지 않은 세션이에요.
 // docs_sessions에 template_id가 빈 세션으로 저장해요(예전 AsyncStorage 'sessions.drafts'는 처음 한 번 옮겨요).

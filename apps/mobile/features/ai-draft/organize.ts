@@ -1,7 +1,7 @@
 import type { AiRequest } from '@noteapp/ai-client';
 import type { Card } from '@noteapp/shared';
 
-import { keywordsFromRules } from './five-w';
+import { followsPrevious, keywordsFromRules, topicsByRules } from './five-w';
 import { type DraftSchedule, scheduleFromCard, todayInSeoul } from './schedule';
 
 // 막 쓴 메모를 일정으로 정리해요. 메모 기록에서 오른쪽으로 넘기면 여기로 와요.
@@ -194,15 +194,19 @@ export function parseOrganized(raw: string): OrganizedSchedule[] | null {
   }
 }
 
-/** AI를 못 쓸 때: 규칙으로 찾은 것을 그대로, 메모 하나를 한 주제로 */
+/**
+ * AI를 못 쓸 때(또는 안 불러도 될 때): 규칙으로 찾은 것을 그대로 보여줘요.
+ * 육하원칙은 규칙으로 뽑고(./five-w.ts, 못 찾은 칸은 비워요),
+ * 주제도 그 칸으로 묶어요(같은 사람, 같은 장소, 제목에 같은 낱말).
+ */
 export function fromRules(found: Card[], memo: string): OrganizedSchedule[] {
-  const topic = memo.trim().split(/[.\n]/)[0].slice(0, 12);
-  return found.map((c) => ({
+  const items = found.map((c) => ({
     ...scheduleFromCard(c),
-    topic,
-    // 육하원칙은 규칙으로 뽑아요(./five-w.ts). 못 찾은 칸은 비워요.
     keywords: keywordsFromRules(memo, c),
+    follows: followsPrevious(memo, c),
   }));
+  const topics = topicsByRules(items);
+  return items.map(({ follows: _follows, ...s }, i) => ({ ...s, topic: topics[i] }));
 }
 
 /** 주제별로 묶어요. 처음 나온 순서를 지켜요. */
