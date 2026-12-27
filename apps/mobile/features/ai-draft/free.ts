@@ -23,8 +23,9 @@ export function buildPickTemplateRequest(text: string, list: Template[]): AiRequ
       properties: { templateId: { type: 'string', enum: list.map((t) => t.id) } },
     },
     // 답은 몇 글자지만, AI가 먼저 생각하는 분량도 이 한도에서 빠져요. 100이면 생각만 하다 빈 답이 나와요.
+    // 편집기 AI 시트에서 짧은 답도 1024로는 빈 답이 나와서 3000으로 둬요.
     // 한도는 상한일 뿐이고, 실제로 쓴 만큼만 계산돼요.
-    maxTokens: 1024,
+    maxTokens: 3000,
   };
 }
 
