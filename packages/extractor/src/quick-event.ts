@@ -1,6 +1,7 @@
 import { parseEvent } from './rules';
 import type { ParsedEvent } from './rules';
 import { tidySpokenTitle } from './spoken';
+import { fromLocalFrame, toLocalFrame } from './zone';
 
 // 한마디 일정: "내일 3시 강남역에서 김 과장이랑 미팅"처럼 짧게 말한 것을 일정 하나로 바꿔요. (담당: B)
 // 날짜·시각·장소·사람은 메모 파서(parseEvent, A의 단어 사전)를 그대로 써요.
@@ -23,6 +24,8 @@ export interface QuickEvent {
 
 export interface QuickEventOptions {
   now?: Date;
+  /** IANA 시간대 (기본 Asia/Seoul). 기기 시간대와 상관없이 이 시간대 벽시계로 읽어요. */
+  timezone?: string;
   /** 이보다 긴 말은 한마디로 보지 않아요 (기본 60자) */
   maxChars?: number;
 }
@@ -66,7 +69,9 @@ export function quickEventFromSpeech(
 ): QuickEvent | undefined {
   const said = tidyQuickSpeech(text);
   if (!said || said.length > (options.maxChars ?? 60)) return undefined;
-  const p = parseEvent(said, { now: options.now ?? new Date() });
+  const tz = options.timezone ?? 'Asia/Seoul';
+  const at = (d: Date) => fromLocalFrame(d, tz).toISOString();
+  const p = parseEvent(said, { now: toLocalFrame(options.now ?? new Date(), tz) });
   if (!hasWhen(p) || !p.start) return undefined;
 
   const title = cleanTitle(p.title) || (p.attendees[0] ? `${p.attendees[0]} 만남` : '');
@@ -84,14 +89,14 @@ export function quickEventFromSpeech(
   if (isDeadline) {
     // 종일 마감은 그날 23:59(한국 시간)로 둬요. 메모 규칙과 같아요.
     const due = p.allDay ? new Date(p.start.getTime() + (24 * 60 - 1) * 60_000) : p.start;
-    return { ...base, kind: 'task', allDay: p.allDay, dueAt: due.toISOString() };
+    return { ...base, kind: 'task', allDay: p.allDay, dueAt: at(due) };
   }
   return {
     ...base,
     kind: 'event',
     allDay: p.allDay,
-    startAt: p.start.toISOString(),
-    endAt: (p.end ?? new Date(p.start.getTime() + 3600_000)).toISOString(),
+    startAt: at(p.start),
+    endAt: at(p.end ?? new Date(p.start.getTime() + 3600_000)),
   };
 }
 
