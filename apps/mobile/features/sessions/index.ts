@@ -16,5 +16,13 @@ export const feature = defineFeature({
   owner: 'A',
   screens: [{ route: 'sessions', title: '세션' }],
   homeWidget: { slot: 'recent', Component: RecentDocs },
-  lnb: [{ section: 'sessions', order: 10, Component: LnbSessions }],
+  lnb: [
+    {
+      section: 'sessions',
+      order: 10,
+      Component: LnbSessions,
+      // 세션 제목 옆 ＋: 세션 화면을 열면서 새 문서 시트를 바로 띄워요(누를 때마다 새 시각을 붙여요).
+      titleAction: { label: '새 세션', href: () => `/sessions?new=${Date.now()}` },
+    },
+  ],
 });
