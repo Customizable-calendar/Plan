@@ -1,9 +1,10 @@
 import type { Template, TemplateCategory, TemplateFormat } from '@noteapp/shared';
-import { palette } from '@noteapp/ui';
 import { SymbolView, type SymbolViewProps } from 'expo-symbols';
 import { useState } from 'react';
 import { Modal, Pressable, ScrollView, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+import { useThemeColors } from '@/lib/theme';
 
 import { FORMATS, formatsOf, GROUPS, TOPICS, topicsOf } from './groups';
 import { formatIcon, templateIcon } from './icons';
@@ -63,6 +64,7 @@ function toEntries(templates: Template[]): Entry[] {
 }
 
 export function NewSessionSheet(props: Props) {
+  const { colors } = useThemeColors();
   const { visible, templates, recent = [], onPick, onWay, onClose } = props;
   const insets = useSafeAreaInsets();
   // 형식을 고르는 중인 분류. null이면 첫 목록이에요.
@@ -111,7 +113,7 @@ export function NewSessionSheet(props: Props) {
               <SymbolView
                 name={{ ios: 'chevron.left', android: 'chevron_left', web: 'chevron_left' }}
                 size={20}
-                tintColor={palette.foreground}
+                tintColor={colors.foreground}
               />
             </Pressable>
           ) : null}
@@ -148,7 +150,7 @@ export function NewSessionSheet(props: Props) {
                       onPress={() => way(w.way)}
                       className="h-12 flex-1 flex-row items-center justify-center gap-2 rounded-lg border border-border bg-card active:bg-muted"
                     >
-                      <SymbolView name={w.icon} size={18} tintColor={palette.primary} />
+                      <SymbolView name={w.icon} size={18} tintColor={colors.primary} />
                       <Text className="text-sm font-semibold text-card-foreground">{w.label}</Text>
                     </Pressable>
                   ))}
@@ -208,6 +210,7 @@ export function NewSessionSheet(props: Props) {
 type IconName = ReturnType<typeof templateIcon>;
 
 function TemplateRow(props: { template: Template; icon: IconName; onPress: () => void }) {
+  const { colors } = useThemeColors();
   const t = props.template;
   return (
     <Pressable
@@ -217,7 +220,7 @@ function TemplateRow(props: { template: Template; icon: IconName; onPress: () =>
       className="flex-row gap-3 rounded-lg border border-border bg-card p-4 active:bg-muted"
     >
       <View className="h-11 w-11 items-center justify-center rounded-md bg-primary-soft">
-        <SymbolView name={props.icon} size={22} tintColor={palette.primary} />
+        <SymbolView name={props.icon} size={22} tintColor={colors.primary} />
       </View>
       <View className="flex-1 gap-1">
         <Text className="text-base font-bold text-card-foreground">{t.name}</Text>
@@ -242,6 +245,7 @@ function GroupRow(props: {
   icon: IconName;
   onPress: () => void;
 }) {
+  const { colors } = useThemeColors();
   return (
     <Pressable
       accessibilityRole="button"
@@ -250,7 +254,7 @@ function GroupRow(props: {
       className="flex-row items-center gap-3 rounded-lg border border-border bg-card p-4 active:bg-muted"
     >
       <View className="h-11 w-11 items-center justify-center rounded-md bg-primary-soft">
-        <SymbolView name={props.icon} size={22} tintColor={palette.primary} />
+        <SymbolView name={props.icon} size={22} tintColor={colors.primary} />
       </View>
       <View className="flex-1 gap-1">
         <Text className="text-base font-bold text-card-foreground">{props.name}</Text>
@@ -264,7 +268,7 @@ function GroupRow(props: {
       <SymbolView
         name={{ ios: 'chevron.right', android: 'chevron_right', web: 'chevron_right' }}
         size={18}
-        tintColor={palette.mutedForeground}
+        tintColor={colors.mutedForeground}
       />
     </Pressable>
   );
@@ -279,12 +283,13 @@ function FormatCard(props: {
   templates: Template[];
   onPick: (template: Template) => void;
 }) {
+  const { colors } = useThemeColors();
   const { name, description } = FORMATS[props.format];
   const only = props.templates.length === 1 ? props.templates[0] : undefined;
   const head = (
     <View className="flex-row items-center gap-3">
       <View className="h-11 w-11 items-center justify-center rounded-md bg-primary-soft">
-        <SymbolView name={formatIcon(props.format)} size={22} tintColor={palette.primary} />
+        <SymbolView name={formatIcon(props.format)} size={22} tintColor={colors.primary} />
       </View>
       <View className="flex-1 gap-1">
         <Text className="text-base font-bold text-card-foreground">{name}</Text>

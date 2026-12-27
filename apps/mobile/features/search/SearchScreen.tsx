@@ -1,14 +1,17 @@
-import { CountTabs, Icon, NoteRow, palette, Text } from '@noteapp/ui';
+import { CountTabs, Icon, NoteRow, Text } from '@noteapp/ui';
 import { router } from 'expo-router';
 import { FileTextIcon, MicIcon, SearchIcon, XIcon } from 'lucide-react-native';
 import { useMemo, useState } from 'react';
 import { Pressable, ScrollView, TextInput, View } from 'react-native';
+
+import { useThemeColors } from '@/lib/theme';
 
 import { type SearchHit, searchItems, useItems } from './data';
 
 // 검색 화면. 디자인 시스템 개편안(한 줄 검색창, 개수 붙는 탭, 상자 없는 결과 목록)을 따라요.
 // 문서와 받아쓰기 기록을 같이 찾아요. 받아쓴 글에서 찾으면 그 말이 나온 시각으로 녹음을 열어요.
 export function SearchScreen() {
+  const { colors } = useThemeColors();
   const { items, loading } = useItems();
   const [query, setQuery] = useState('');
   const [tab, setTab] = useState('all');
@@ -38,7 +41,7 @@ export function SearchScreen() {
             value={query}
             onChangeText={setQuery}
             placeholder="문서, 받아쓴 글 찾기"
-            placeholderTextColor={palette.mutedForeground}
+            placeholderTextColor={colors.mutedForeground}
             accessibilityLabel="전체 검색"
             returnKeyType="search"
             className="flex-1 text-base text-foreground"

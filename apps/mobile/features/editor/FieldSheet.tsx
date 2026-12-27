@@ -1,8 +1,10 @@
-import { Button, MonthGrid, type MonthDay, palette } from '@noteapp/ui';
+import { Button, MonthGrid, type MonthDay } from '@noteapp/ui';
 import { SymbolView } from 'expo-symbols';
 import { useState } from 'react';
 import { Linking, Modal, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+import { useThemeColors } from '@/lib/theme';
 
 import { longDate } from './format';
 
@@ -120,6 +122,7 @@ function DatePane({ onDone }: { onDone: (value: string) => void }) {
 }
 
 function MonthButton(props: { label: string; direction: 'left' | 'right'; onPress: () => void }) {
+  const { colors } = useThemeColors();
   return (
     <Pressable
       accessibilityRole="button"
@@ -135,7 +138,7 @@ function MonthButton(props: { label: string; direction: 'left' | 'right'; onPres
             : { ios: 'chevron.right', android: 'chevron_right', web: 'chevron_right' }
         }
         size={18}
-        tintColor={palette.foreground}
+        tintColor={colors.foreground}
       />
     </Pressable>
   );
@@ -145,6 +148,7 @@ const EMAIL = /^[^\s@,]+@[^\s@,]+\.[^\s@,]+$/;
 
 /** 사람: 메일 주소로 받아요(메모의 공동 작업자와 같은 방식). 칸에는 쉼표로 이어서 적어요. */
 function PeoplePane({ value, onDone }: { value: string; onDone: (value: string) => void }) {
+  const { colors } = useThemeColors();
   const [emails, setEmails] = useState(() =>
     value
       .split(/[,\s]+/)
@@ -171,7 +175,7 @@ function PeoplePane({ value, onDone }: { value: string; onDone: (value: string) 
           // 엔터로 추가한 뒤에도 입력칸에 커서를 남겨서 이어서 적게 해요.
           submitBehavior="submit"
           placeholder="이메일 입력"
-          placeholderTextColor={palette.mutedForeground}
+          placeholderTextColor={colors.mutedForeground}
           keyboardType="email-address"
           autoCapitalize="none"
           accessibilityLabel="사람 이메일"
@@ -199,7 +203,7 @@ function PeoplePane({ value, onDone }: { value: string; onDone: (value: string) 
             <SymbolView
               name={{ ios: 'xmark', android: 'close', web: 'close' }}
               size={12}
-              tintColor={palette.mutedForeground}
+              tintColor={colors.mutedForeground}
             />
           </Pressable>
         ))}
@@ -223,6 +227,7 @@ const MAPS: { label: string; url: (q: string) => string }[] = [
 
 /** 장소: 이름을 적고, 지도 앱에서 확인해요. 칸에는 장소 이름을 적어요. */
 function PlacePane({ value, onDone }: { value: string; onDone: (value: string) => void }) {
+  const { colors } = useThemeColors();
   const [place, setPlace] = useState(value);
   const query = place.trim();
 
@@ -232,7 +237,7 @@ function PlacePane({ value, onDone }: { value: string; onDone: (value: string) =
         value={place}
         onChangeText={setPlace}
         placeholder="장소 이름이나 주소 (예: 강남역 2번 출구)"
-        placeholderTextColor={palette.mutedForeground}
+        placeholderTextColor={colors.mutedForeground}
         accessibilityLabel="장소"
         className="h-10 rounded-md border border-input px-3 text-base text-foreground web:outline-none"
       />

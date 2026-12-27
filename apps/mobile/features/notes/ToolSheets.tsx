@@ -1,9 +1,10 @@
 import type { NoteReminder } from '@noteapp/shared';
-import { palette } from '@noteapp/ui';
 import { SymbolView } from 'expo-symbols';
 import { useState, type ReactNode } from 'react';
 import { Modal, Pressable, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+import { useThemeColors } from '@/lib/theme';
 
 import {
   dayKeyOf,
@@ -289,6 +290,7 @@ function MonthButton({
   direction: 'left' | 'right';
   onPress: () => void;
 }) {
+  const { colors } = useThemeColors();
   return (
     <Pressable
       accessibilityRole="button"
@@ -304,7 +306,7 @@ function MonthButton({
             : { ios: 'chevron.right', android: 'chevron_right', web: 'chevron_right' }
         }
         size={20}
-        tintColor={palette.foreground}
+        tintColor={colors.foreground}
       />
     </Pressable>
   );
@@ -323,6 +325,7 @@ export function CollaboratorSheet({
   onChange: (emails: string[]) => void;
   onClose: () => void;
 }) {
+  const { colors } = useThemeColors();
   const [input, setInput] = useState('');
   const [error, setError] = useState<string | null>(null);
 
@@ -343,7 +346,7 @@ export function CollaboratorSheet({
           onChangeText={setInput}
           onSubmitEditing={add}
           placeholder="이메일 입력"
-          placeholderTextColor={palette.mutedForeground}
+          placeholderTextColor={colors.mutedForeground}
           keyboardType="email-address"
           autoCapitalize="none"
           accessibilityLabel="공동 작업자 이메일"
@@ -401,6 +404,7 @@ export function HashtagSheet({
   onPick: (tag: string) => void;
   onClose: () => void;
 }) {
+  const { colors } = useThemeColors();
   const [input, setInput] = useState('');
   const [error, setError] = useState<string | null>(null);
 
@@ -426,7 +430,7 @@ export function HashtagSheet({
           onChangeText={setInput}
           onSubmitEditing={addTyped}
           placeholder="#태그 직접 입력"
-          placeholderTextColor={palette.mutedForeground}
+          placeholderTextColor={colors.mutedForeground}
           autoCapitalize="none"
           accessibilityLabel="해시태그 직접 입력"
           className="h-10 flex-1 rounded-md border border-input px-2 text-base text-foreground"
@@ -448,12 +452,13 @@ export function HashtagSheet({
 
 /** 종 아이콘 + 알림 시각 배지 (기록 말풍선이 써요) */
 export function ReminderBadge({ reminders }: { reminders: NoteReminder[] }) {
+  const { colors } = useThemeColors();
   return (
     <View className="flex-row items-center gap-1 self-start rounded-full bg-muted px-2 py-0.5">
       <SymbolView
         name={{ ios: 'bell', android: 'notifications', web: 'notifications' }}
         size={11}
-        tintColor={palette.mutedForeground}
+        tintColor={colors.mutedForeground}
       />
       <Text className="text-[11px] text-foreground" numberOfLines={1}>
         {formatReminders(reminders)}

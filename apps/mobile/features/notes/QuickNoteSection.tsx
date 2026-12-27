@@ -1,8 +1,9 @@
 import type { Note } from '@noteapp/shared';
-import { palette } from '@noteapp/ui';
 import { Link } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
 import { Pressable, Text, View } from 'react-native';
+
+import { useThemeColors } from '@/lib/theme';
 
 import { splitMemoPhotos } from './photos';
 import { QuickNoteInput } from './QuickNoteInput';
@@ -39,6 +40,7 @@ export function QuickNoteSection({ onSaved, autoFocus }: Props) {
 
 /** 기록에서 "체크리스트로 만들기"를 한 메모. 막 쓰기와 같이 볼 수 있게 바로 아래에 둬요. */
 function ChecklistSection() {
+  const { colors } = useThemeColors();
   const { checklists, toggleItem, remove } = useChecklists();
   if (checklists.length === 0) return null;
 
@@ -69,7 +71,7 @@ function ChecklistSection() {
                     <SymbolView
                       name={{ ios: 'checkmark', android: 'check', web: 'check' }}
                       size={12}
-                      tintColor={palette.primaryForeground}
+                      tintColor={colors.primaryForeground}
                     />
                   ) : null}
                 </View>
@@ -93,7 +95,7 @@ function ChecklistSection() {
             <SymbolView
               name={{ ios: 'xmark', android: 'close', web: 'close' }}
               size={16}
-              tintColor={palette.mutedForeground}
+              tintColor={colors.mutedForeground}
             />
           </Pressable>
         </View>

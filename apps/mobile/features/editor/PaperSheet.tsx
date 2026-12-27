@@ -1,8 +1,10 @@
-import { Button, palette } from '@noteapp/ui';
+import { Button } from '@noteapp/ui';
 import { SymbolView } from 'expo-symbols';
 import { type ReactNode, useState } from 'react';
 import { ActivityIndicator, Modal, Pressable, ScrollView, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+import { useThemeColors } from '@/lib/theme';
 
 import { keywordTag, type PaperExtract, type PaperPart } from './paper';
 import { type PdfUpload } from './usePaper';
@@ -24,6 +26,7 @@ interface Props {
  * 사용자가 고른 것만 본문에 넣어요. 못 찾은 것은 못 찾았다고 보여주고 지어내지 않아요.
  */
 export function PaperSheet({ state, error, notice, upload, onApply, onClose }: Props) {
+  const { colors } = useThemeColors();
   const insets = useSafeAreaInsets();
   const found = state && state !== 'loading' ? state : null;
   // 사용자가 바꾼 고르기. 다른 PDF 결과(found)가 오면 처음 고르기(찾은 것 전부)로 돌아가요.
@@ -73,7 +76,7 @@ export function PaperSheet({ state, error, notice, upload, onApply, onClose }: P
         {upload ? (
           <View className="flex-row items-center gap-2 px-5 pb-3">
             {upload === 'uploading' ? (
-              <ActivityIndicator size="small" color={palette.mutedForeground} />
+              <ActivityIndicator size="small" color={colors.mutedForeground} />
             ) : (
               <SymbolView
                 name={{
@@ -82,7 +85,7 @@ export function PaperSheet({ state, error, notice, upload, onApply, onClose }: P
                   web: 'check_circle',
                 }}
                 size={16}
-                tintColor={palette.primary}
+                tintColor={colors.primary}
               />
             )}
             <Text className="text-sm text-muted-foreground">
@@ -95,7 +98,7 @@ export function PaperSheet({ state, error, notice, upload, onApply, onClose }: P
 
         {state === 'loading' ? (
           <View className="items-center gap-2 py-10">
-            <ActivityIndicator color={palette.mutedForeground} />
+            <ActivityIndicator color={colors.mutedForeground} />
             <Text className="text-sm text-muted-foreground">PDF를 읽는 중이에요</Text>
           </View>
         ) : found ? (
@@ -190,6 +193,7 @@ function Item(props: {
   onToggle: () => void;
   children: ReactNode;
 }) {
+  const { colors } = useThemeColors();
   if (props.missing) {
     return (
       <View className="flex-row items-center gap-3 rounded-lg bg-muted px-3 py-2.5">
@@ -219,7 +223,7 @@ function Item(props: {
                 }
           }
           size={20}
-          tintColor={props.on ? palette.primary : palette.mutedForeground}
+          tintColor={props.on ? colors.primary : colors.mutedForeground}
         />
         <Text className="flex-1 text-sm font-semibold text-foreground">{props.title}</Text>
         {props.source ? (

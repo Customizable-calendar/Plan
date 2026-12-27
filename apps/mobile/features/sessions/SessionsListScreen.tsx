@@ -4,7 +4,7 @@ import {
   type Template,
   type TemplateCategory,
 } from '@noteapp/shared';
-import { DaySectionTitle, Icon, palette, ScrollChips, Text, TreeRow } from '@noteapp/ui';
+import { DaySectionTitle, Icon, ScrollChips, Text, TreeRow } from '@noteapp/ui';
 import { router, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import {
   FileDownIcon,
@@ -34,6 +34,7 @@ import {
 import { useDataContextVersion } from '@/lib/local-first';
 import { importMarkdownFiles } from '@/lib/markdown-io';
 import { listTagCategories } from '@/lib/tag-categories';
+import { useThemeColors } from '@/lib/theme';
 
 import { ConfirmDialog } from './ConfirmDialog';
 import {
@@ -61,6 +62,7 @@ const CATEGORIES: { key: string; value: TemplateCategory | undefined; label: str
 
 /** 세션 자료함: 검색 + 분류 칩 + 양식 폴더 트리(TreeRow) + 새 세션 버튼 */
 export function SessionsListScreen() {
+  const { colors } = useThemeColors();
   const insets = useSafeAreaInsets();
   const [category, setCategory] = useState<TemplateCategory>();
   const [selectedTag, setSelectedTag] = useState<string>();
@@ -377,7 +379,7 @@ export function SessionsListScreen() {
             value={query}
             onChangeText={setQuery}
             placeholder="제목, 내용, 태그로 찾기"
-            placeholderTextColor={palette.mutedForeground}
+            placeholderTextColor={colors.mutedForeground}
             accessibilityLabel="세션 검색"
             returnKeyType="search"
             className="flex-1 text-base text-foreground"

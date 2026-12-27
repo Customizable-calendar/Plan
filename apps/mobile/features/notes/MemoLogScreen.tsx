@@ -1,10 +1,11 @@
 import type { Note } from '@noteapp/shared';
-import { palette } from '@noteapp/ui';
 import { Link, router } from 'expo-router';
 import { SymbolView, type SymbolViewProps } from 'expo-symbols';
 import { useRef, useState } from 'react';
 import { Pressable, ScrollView, type ScrollViewInstance, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+import { useThemeColors } from '@/lib/theme';
 
 import { formatTime } from './format';
 import { formatClock, formatDay, groupByDay } from './log';
@@ -164,6 +165,7 @@ export function MemoLogScreen() {
 
 /** 중요한 메모: 지우기 전까지 남아 있어요. */
 function ImportantSection({ notes, onRemove }: { notes: Note[]; onRemove: (id: string) => void }) {
+  const { colors } = useThemeColors();
   return (
     <View className="gap-2">
       <Text className="text-[13px] font-semibold text-muted-foreground">중요한 메모</Text>
@@ -193,7 +195,7 @@ function ImportantSection({ notes, onRemove }: { notes: Note[]; onRemove: (id: s
               <SymbolView
                 name={{ ios: 'xmark', android: 'close', web: 'close' }}
                 size={16}
-                tintColor={palette.mutedForeground}
+                tintColor={colors.mutedForeground}
               />
             </Pressable>
           </View>
@@ -243,6 +245,7 @@ function ActionBar({
   onAction: (kind: ActionKind) => void;
   onClose: () => void;
 }) {
+  const { colors } = useThemeColors();
   return (
     <View
       accessibilityRole="toolbar"
@@ -260,7 +263,7 @@ function ActionBar({
           <SymbolView
             name={a.icon}
             size={18}
-            tintColor={a.kind === 'trash' ? palette.destructive : palette.foreground}
+            tintColor={a.kind === 'trash' ? colors.destructive : colors.foreground}
           />
         </Pressable>
       ))}
@@ -275,7 +278,7 @@ function ActionBar({
         <SymbolView
           name={{ ios: 'xmark', android: 'close', web: 'close' }}
           size={16}
-          tintColor={palette.mutedForeground}
+          tintColor={colors.mutedForeground}
         />
       </Pressable>
     </View>
@@ -299,6 +302,7 @@ function LogBubble({
   onLongPress: () => void;
   onPress: () => void;
 }) {
+  const { colors } = useThemeColors();
   const people = note.collaborators ?? [];
   return (
     <View className="flex-row items-end justify-end gap-1.5">
@@ -318,7 +322,7 @@ function LogBubble({
               web: 'star',
             }}
             size={16}
-            tintColor={important ? palette.primary : palette.mutedForeground}
+            tintColor={important ? colors.primary : colors.mutedForeground}
           />
         </Pressable>
         <Text className="text-[11px] text-muted-foreground">{formatClock(note.createdAt)}</Text>
