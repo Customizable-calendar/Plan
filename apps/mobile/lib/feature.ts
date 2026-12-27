@@ -49,6 +49,11 @@ export interface FeatureLnbBlock {
   Component: ComponentType<{ onNavigate: (href: string) => void }>;
   /** 개발자 계정으로 로그인했을 때만 보여요. */
   devOnly?: boolean;
+  /**
+   * 섹션 제목 옆 ＋ 버튼(디자인 시스템 LnbSection의 action). 예: 세션 옆 새 세션.
+   * label은 읽어 주기 이름, href는 누를 때마다 불러서 갈 주소를 받아요.
+   */
+  titleAction?: { label: string; href: () => string };
 }
 
 /** @deprecated 홈 위젯(`homeWidget`)으로 옮기는 중이에요. 옮기기 전 섹션은 홈 맨 아래에 그대로 나와요. */
