@@ -1,5 +1,10 @@
-import { type CalendarEvent, type Document, normalizeHashtagList, type Template } from '@noteapp/shared';
-import { Icon, palette, SaveStatus, Text } from '@noteapp/ui';
+import {
+  type CalendarEvent,
+  type Document,
+  normalizeHashtagList,
+  type Template,
+} from '@noteapp/shared';
+import { Icon, palette, SaveStatus, SegmentTabs, Text } from '@noteapp/ui';
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import {
   CalendarPlusIcon,
@@ -67,6 +72,8 @@ import { fileLine } from './paper';
 import { PaperSheet } from './PaperSheet';
 import { PhotoTray } from './PhotoTray';
 import { Preview } from './Preview';
+import { WorkLogView } from './WorkLogView';
+import { isEmptyWorkLog, parseWorkLog } from './worklog';
 import { DocumentTagSheet } from './DocumentTagSheet';
 import { ExportSheet } from './ExportSheet';
 import { FieldSheet, type FieldTarget } from './FieldSheet';
@@ -78,6 +85,7 @@ import { dDayLabel, studyInfo } from './study';
 
 /** 학습일지 양식 id. 번호, D-day, 복습 연결을 이 양식에서만 보여줘요. */
 const STUDY_LOG = 'study-log';
+const WORK_LOG = 'work-log';
 
 /** 편집기: 상자 없는 흰 바탕, 상단바 양식 이름, 제목 아래 상태 칩, 키보드 위 서식 막대 */
 export function EditorScreen() {
@@ -97,6 +105,8 @@ export function EditorScreen() {
   const [dirty, setDirty] = useState(false);
   const [savedAt, setSavedAt] = useState<Date | null>(null);
   const [previewing, setPreviewing] = useState(false);
+  // 업무일지 「한눈에」 보기. md를 읽어서 칸마다 다른 모양으로 보여줘요(WorkLogView).
+  const [glance, setGlance] = useState(false);
   // 미리보기에서 커서를 옮길 줄과, 마지막으로 누른 줄
   const [previewFocus, setPreviewFocus] = useState<number | null>(null);
   const [activeLine, setActiveLine] = useState<number | null>(null);
@@ -129,6 +139,10 @@ export function EditorScreen() {
       // 양식으로 쓴 문서는 모두 꾸민 모양(미리보기)으로 먼저 열어요. 마크다운은 연필 버튼으로 봐요.
       // 사진 위주 양식(format: photo)은 사진이 중심이라 사진함도 처음부터 열어 둬요.
       setPreviewing(Boolean(result.template));
+      // 업무일지는 쓴 내용이 있으면 「한눈에」 보기로 먼저 열어요. 빈 양식이면 쓰기부터요.
+      setGlance(
+        result.template?.id === WORK_LOG && !isEmptyWorkLog(parseWorkLog(result.document.body)),
+      );
       setTrayOpen(result.template?.format === 'photo');
       const end = result.document.body.length;
       setSelection({ start: end, end });
@@ -505,7 +519,11 @@ export function EditorScreen() {
                 accessibilityRole="button"
                 accessibilityLabel={previewing ? '편집으로 돌아가기' : '미리보기'}
                 hitSlop={10}
-                onPress={() => setPreviewing((on) => !on)}
+                onPress={() => {
+                  // 「한눈에」 보기 중에 누르면 쓰기 화면으로 돌아가요.
+                  setGlance(false);
+                  setPreviewing((on) => !on);
+                }}
               >
                 <Icon
                   as={previewing ? PencilIcon : EyeIcon}
@@ -606,7 +624,20 @@ export function EditorScreen() {
           </Text>
         ) : null}
         <View className="my-1 h-px bg-border" />
-        {previewing ? (
+        {template?.id === WORK_LOG ? (
+          <SegmentTabs
+            items={['한눈에', '쓰기']}
+            active={glance ? '한눈에' : '쓰기'}
+            onChange={(v) => setGlance(v === '한눈에')}
+          />
+        ) : null}
+        {glance ? (
+          <WorkLogView
+            body={doc.body}
+            onChange={(body) => edit({ body })}
+            onWrite={() => setGlance(false)}
+          />
+        ) : previewing ? (
           <Preview
             body={doc.body}
             onChange={(body) => edit({ body })}
@@ -668,7 +699,7 @@ export function EditorScreen() {
         <FormatBar
           onFormat={format}
           active={activeFormat}
-          showFormats={!previewing}
+          showFormats={!previewing && !glance}
           trailing={
             <View className="flex-row">
               <BarIcon
