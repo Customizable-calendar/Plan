@@ -1,3 +1,5 @@
+import { DAY_LABELS, weekStart } from './studylog';
+
 // 업무일지 md를 "한눈에 보기" 화면용으로 읽어요. 화면 없이 쓰는 순수 함수예요.
 // md가 원본이고, 보기는 그걸 읽기만 해요. 체크를 바꿀 때만 그 줄의 [ ]와 [x]를 바꿔요.
 // 제목은 이름 일부로 너그럽게 맞춰요(예: "한 일", "오늘 한 일"). 못 읽은 칸은 글 그대로 보여줘요.
@@ -143,4 +145,74 @@ export function isEmptyWorkLog(log: WorkLog): boolean {
     !log.retro &&
     log.others.every((o) => !o.lines.length)
   );
+}
+
+// ---------- 이번 주 보기 ----------
+
+/** 이번 주 하루치 */
+export interface WorkWeekDay {
+  label: string;
+  date: Date;
+  /** 그날 끝낸 목표 수와 전체 목표 수 */
+  goalsDone: number;
+  goalsTotal: number;
+  /** 그날 한 일 수 */
+  did: number;
+  docId: string | null;
+  /** 지금 보고 있는 일지의 날인지 */
+  isBase: boolean;
+}
+
+export interface WorkWeek {
+  days: WorkWeekDay[];
+  writtenDays: number;
+  /** 이번 주 목표 달성률(%). 목표가 하나도 없으면 null */
+  goalRate: number | null;
+  didCount: number;
+  /** 이번 주 못 한 일. 어느 요일인지 같이 */
+  missed: { label: string; text: string; reason: string }[];
+  /** 이번 주 이슈와 공유할 것 (같은 글은 한 번만) */
+  issues: string[];
+}
+
+/** 같은 주(월~일) 업무일지를 모아요. 그날 일지가 여러 개면 가장 최근에 고친 것만 써요. */
+export function workWeek(
+  docs: { id: string; day: Date; body: string; updatedAt: string }[],
+  base: Date,
+): WorkWeek {
+  const start = weekStart(base);
+  const same = (a: Date, b: Date) => a.toDateString() === b.toDateString();
+  const missed: WorkWeek['missed'] = [];
+  const issues = new Set<string>();
+
+  const days = DAY_LABELS.map((label, i) => {
+    const date = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
+    const doc = docs
+      .filter((d) => same(d.day, date))
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
+    const log = doc ? parseWorkLog(doc.body) : null;
+    for (const text of log?.missed ?? [])
+      missed.push({ label, text, reason: log?.missedReason ?? '' });
+    for (const text of log?.issues ?? []) issues.add(text);
+    return {
+      label,
+      date,
+      goalsDone: log?.goals.filter((g) => g.done).length ?? 0,
+      goalsTotal: log?.goals.length ?? 0,
+      did: log?.did.length ?? 0,
+      docId: doc?.id ?? null,
+      isBase: same(date, base),
+    };
+  });
+
+  const done = days.reduce((sum, d) => sum + d.goalsDone, 0);
+  const total = days.reduce((sum, d) => sum + d.goalsTotal, 0);
+  return {
+    days,
+    writtenDays: days.filter((d) => d.docId).length,
+    goalRate: total ? Math.round((done / total) * 100) : null,
+    didCount: days.reduce((sum, d) => sum + d.did, 0),
+    missed,
+    issues: [...issues],
+  };
 }

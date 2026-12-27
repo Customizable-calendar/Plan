@@ -75,8 +75,9 @@ import { Preview } from './Preview';
 import { StudyLogView } from './StudyLogView';
 import { isEmptyStudyLog, parseStudyLog, studyWeek } from './studylog';
 import { StudyWeekView } from './StudyWeekView';
+import { WorkWeekView } from './WorkWeekView';
 import { WorkLogView } from './WorkLogView';
-import { isEmptyWorkLog, parseWorkLog } from './worklog';
+import { isEmptyWorkLog, parseWorkLog, workWeek } from './worklog';
 import { DocumentTagSheet } from './DocumentTagSheet';
 import { ExportSheet } from './ExportSheet';
 import { FieldSheet, type FieldTarget } from './FieldSheet';
@@ -175,17 +176,20 @@ export function EditorScreen() {
   });
   const isResearch = template?.category === 'research';
   const isStudyLog = template?.id === STUDY_LOG;
+  const isWorkLog = template?.id === WORK_LOG;
+  const logTemplate = isStudyLog || isWorkLog ? template?.id : null;
 
+  // 같은 양식의 다른 일지들. 학습일지 정보(D-day, 복습)와 「이번 주」 보기가 써요.
   useEffect(() => {
-    if (!isStudyLog) return;
+    if (!logTemplate) return;
     let alive = true;
     listEditedDocuments().then(
-      (list) => alive && setStudyDocs(list.filter((d) => d.templateId === STUDY_LOG)),
+      (list) => alive && setStudyDocs(list.filter((d) => d.templateId === logTemplate)),
     );
     return () => {
       alive = false;
     };
-  }, [isStudyLog]);
+  }, [logTemplate]);
 
   /** 되돌리기, 다시 하기로 꺼낸 모습을 문서에 넣어요. 이건 기록에 다시 남기지 않아요. */
   function restore(snapshot: Snapshot | null) {
@@ -230,18 +234,18 @@ export function EditorScreen() {
   // 학습일지 번호, 시험 D-day, 1일, 3일, 7일 전 복습할 일지
   const study = isStudyLog ? studyInfo(doc, studyDocs) : null;
   // 이번 주 학습일지. 보고 있는 일지는 저장 전 내용(doc)으로 바꿔 넣어요.
-  const week =
-    isStudyLog && weekly
-      ? studyWeek(
-          [doc, ...studyDocs.filter((d) => d.id !== doc.id)].map((d) => ({
-            id: d.id,
-            day: logDay(d),
-            body: d.body,
-            updatedAt: d.updatedAt,
-          })),
-          logDay(doc),
-        )
+  // 이번 주 일지들. 보고 있는 일지는 저장 전 내용(doc)으로 바꿔 넣어요.
+  const weekDocs =
+    logTemplate && weekly
+      ? [doc, ...studyDocs.filter((d) => d.id !== doc.id)].map((d) => ({
+          id: d.id,
+          day: logDay(d),
+          body: d.body,
+          updatedAt: d.updatedAt,
+        }))
       : null;
+  const week = weekDocs && isStudyLog ? studyWeek(weekDocs, logDay(doc)) : null;
+  const workWeekData = weekDocs && isWorkLog ? workWeek(weekDocs, logDay(doc)) : null;
 
   function edit(patch: Partial<Pick<Document, 'title' | 'body' | 'tags'>>, kind?: ChangeKind) {
     if (doc && ('title' in patch || 'body' in patch)) {
@@ -645,9 +649,9 @@ export function EditorScreen() {
           </Text>
         ) : null}
         <View className="my-1 h-px bg-border" />
-        {template?.id === WORK_LOG || isStudyLog ? (
+        {logTemplate ? (
           <SegmentTabs
-            items={isStudyLog ? ['한눈에', '이번 주', '쓰기'] : ['한눈에', '쓰기']}
+            items={['한눈에', '이번 주', '쓰기']}
             active={!glance ? '쓰기' : weekly ? '이번 주' : '한눈에'}
             onChange={(v) => {
               setGlance(v !== '쓰기');
@@ -655,7 +659,16 @@ export function EditorScreen() {
             }}
           />
         ) : null}
-        {glance && week ? (
+        {glance && workWeekData ? (
+          <WorkWeekView
+            week={workWeekData}
+            onOpen={(docId) =>
+              docId === doc.id
+                ? setWeekly(false)
+                : router.push({ pathname: '/editor/[id]', params: { id: docId } })
+            }
+          />
+        ) : glance && week ? (
           <StudyWeekView
             week={week}
             onOpen={(docId) =>

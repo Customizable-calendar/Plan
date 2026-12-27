@@ -124,7 +124,7 @@ export interface StudyWeek {
   subjects: { name: string; minutes: number }[];
 }
 
-const DAY_LABELS = ['월', '화', '수', '목', '금', '토', '일'];
+export const DAY_LABELS = ['월', '화', '수', '목', '금', '토', '일'];
 
 /** 그 날이 들어 있는 주의 월요일 0시 */
 export function weekStart(day: Date): Date {
