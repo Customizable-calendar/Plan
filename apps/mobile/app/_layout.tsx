@@ -12,7 +12,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { stackScreens } from '@/features/registry';
 import { downloadAndInstallApk } from '@/lib/apk-install';
-import { useThemeColors, useWebDarkClass } from '@/lib/theme';
+import { useThemeColors, useWebDarkMode } from '@/lib/theme';
 import { useLatestUpdate, useNewApkNotice } from '@/lib/updates';
 import { LaunchLoading } from '@/shell/LaunchLoading';
 import { Lnb } from '@/shell/Lnb';
@@ -102,7 +102,7 @@ function NewApkBanner() {
 // 로그인은 설정의 계정 칸에서 열어요. 개발일지·퀴즈처럼 계정이 꼭 필요한 화면은 그 화면에서 로그인을 안내해요.
 export default function RootLayout() {
   useLatestUpdate(); // 머지된 새 버전을 켤 때 바로 적용해요 (lib/updates.ts)
-  useWebDarkClass(); // 웹 본문도 다크 모드를 따라가게 해요 (lib/theme.ts)
+  useWebDarkMode(); // 웹도 다크 모드를 따라가게 해요 (lib/theme.ts)
   const navTheme = useNavTheme();
   const { dark } = useThemeColors();
 
