@@ -1,4 +1,9 @@
-import { type CalendarEvent, type Document, normalizeHashtagList, type Template } from '@noteapp/shared';
+import {
+  type CalendarEvent,
+  type Document,
+  normalizeHashtagList,
+  type Template,
+} from '@noteapp/shared';
 import { Icon, palette, SaveStatus, Text } from '@noteapp/ui';
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import {
@@ -68,6 +73,7 @@ import { PaperSheet } from './PaperSheet';
 import { PhotoTray } from './PhotoTray';
 import { Preview } from './Preview';
 import { DocumentTagSheet } from './DocumentTagSheet';
+import { AiSheet, type ApplyMode } from './AiSheet';
 import { ExportSheet } from './ExportSheet';
 import { FieldSheet, type FieldTarget } from './FieldSheet';
 import { buildSlashItems, findSlashQuery, type SlashItem } from './slash';
@@ -109,6 +115,8 @@ export function EditorScreen() {
   const [fieldTarget, setFieldTarget] = useState<FieldTarget | null>(null);
   // 내보내기 시트 (.md 파일, 폴더 저장, 블로그용 글, 텍스트 공유)
   const [exporting, setExporting] = useState(false);
+  // AI 시트 (카드로 채우기, 다시 쓰기, 일정 뽑기)
+  const [aiOpen, setAiOpen] = useState(false);
   // 문서 해시태그 편집 시트 및 자동추출 상태
   const [tagging, setTagging] = useState(false);
   const [autoTagging, setAutoTagging] = useState(false);
@@ -242,6 +250,22 @@ export function EditorScreen() {
     if (!doc) return;
     await saveNow();
     router.push({ pathname: '/draft', params: { documentId: doc.id } });
+  }
+
+  /** AI 시트에서 넣기를 누른 제안을 본문에 넣어요. 한 번에 바뀐 것으로 기록해서 Ctrl+Z로 되돌려요. */
+  function applyAi(text: string, mode: ApplyMode) {
+    if (!doc) return;
+    history.remember({ title: doc.title, body: doc.body }, 'block');
+    setDoc(
+      (d) =>
+        d && {
+          ...d,
+          body: mode === 'replace' ? text : `${d.body.trimEnd()}\n\n${text}\n`,
+          updatedAt: new Date().toISOString(),
+        },
+    );
+    setDirty(true);
+    setSavedAt(null);
   }
 
   async function saveNow() {
@@ -700,13 +724,8 @@ export function EditorScreen() {
               ) : null}
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="AI로 초안 만들기"
-                onPress={() =>
-                  router.push({
-                    pathname: '/draft',
-                    params: doc.templateId ? { templateId: doc.templateId } : undefined,
-                  })
-                }
+                accessibilityLabel="AI 쓰기"
+                onPress={() => setAiOpen(true)}
                 className="h-12 w-12 items-center justify-center rounded-md active:bg-muted"
               >
                 <Icon as={SparklesIcon} size={20} className="text-primary" />
@@ -728,6 +747,15 @@ export function EditorScreen() {
         onClose={() => setTagging(false)}
       />
       <FieldSheet target={fieldTarget} onDone={fillField} onClose={() => setFieldTarget(null)} />
+      <AiSheet
+        visible={aiOpen}
+        template={template}
+        body={doc.body}
+        onApply={applyAi}
+        onApplyTitle={(title) => edit({ title }, 'block')}
+        onPullSchedules={() => void pullSchedules()}
+        onClose={() => setAiOpen(false)}
+      />
       <ExportSheet
         visible={exporting}
         document={doc}
