@@ -58,6 +58,7 @@ export function Lnb() {
   const { open, hide } = useLnb();
   const devMode = useDevMode();
   const insets = useSafeAreaInsets();
+  const { colors } = useThemeColors();
 
   const navigate = (href: string) => {
     hide();
@@ -76,12 +77,31 @@ export function Lnb() {
             {SECTIONS.map(({ key, title }) => {
               const entries = lnbEntries(key).filter(({ entry }) => !entry.devOnly || devMode);
               if (!entries.length) return null;
+              // 섹션 제목 옆 ＋ (디자인 시스템 LnbSection의 action). 기능이 titleAction으로 넘겨요.
+              const action = entries
+                .map(({ entry }) => (isBlock(entry) ? entry.titleAction : undefined))
+                .find(Boolean);
               return (
                 <View key={key} className="gap-0.5 border-t border-border px-3 py-2.5">
                   {title ? (
-                    <Text className="px-2 pb-1 pt-0.5 text-xs font-semibold text-muted-foreground">
-                      {title}
-                    </Text>
+                    <View className="flex-row items-center justify-between px-2 pb-1 pt-0.5">
+                      <Text className="text-xs font-semibold text-muted-foreground">{title}</Text>
+                      {action ? (
+                        <Pressable
+                          onPress={() => navigate(action.href())}
+                          accessibilityRole="button"
+                          accessibilityLabel={action.label}
+                          hitSlop={14}
+                          className="rounded-md active:bg-muted"
+                        >
+                          <SymbolView
+                            name={{ ios: 'plus', android: 'add', web: 'add' }}
+                            size={16}
+                            tintColor={colors.mutedForeground}
+                          />
+                        </Pressable>
+                      ) : null}
+                    </View>
                   ) : null}
                   {entries.map(({ id, entry }, i) =>
                     isBlock(entry) ? (
