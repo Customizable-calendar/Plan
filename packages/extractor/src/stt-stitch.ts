@@ -1,5 +1,6 @@
 // 온디바이스 받아쓰기 조각 이어 붙이기·한국어 후처리·개인 단어 사전 추출. (담당: B)
 // 네이티브 모듈 없이 순수 문자열로 동작해 Vitest로 바로 검증할 수 있어요.
+import { wordsFromEventTitles } from './quick-event';
 
 /** 자막/음향 표시 잡음([음악], (박수), ♪ 등) */
 const SOUND_TAGS =
@@ -94,6 +95,8 @@ export interface PersonalVocabularyInput {
   tagNames?: readonly string[];
   /** 최근 문서 제목(프로젝트·주제 키워드 추출) */
   docTitles?: readonly string[];
+  /** 메모를 일정으로 정리할 때 남긴 주제와 키워드(AI 초안의 육하원칙 칸) */
+  keywords?: readonly string[];
 }
 
 export interface NearbyEventCandidate {
@@ -229,13 +232,18 @@ export function extractPersonalVocabulary(input: PersonalVocabularyInput): strin
     out.push(word);
   };
 
-  for (const title of input.eventTitles ?? []) {
+  // 일정 제목은 메모 파서로 사람과 장소를 먼저 떼요. "김 과장이랑 미팅" → "김 과장", "미팅"
+  const fromEvents = wordsFromEventTitles(input.eventTitles ?? []);
+  for (const name of fromEvents.people) add(name);
+  for (const place of fromEvents.places) add(place);
+  for (const title of fromEvents.titles) {
     for (const token of title.split(/[\s,/:|()-]+/)) {
       if (token.length >= 2) add(token);
     }
   }
   for (const name of input.personNames ?? []) add(name);
   for (const tag of input.tagNames ?? []) add(tag);
+  for (const word of input.keywords ?? []) add(word);
   for (const title of input.docTitles ?? []) {
     for (const token of title.split(/[\s,/:|()-]+/)) {
       if (token.length >= 2) add(token);

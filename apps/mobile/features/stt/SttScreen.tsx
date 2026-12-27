@@ -3,6 +3,7 @@ import {
   pickCurrentEventTitle,
   pickNearbyEventTitles,
   punctuateSpoken,
+  quickEventFromSpeech,
 } from '@noteapp/extractor';
 import type { CalendarEvent, Card, SpeakerNames, SttNote } from '@noteapp/shared';
 import {
@@ -31,6 +32,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { router, useLocalSearchParams } from 'expo-router';
 
+import { listScheduleKeywords } from '@/features/ai-draft';
 import { listCalendarEvents } from '@/features/calendar';
 import { findCardsFromTranscript, linkCardsToRecording, listCards } from '@/features/cards';
 import { listAllDocuments } from '@/lib/documents';
@@ -83,6 +85,7 @@ import {
 } from './recordings';
 import { EventLink } from './EventLink';
 import { MyWords } from './MyWords';
+import { QuickEventSheet } from './QuickEventSheet';
 import { SmallButton } from './SmallButton';
 import { canFindSpeakers, speakerModelReady } from './speakers';
 import type { Found } from './TranscriptAi';
@@ -514,8 +517,9 @@ function Recorder({
       listCards().catch(() => [] as Card[]),
       listTagCategories().catch(() => []),
       listAllDocuments().catch(() => []),
+      listScheduleKeywords().catch(() => []),
     ])
-      .then(([calendarEvents, cards, categories, docs]) => {
+      .then(([calendarEvents, cards, categories, docs, scheduleKeywords]) => {
         const eventCards = cards
           .filter((c) => c.type === 'event' && c.startAt)
           .map((c) => ({ title: c.title, startAt: c.startAt, endAt: c.endAt }));
@@ -525,9 +529,16 @@ function Recorder({
         const personNames = cards.filter((c) => c.type === 'person').map((c) => c.title);
         const tagNames = categories.flatMap((c) => [c.name, ...c.tags]);
         const docTitles = docs.slice(0, 20).map((d) => d.title);
+        // 메모를 일정으로 정리할 때 남긴 주제와 누구, 어디, 무엇(AI 초안 육하원칙 칸). 최근 것부터 써요.
+        const keywords = scheduleKeywords
+          .slice(-30)
+          .reverse()
+          .flatMap((r) => [r.topic, r.keywords.who, r.keywords.where, r.keywords.what]);
         setNearbyEvents(eventTitles);
         setContextReady(true);
-        setAutoWords(extractPersonalVocabulary({ eventTitles, personNames, tagNames, docTitles }));
+        setAutoWords(
+          extractPersonalVocabulary({ eventTitles, personNames, tagNames, docTitles, keywords }),
+        );
       })
       .catch(() => setContextReady(true));
   }, []);
@@ -664,6 +675,14 @@ function Recorder({
     };
   }, [found, session, doneResult]);
 
+  // 한마디 일정: 30초 안쪽으로 짧게 말했고 날짜나 시각이 있으면 바로 일정으로 넣을지 물어요.
+  // 긴 회의는 그대로 노트와 카드로 가요. 한 번 닫으면 같은 받아쓰기에서는 다시 안 띄워요.
+  const quick = useMemo(() => {
+    if (!doneResult || !session || doneResult.durationMs > 30_000) return undefined;
+    return quickEventFromSpeech(doneResult.text, { now: new Date(session.createdAt) });
+  }, [doneResult, session]);
+  const [quickClosed, setQuickClosed] = useState('');
+
   // 지난 받아쓰기를 다시 열었을 때
   const [opened, setOpened] = useState<SttNote | null>(null);
   const openedDirtyRef = useRef(false);
@@ -775,46 +794,56 @@ function Recorder({
 
   if (state.phase === 'done')
     return (
-      <NoteView
-        key={resultKey}
-        title={session?.title}
-        onTitleChange={(title) => setSession((prev) => (prev ? { ...prev, title } : prev))}
-        result={state.result}
-        segments={labeled?.key === segmentVersion ? labeled.segments : state.result.segments}
-        marks={marks}
-        found={found}
-        context={noteContext}
-        refining={state.refining}
-        refineModelLabel={precisionModel?.label}
-        denoise={denoiserSupported && denoise}
-        autoSpeakers={speakersSupported && autoSpeakers}
-        autoPolish={autoPolish}
-        polishKey={segmentVersion}
-        onCards={(cards: Card[], byAi?: boolean) => setFound({ kind: 'found', cards, byAi })}
-        onSegments={(next) => setLabeled({ key: segmentVersion, segments: next })}
-        onRefine={
-          precisionModel &&
-          state.result.recordingId &&
-          (state.result.modelId ?? model.id) !== precisionModel.id
-            ? () => refineRecordingById(state.result.recordingId)
-            : undefined
-        }
-        onCancelRefine={() => void cancelRefine()}
-        onMarks={setMarks}
-        speakerNames={speakerNames}
-        onSpeakerNames={(next) => {
-          absorbSpeakerNames(next);
-          setSpeakerNames(next);
-        }}
-        onLearnWord={learnIntoWords}
-        noteId={session?.id}
-        onNew={() => {
-          setFound(null);
-          setMarks([]);
-          setSpeakerNames({});
-          reset();
-        }}
-      />
+      <>
+        {quick && session && quickClosed !== resultKey ? (
+          <QuickEventSheet
+            key={resultKey}
+            quick={quick}
+            sttNoteId={session.id}
+            onClose={() => setQuickClosed(resultKey)}
+          />
+        ) : null}
+        <NoteView
+          key={resultKey}
+          title={session?.title}
+          onTitleChange={(title) => setSession((prev) => (prev ? { ...prev, title } : prev))}
+          result={state.result}
+          segments={labeled?.key === segmentVersion ? labeled.segments : state.result.segments}
+          marks={marks}
+          found={found}
+          context={noteContext}
+          refining={state.refining}
+          refineModelLabel={precisionModel?.label}
+          denoise={denoiserSupported && denoise}
+          autoSpeakers={speakersSupported && autoSpeakers}
+          autoPolish={autoPolish}
+          polishKey={segmentVersion}
+          onCards={(cards: Card[], byAi?: boolean) => setFound({ kind: 'found', cards, byAi })}
+          onSegments={(next) => setLabeled({ key: segmentVersion, segments: next })}
+          onRefine={
+            precisionModel &&
+            state.result.recordingId &&
+            (state.result.modelId ?? model.id) !== precisionModel.id
+              ? () => refineRecordingById(state.result.recordingId)
+              : undefined
+          }
+          onCancelRefine={() => void cancelRefine()}
+          onMarks={setMarks}
+          speakerNames={speakerNames}
+          onSpeakerNames={(next) => {
+            absorbSpeakerNames(next);
+            setSpeakerNames(next);
+          }}
+          onLearnWord={learnIntoWords}
+          noteId={session?.id}
+          onNew={() => {
+            setFound(null);
+            setMarks([]);
+            setSpeakerNames({});
+            reset();
+          }}
+        />
+      </>
     );
 
   return (
