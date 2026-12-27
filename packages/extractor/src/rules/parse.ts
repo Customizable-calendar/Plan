@@ -31,8 +31,12 @@ const lookup = <T>(map: Record<string, T>, word: string): T | undefined => {
 
 /** 앞 글자가 한글/영문/숫자가 아님 (단어 시작) */
 const S = '(?<![가-힣A-Za-z0-9])';
-/** 날짜·시간 뒤에 붙는 조사 */
-const TAIL = '(?:부터|까지|에는|에도|에|엔|날|쯤|경)?';
+/** "오늘 안에", "이번 주 내로"처럼 마감을 뜻하는 말 */
+const WITHIN = '(?:안에|안으로|내에|내로|중에|중으로)';
+/** 날짜·시간 뒤에 붙는 조사. "오늘은"의 "은"도 같이 먹어요. */
+const TAIL = `(?:부터|까지|에는|에도|에|엔|날|쯤|경|은|는|\\s*${WITHIN})?`;
+/** 마감으로 보는 날짜 끝 ("까지", "안에") */
+const UNTIL_END = new RegExp(`(?:까지|${WITHIN})\\s*$`);
 const WD = '[월화수목금토일]';
 const SINO = '[이삼사오육칠팔구]?십[일이삼사오육칠팔구]?|[일이삼사오육칠팔구]';
 const SINO_DIGITS: Record<string, number> = {
@@ -71,6 +75,8 @@ function compile(L: Lexicon) {
   const WD_TOKEN = `${WD}(?:요일)?(?=[월화수목금토일\\s,·/]|$|마다|에|엔)`;
   const WD_LIST = `((?:${WD_TOKEN}[\\s,·/]*)+)`;
   const ALARM = alt(L.alarmWords);
+  /** 이름 + 호칭 ("김 대리", "수진 선배", "팀장님") */
+  const TITLED = `(?:[가-힣]{1,4}\\s?)?(?:${alt(L.personTitles)})님?`;
   const re = (src: string, flags = 'g') => new RegExp(src, flags);
 
   return {
@@ -116,7 +122,9 @@ function compile(L: Lexicon) {
     weekend: re(`${S}(?:(${WEEK_PREFIX})\\s*)?주말${TAIL}${END}`),
     week: re(`${S}(${WEEK})${TAIL}${END}`),
     holiday: re(`${S}(${alt(Object.keys(L.holidays))})${TAIL}${END}`),
-    bareDay: re(`${S}(\\d{1,2})\\s*일(?=\\s*(?:부터|까지|에|엔)(?![가-힣]))${TAIL}`),
+    bareDay: re(
+      `${S}(?<!박\\s*)(\\d{1,2})\\s*일(?!\\s*(?:동안|간|후|뒤|전|째|차|마다|씩))${TAIL}${END}`,
+    ),
     bareDayAfterTilde: re(`(?<=[~\\-–]\\s*)(\\d{1,2})\\s*일${TAIL}`),
 
     timeRange: re(`(?:(${DP})\\s*)?(?<!\\d)(\\d{1,2})\\s*[-~]\\s*(\\d{1,2})\\s*시(?!간)${TAIL}`),
@@ -135,11 +143,23 @@ function compile(L: Lexicon) {
     durHalfDay: re(`${S}반나절`),
 
     implicit: re(`${S}(${alt(Object.keys(L.implicitTimes))})(?:에|엔|때)?(?![가-힣])`),
+    // "시 없이 쓴 하루 구간" ("오늘 밤에 짐 싸기"의 "밤에")
+    dayPart: re(`${S}(?:${DP})(?:에는|에|엔)?(?![가-힣])`),
     mention: re('@([^\\s@,]+)'),
     companion: re(
       `${S}((?:[가-힣A-Za-z]{2,10}\\s*,\\s*)*[가-힣A-Za-z]{2,10}?)(?:${alt(L.companionSuffixes)})(?![가-힣])`,
     ),
+    // 호칭이 붙은 사람("김 대리와 함께", "수진 선배랑", "팀장님과"). 호칭이 있으면 "과/와"만 붙어도 사람이에요.
+    companionTitled: re(
+      `${S}((?:${TITLED}\\s*,\\s*)*${TITLED})(?:${alt([...L.companionSuffixes, '과', '와'])})(?![가-힣])`,
+    ),
+    // "줌으로", "구글 밋으로" 같은 만나는 방법(어떻게)
+    method: re(`${S}(${alt(L.methodWords)})\\s*(?:으로|로)(?![가-힣])`, 'gi'),
     location: re(`${S}([가-힣A-Za-z0-9]+?)에서(?![가-힣])`),
+    // "성수 오늘파스타에서"처럼 두 낱말로 된 장소. 언제·누구 바로 뒤에 올 때만 써요.
+    locationPair: re(`${S}([가-힣A-Za-z0-9]+\\s+[가-힣A-Za-z0-9]+?)에서(?![가-힣])`),
+    // 끝에 "에서" 없이 붙은 역 이름("동기 모임 강남역")
+    station: re(`${S}([가-힣]{2,}역)\\s*$`),
   };
 }
 
@@ -203,7 +223,7 @@ export function parseEvent(input: string, options: ParseOptions = {}): ParsedEve
     digits ? Number(digits) : half ? 30 : sinoWord ? sino(sinoWord) : 0;
   const dayPart = (w?: string) => (w ? lookup(L.dayParts, w) : undefined);
   const unitMinutes = (u: string) => (u === '일' ? 1440 : u === '시간' ? 60 : 1);
-  const isUntil = (m: RegExpMatchArray) => /까지\s*$/.test(m[0]);
+  const isUntil = (m: RegExpMatchArray) => UNTIL_END.test(m[0]);
 
   /** 연도 없는 날짜는 기준일(prev 또는 오늘)보다 이전이면 다음 해로 */
   const monthDay =
@@ -219,10 +239,13 @@ export function parseEvent(input: string, options: ParseOptions = {}): ParsedEve
       return date;
     };
   const fixed = (date: Date | null) => () => date;
-  const inWeek = (offset: number | undefined, weekday: number) =>
-    offset === undefined
-      ? nextWeekday(today, weekday)
-      : addDays(mondayOf(today), offset * 7 + ((weekday + 6) % 7));
+  // "월요일"만 쓰면 다가오는 월요일이에요. 오늘이 월요일이면 오늘이 아니라 다음 주 월요일로 봐요
+  // (오늘이면 보통 "오늘"이라고 써요).
+  const inWeek = (offset: number | undefined, weekday: number) => {
+    if (offset !== undefined) return addDays(mondayOf(today), offset * 7 + ((weekday + 6) % 7));
+    const next = nextWeekday(today, weekday);
+    return next.getTime() === today.getTime() ? addDays(next, 7) : next;
+  };
 
   // 1. URL, 캘린더(/회사), 할 일 접두어
   result.url = sc.first('url', [[R.url, (m) => m[0]]]);
@@ -432,7 +455,15 @@ export function parseEvent(input: string, options: ParseOptions = {}): ParsedEve
       [R.timeNum, (m) => [{ hour: Number(m[1]), minute: minuteOf(m[2], m[3], m[4]) }]],
       [R.timeNat, (m) => [{ hour: toNumber(m[1]), minute: minuteOf(m[2], m[3], m[4]) }]],
       [R.clock, (m) => [{ hour: Number(m[2]), minute: Number(m[3]), dp: dayPart(m[1]) }]],
-      [R.noonMidnight, (m) => [{ hour: m[1] === '정오' ? 12 : 0, minute: 0, dp: 'am' as const }]],
+      // 정오는 낮 12시, 자정은 0시예요. "오전 12시"로 두면 0시가 돼서 오후로 둬요.
+      [
+        R.noonMidnight,
+        (m) => [
+          m[1] === '정오'
+            ? { hour: 12, minute: 0, dp: 'pm' as const }
+            : { hour: 0, minute: 0, dp: 'am' as const },
+        ],
+      ],
     ])
     .flat()
     .filter((t) => t.hour <= 24 && t.minute < 60);
@@ -460,13 +491,38 @@ export function parseEvent(input: string, options: ParseOptions = {}): ParsedEve
       if (sc.followsField(c.start, ['date', 'recurrence'])) sc.take(c, 'time');
     }
   }
+  // "오늘 밤에"처럼 시 없이 쓴 하루 구간도 날짜 바로 뒤에 있으면 제목에서 빼요. 시각은 정하지 않아요.
+  for (const c of sc.find([[R.dayPart, () => true]])) {
+    if (sc.followsField(c.start, ['date'])) sc.take(c, 'time');
+  }
 
-  // 9. 참석자, 장소
+  // 9. 참석자, 방법, 장소
+  const names = (m: RegExpMatchArray) => m[1].split(/\s*,\s*/);
   result.attendees = [
     ...sc.all('attendee', [[R.mention, (m) => [m[1]]]]).flat(),
-    ...sc.all('attendee', [[R.companion, (m) => m[1].split(/\s*,\s*/)]]).flat(),
+    ...sc
+      .all('attendee', [
+        [R.companionTitled, names],
+        [R.companion, names],
+      ])
+      .flat(),
   ];
-  result.location = sc.first('location', [[R.location, (m) => m[1]]]);
+  result.method = sc.first('method', [[R.method, (m) => m[1]]]);
+  /** 바로 앞(공백만 사이에 둠)에 날짜·시각·사람 같은 인식된 구간이 있는가 */
+  const afterField = (start: number) =>
+    sc.followsField(start, ['date', 'time', 'recurrence', 'attendee', 'duration', 'method']);
+  result.location = sc.first('location', [
+    [R.locationPair, (m) => (afterField(m.index!) ? m[1].replace(/\s+/g, ' ') : null)],
+    [R.location, (m) => m[1]],
+  ]);
+  if (!result.location) {
+    // 역 이름은 제목 뒤에 따로 있을 때만 장소로 봐요("내일3시강남역"은 제목으로 남겨요).
+    const [c] = sc.find([[R.station, (m) => m[1]]]);
+    if (c && /[가-힣A-Za-z0-9]/.test(sc.remainder().slice(0, c.start))) {
+      sc.take(c, 'location');
+      result.location = c.value;
+    }
+  }
 
   // 10. 시작/종료 계산
   const startDate = dates[0]?.date;

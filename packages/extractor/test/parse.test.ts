@@ -178,3 +178,54 @@ describe('extractor로 옮긴 뒤 고친 것', () => {
     expect(parse('다음 주말 캠핑').start).toEqual(at(11, 7));
   });
 });
+
+describe('점수판을 보며 고친 것', () => {
+  it('"15일"처럼 조사 없이 쓴 날짜', () => {
+    const e = parse('28일 오후 4시 미용실');
+    expect(e.start).toEqual(at(10, 28, 16));
+    expect(e.title).toBe('미용실');
+    // 기간·횟수는 날짜가 아니에요.
+    expect(parse('3일 동안 여행').start).toBeUndefined();
+  });
+
+  it('정오는 낮 12시', () => {
+    expect(parse('내일 정오 점심 회의').start).toEqual(at(10, 27, 12));
+  });
+
+  it('오늘과 같은 요일만 쓰면 다음 주', () => {
+    expect(parse('월요일 3시 회의').start).toEqual(at(11, 2, 15)); // 오늘이 월요일
+  });
+
+  it('"안에"는 마감', () => {
+    const e = parse('오늘 안에 보고서 끝내기');
+    expect(e.title).toBe('보고서 끝내기');
+    expect(e.spans.find((s) => s.field === 'date')?.text).toBe('오늘 안에');
+  });
+
+  it('호칭이 붙은 사람', () => {
+    expect(parse('내일 김 대리와 함께 출장').attendees).toEqual(['김 대리']);
+    expect(parse('내일 점심 수진 선배랑 밥').attendees).toEqual(['수진 선배']);
+    const e = parse('금요일 3시 팀장님과 면담');
+    expect(e.attendees).toEqual(['팀장님']);
+    expect(e.title).toBe('면담');
+  });
+
+  it('두 낱말 장소, 역 이름, 만나는 방법', () => {
+    const e = parse('내일 7시 성수 오늘파스타에서 저녁');
+    expect(e.location).toBe('성수 오늘파스타');
+    expect(e.title).toBe('저녁');
+    // 장소 앞 낱말이 제목이면 붙이지 않아요.
+    expect(parse('내일 팀 회의 대회의실에서').location).toBe('대회의실');
+    expect(parse('금요일 6시 동기 모임 강남역').location).toBe('강남역');
+    const z = parse('금요일 3시 줌으로 기획 회의');
+    expect(z.method).toBe('줌');
+    expect(z.location).toBeUndefined();
+    expect(z.title).toBe('기획 회의');
+  });
+
+  it('날짜 뒤 "밤에"는 제목에서 빼고 시각은 정하지 않는다', () => {
+    const e = parse('오늘 밤에 짐 싸기');
+    expect(e.title).toBe('짐 싸기');
+    expect(e.allDay).toBe(true);
+  });
+});

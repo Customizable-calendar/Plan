@@ -59,3 +59,14 @@ export function topicsOf(items: Template[], format: TemplateFormat): Template[] 
   const rank = (t: Template) => (t.topic ? TOPIC_ORDER.indexOf(t.topic) : TOPIC_ORDER.length);
   return items.filter((t) => t.format === format).sort((a, b) => rank(a) - rank(b));
 }
+
+/**
+ * 묶음 안에서 이 양식을 알려주는 짧은 이름. 예: 맛집 리뷰는 "맛집", 맛집 사진 포스트는 "맛집 사진".
+ * 블로그 글(일반, 줄글)은 빈 글자예요. 자료함 블로그 폴더에서 문서 옆에 보여줘요.
+ */
+export function variantName(template: Template | undefined): string {
+  if (!template || !groupOf(template)) return '';
+  const topic = template.topic && template.topic !== 'general' ? TOPICS[template.topic] : '';
+  const photo = template.format === 'photo' ? '사진' : '';
+  return [topic, photo].filter(Boolean).join(' ');
+}
