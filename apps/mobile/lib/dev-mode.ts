@@ -14,7 +14,8 @@ const DUMMY_STORAGE_KEY = 'noteapp:dev-dummy-mode:v1';
 const LOCAL_DUMMY_DEFAULT =
   (typeof __DEV__ !== 'undefined' && __DEV__) ||
   (typeof window !== 'undefined' &&
-    (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'));
+    // 배포된 폰 앱에는 window는 있어도 window.location이 없어서 ?.로 읽어요.
+    (window.location?.hostname === 'localhost' || window.location?.hostname === '127.0.0.1'));
 
 let eligible = LOCAL_DUMMY_DEFAULT;
 let devModeRequested = LOCAL_DUMMY_DEFAULT;
