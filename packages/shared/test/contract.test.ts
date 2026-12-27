@@ -91,6 +91,23 @@ describe('세션 템플릿', () => {
     }
   });
 
+  it('모든 칸에 누가 채우는지(fill)가 있고, 모든 양식에 AI 할 일(aiJob)이 있다', () => {
+    for (const t of templates) {
+      expect(['extract', 'organize', 'caption', 'minimal'], `${t.id}의 aiJob`).toContain(t.aiJob);
+      for (const s of t.sections) expect(['ai', 'user'], `${t.id}.${s.key}`).toContain(s.fill);
+      // AI가 채울 칸이 하나도 없으면 AI 초안을 쓸 이유가 없어요.
+      expect(t.sections.some((s) => s.fill === 'ai'), t.id).toBe(true);
+    }
+  });
+
+  it('블로그 양식의 발행 관리, 체크리스트, 회고 칸은 사용자가 채운다', () => {
+    for (const t of templates.filter((t) => t.category === 'blog')) {
+      for (const key of ['publish', 'checklist', 'retro']) {
+        expect(t.sections.find((s) => s.key === key)?.fill, `${t.id}.${key}`).toBe('user');
+      }
+    }
+  });
+
   it('형식과 주제는 블로그 양식에만 있다', () => {
     for (const t of templates.filter((t) => t.category !== 'blog')) {
       expect(t.format, t.id).toBeUndefined();

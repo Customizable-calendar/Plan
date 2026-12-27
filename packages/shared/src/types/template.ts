@@ -4,7 +4,24 @@ export interface TemplateSection {
   title: string;
   /** 사용자와 AI에게 주는 짧은 안내 */
   hint: string;
+  /**
+   * 이 칸을 누가 채우는지. 없으면 'ai'로 봐요.
+   * - ai: AI 초안이 채워요.
+   * - user: 사용자가 직접 채워요(사진, 발행 관리, 체크리스트처럼). AI에게 보내지 않고 양식의 기본 내용을 그대로 둬요.
+   */
+  fill?: TemplateSectionFill;
 }
+
+export type TemplateSectionFill = 'ai' | 'user';
+
+/**
+ * 이 양식에서 AI가 주로 하는 일. AI 초안 지침과 AI 시트의 추천 버튼을 정할 때 써요.
+ * - extract: 뽑기. 메모와 카드에서 사실을 찾아 칸에 나눠요(업무일지, 회의록, 연구논문).
+ * - organize: 정리, 다듬기. 막 쓴 글을 발행용 구조로 나누고 말투를 살려 다듬어요(줄글 블로그).
+ * - caption: 짧게 쓰기. 사진에 붙일 짧은 글과 해시태그(사진 포스트).
+ * - minimal: 거의 안 함. 사용자가 직접 기록하고 AI는 요약만 해요(학습일지).
+ */
+export type TemplateAiJob = 'extract' | 'organize' | 'caption' | 'minimal';
 
 /** 양식 분류. 세션 목록의 칩 필터에 써요. */
 export type TemplateCategory = 'work' | 'blog' | 'meeting' | 'research';
@@ -35,6 +52,8 @@ export interface Template {
   sections: TemplateSection[];
   /** AI 초안을 만들 때 함께 보내는 지침 */
   aiInstructions: string;
+  /** AI가 주로 하는 일. 없으면 'organize'로 봐요. */
+  aiJob?: TemplateAiJob;
   /** 분류. 없으면 '전체'에서만 보여요. */
   category?: TemplateCategory;
   icon?: TemplateIcon;
