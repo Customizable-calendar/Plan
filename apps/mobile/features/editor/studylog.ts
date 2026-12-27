@@ -98,3 +98,86 @@ export function isEmptyStudyLog(log: StudyLog): boolean {
     !log.retro.length
   );
 }
+
+// ---- 이번 주 보기: 같은 주(월요일부터 일요일)의 학습일지를 모아요. ----
+
+export interface StudyWeekDay {
+  /** 월, 화, ... */
+  label: string;
+  date: Date;
+  minutes: number;
+  /** 그날 쓴 일지 id. 없으면 null */
+  docId: string | null;
+  isBase: boolean;
+}
+
+export interface StudyWeek {
+  days: StudyWeekDay[];
+  totalMinutes: number;
+  /** 쓴 날 수 */
+  writtenDays: number;
+  /** 이번 주 할 일 결과로 센 달성률. 결과를 하나도 안 적었으면 null */
+  rate: number | null;
+  /** 기준 날부터 거꾸로 이어서 쓴 날 수 (이번 주 안에서) */
+  streak: number;
+  /** 과목별 실제 공부 분. 많은 순서예요. */
+  subjects: { name: string; minutes: number }[];
+}
+
+const DAY_LABELS = ['월', '화', '수', '목', '금', '토', '일'];
+
+/** 그 날이 들어 있는 주의 월요일 0시 */
+export function weekStart(day: Date): Date {
+  const offset = (day.getDay() + 6) % 7; // 월요일이 0
+  return new Date(day.getFullYear(), day.getMonth(), day.getDate() - offset);
+}
+
+/**
+ * docs: 학습일지들 ({ id, day: 일지의 날, body, updatedAt }).
+ * base: 기준 날(보고 있는 일지의 날). 그 주를 모으고, 연속 기록은 이 날부터 거꾸로 세요.
+ */
+export function studyWeek(
+  docs: { id: string; day: Date; body: string; updatedAt: string }[],
+  base: Date,
+): StudyWeek {
+  const start = weekStart(base);
+  const same = (a: Date, b: Date) => a.toDateString() === b.toDateString();
+  const subjects = new Map<string, number>();
+  let done = 0;
+  let judged = 0;
+
+  const days = DAY_LABELS.map((label, i) => {
+    const date = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
+    // 그날 일지가 여러 개면 가장 최근에 고친 것
+    const doc = docs
+      .filter((d) => same(d.day, date))
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
+    let minutes = 0;
+    if (doc) {
+      const log = parseStudyLog(doc.body);
+      minutes = log.studyMinutes;
+      done += log.summary.done;
+      judged += log.summary.done + log.summary.partly + log.summary.missed;
+      for (const t of log.tasks) {
+        const actual = Number.parseInt(t.actual, 10) || 0;
+        if (t.subject && actual) subjects.set(t.subject, (subjects.get(t.subject) ?? 0) + actual);
+      }
+    }
+    return { label, date, minutes, docId: doc?.id ?? null, isBase: same(date, base) };
+  });
+
+  // 연속 기록: 기준 날부터 거꾸로, 일지가 있는 날이 이어지는 만큼
+  let streak = 0;
+  for (let i = days.findIndex((d) => d.isBase); i >= 0 && days[i]?.docId; i--) streak++;
+
+  return {
+    days,
+    totalMinutes: days.reduce((sum, d) => sum + d.minutes, 0),
+    writtenDays: days.filter((d) => d.docId).length,
+    rate: judged ? Math.round((done / judged) * 100) : null,
+    streak,
+    subjects: [...subjects.entries()]
+      .map(([name, minutes]) => ({ name, minutes }))
+      .sort((a, b) => b.minutes - a.minutes),
+  };
+}

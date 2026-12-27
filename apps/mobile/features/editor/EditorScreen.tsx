@@ -73,7 +73,8 @@ import { PaperSheet } from './PaperSheet';
 import { PhotoTray } from './PhotoTray';
 import { Preview } from './Preview';
 import { StudyLogView } from './StudyLogView';
-import { isEmptyStudyLog, parseStudyLog } from './studylog';
+import { isEmptyStudyLog, parseStudyLog, studyWeek } from './studylog';
+import { StudyWeekView } from './StudyWeekView';
 import { WorkLogView } from './WorkLogView';
 import { isEmptyWorkLog, parseWorkLog } from './worklog';
 import { DocumentTagSheet } from './DocumentTagSheet';
@@ -83,7 +84,7 @@ import { buildSlashItems, findSlashQuery, type SlashItem } from './slash';
 import { SlashMenu } from './SlashMenu';
 import { type ChangeKind, type Snapshot, useEditHistory } from './useEditHistory';
 import { usePaper } from './usePaper';
-import { dDayLabel, studyInfo } from './study';
+import { dDayLabel, logDay, studyInfo } from './study';
 
 /** 학습일지 양식 id. 번호, D-day, 복습 연결을 이 양식에서만 보여줘요. */
 const STUDY_LOG = 'study-log';
@@ -109,6 +110,8 @@ export function EditorScreen() {
   const [previewing, setPreviewing] = useState(false);
   // 업무일지, 학습일지 「한눈에」 보기. md를 읽어서 칸마다 다른 모양으로 보여줘요(WorkLogView, StudyLogView).
   const [glance, setGlance] = useState(false);
+  // 학습일지 「이번 주」 보기. glance가 켜져 있을 때만 써요.
+  const [weekly, setWeekly] = useState(false);
   // 미리보기에서 커서를 옮길 줄과, 마지막으로 누른 줄
   const [previewFocus, setPreviewFocus] = useState<number | null>(null);
   const [activeLine, setActiveLine] = useState<number | null>(null);
@@ -143,6 +146,7 @@ export function EditorScreen() {
       setPreviewing(Boolean(result.template));
       // 업무일지, 학습일지는 쓴 내용이 있으면 「한눈에」 보기로 먼저 열어요. 빈 양식이면 쓰기부터요.
       const opened = result.document.body;
+      setWeekly(false);
       setGlance(
         (result.template?.id === WORK_LOG && !isEmptyWorkLog(parseWorkLog(opened))) ||
           (result.template?.id === STUDY_LOG && !isEmptyStudyLog(parseStudyLog(opened))),
@@ -225,6 +229,19 @@ export function EditorScreen() {
 
   // 학습일지 번호, 시험 D-day, 1일, 3일, 7일 전 복습할 일지
   const study = isStudyLog ? studyInfo(doc, studyDocs) : null;
+  // 이번 주 학습일지. 보고 있는 일지는 저장 전 내용(doc)으로 바꿔 넣어요.
+  const week =
+    isStudyLog && weekly
+      ? studyWeek(
+          [doc, ...studyDocs.filter((d) => d.id !== doc.id)].map((d) => ({
+            id: d.id,
+            day: logDay(d),
+            body: d.body,
+            updatedAt: d.updatedAt,
+          })),
+          logDay(doc),
+        )
+      : null;
 
   function edit(patch: Partial<Pick<Document, 'title' | 'body' | 'tags'>>, kind?: ChangeKind) {
     if (doc && ('title' in patch || 'body' in patch)) {
@@ -630,12 +647,24 @@ export function EditorScreen() {
         <View className="my-1 h-px bg-border" />
         {template?.id === WORK_LOG || isStudyLog ? (
           <SegmentTabs
-            items={['한눈에', '쓰기']}
-            active={glance ? '한눈에' : '쓰기'}
-            onChange={(v) => setGlance(v === '한눈에')}
+            items={isStudyLog ? ['한눈에', '이번 주', '쓰기'] : ['한눈에', '쓰기']}
+            active={!glance ? '쓰기' : weekly ? '이번 주' : '한눈에'}
+            onChange={(v) => {
+              setGlance(v !== '쓰기');
+              setWeekly(v === '이번 주');
+            }}
           />
         ) : null}
-        {glance && isStudyLog ? (
+        {glance && week ? (
+          <StudyWeekView
+            week={week}
+            onOpen={(docId) =>
+              docId === doc.id
+                ? setWeekly(false)
+                : router.push({ pathname: '/editor/[id]', params: { id: docId } })
+            }
+          />
+        ) : glance && isStudyLog ? (
           <StudyLogView
             body={doc.body}
             dDay={study?.dDay ?? null}

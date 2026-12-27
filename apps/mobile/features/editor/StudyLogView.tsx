@@ -27,7 +27,6 @@ const RESULT_STYLE: Record<TaskResult, string> = {
 export function StudyLogView({ body, dDay, onWrite }: Props) {
   const log = parseStudyLog(body);
   const { summary } = log;
-  const judged = summary.done + summary.partly + summary.missed;
 
   return (
     <View className="gap-3">
@@ -58,7 +57,7 @@ export function StudyLogView({ body, dDay, onWrite }: Props) {
               {log.hours.map((m, h) => (
                 <View
                   key={h}
-                  accessibilityLabel={`${h}시 ${m}분`}
+                  accessibilityLabel={`${h}시 ${minutesLabel(m)}`}
                   className={`flex-1 ${m >= 60 ? 'bg-primary' : m > 0 ? 'bg-primary/40' : 'bg-muted'}`}
                 />
               ))}
@@ -78,7 +77,7 @@ export function StudyLogView({ body, dDay, onWrite }: Props) {
 
       <GlanceBox
         title="할 일"
-        count={log.tasks.length ? `${judged}/${log.tasks.length}` : undefined}
+        count={log.tasks.length ? `${summary.done}/${log.tasks.length} 끝냄` : undefined}
       >
         {log.tasks.length ? (
           <>
