@@ -74,6 +74,7 @@ import { PhotoTray } from './PhotoTray';
 import { Preview } from './Preview';
 import { StudyLogView } from './StudyLogView';
 import { isEmptyStudyLog, parseStudyLog, studyWeek } from './studylog';
+import { BlogPrepView } from './BlogPrepView';
 import { StudyWeekView } from './StudyWeekView';
 import { WorkWeekView } from './WorkWeekView';
 import { WorkLogView } from './WorkLogView';
@@ -178,6 +179,8 @@ export function EditorScreen() {
   const isStudyLog = template?.id === STUDY_LOG;
   const isWorkLog = template?.id === WORK_LOG;
   const logTemplate = isStudyLog || isWorkLog ? template?.id : null;
+  // 블로그(맛집, 여행 같은 주제 블로그 포함)는 「발행 준비」 보기가 있어요.
+  const isBlog = template?.category === 'blog';
 
   // 같은 양식의 다른 일지들. 학습일지 정보(D-day, 복습)와 「이번 주」 보기가 써요.
   useEffect(() => {
@@ -658,8 +661,16 @@ export function EditorScreen() {
               setWeekly(v === '이번 주');
             }}
           />
+        ) : isBlog ? (
+          <SegmentTabs
+            items={['발행 준비', '쓰기']}
+            active={glance ? '발행 준비' : '쓰기'}
+            onChange={(v) => setGlance(v === '발행 준비')}
+          />
         ) : null}
-        {glance && workWeekData ? (
+        {glance && isBlog ? (
+          <BlogPrepView title={doc.title} body={doc.body} onChange={(body) => edit({ body })} />
+        ) : glance && workWeekData ? (
           <WorkWeekView
             week={workWeekData}
             onOpen={(docId) =>
