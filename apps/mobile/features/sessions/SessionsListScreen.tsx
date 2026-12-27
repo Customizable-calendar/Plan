@@ -47,7 +47,7 @@ import {
   saveDocumentTags,
 } from './data';
 import { shortDate } from './format';
-import { GROUPS, groupOf } from './groups';
+import { GROUPS, groupOf, variantName } from './groups';
 import { BatchMarkdownExportSheet, DocumentActionsSheet } from './MarkdownActionsSheet';
 import { NewSessionSheet, type NewSessionWay } from './NewSessionSheet';
 
@@ -144,7 +144,7 @@ export function SessionsListScreen() {
   }, [effectiveTag, items]);
 
   // 양식별로 문서를 묶어 폴더 트리로 보여 줘요.
-  // 블로그처럼 형식이 여러 개인 분류는 '블로그' 폴더 하나 아래에 형식별 폴더(블로그 글, 사진 포스트)로 넣어요.
+  // 블로그처럼 양식이 여러 개인 분류는 '블로그' 폴더 하나에 모두 넣어요. 주제와 형식은 문서 옆에 작게 보여요.
   const groups = useMemo(() => {
     if (!visibleItems) return [];
     const map = new Map<string, Folder>();
@@ -159,14 +159,8 @@ export function SessionsListScreen() {
           id: category,
           name: GROUPS[category]?.name ?? name,
           docs: [],
-          subs: [],
         };
-        let sub = parent.subs?.find((s) => s.id === id);
-        if (!sub) {
-          sub = { id, name, template, docs: [] };
-          parent.subs?.push(sub);
-        }
-        sub.docs.push(item);
+        parent.docs.push(item);
         map.set(category, parent);
         continue;
       }
@@ -568,17 +562,12 @@ export function SessionsListScreen() {
   );
 }
 
-/** 자료함 폴더 하나. 형식 폴더(subs)가 있으면 그 아래에, 없으면 문서를 바로 보여줘요. */
+/** 자료함 폴더 하나. 양식 하나, 또는 블로그처럼 여러 양식을 모은 묶음이에요. */
 interface Folder {
   id: string;
   name: string;
   template?: Template;
   docs: DocumentItem[];
-  subs?: Folder[];
-}
-
-function folderCount(folder: Folder): number {
-  return folder.docs.length + (folder.subs ?? []).reduce((n, s) => n + folderCount(s), 0);
 }
 
 function FolderTree(props: {
@@ -600,21 +589,19 @@ function FolderTree(props: {
         label={folder.name}
         strong={depth === 0}
         depth={depth}
-        count={folderCount(folder)}
+        count={folder.docs.length}
         expanded={expanded}
         onPress={() => props.onToggle(folder.id)}
         onAdd={template ? () => props.onAdd(template) : undefined}
       />
       {expanded ? (
         <>
-          {folder.subs?.map((sub) => (
-            <FolderTree key={sub.id} {...props} folder={sub} depth={depth + 1} />
-          ))}
           {folder.docs.map((item) => {
             const firstTags = item.document.tags?.slice(0, 2).join(' ');
-            const meta = firstTags
-              ? `${firstTags} ${shortDate(item.document.updatedAt)}`
-              : shortDate(item.document.updatedAt);
+            // 블로그 폴더에서는 어떤 양식인지(맛집, 사진 등)도 앞에 붙여요.
+            const meta = [variantName(item.template), firstTags, shortDate(item.document.updatedAt)]
+              .filter(Boolean)
+              .join(' ');
             return (
               <TreeRow
                 key={item.document.id}
