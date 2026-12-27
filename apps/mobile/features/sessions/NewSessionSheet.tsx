@@ -2,7 +2,7 @@ import type { Template, TemplateCategory, TemplateFormat } from '@noteapp/shared
 import { palette } from '@noteapp/ui';
 import { SymbolView, type SymbolViewProps } from 'expo-symbols';
 import { useState } from 'react';
-import { Alert, Modal, Pressable, ScrollView, Text, View } from 'react-native';
+import { Modal, Pressable, ScrollView, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { FORMATS, formatsOf, GROUPS, TOPICS, topicsOf } from './groups';
@@ -197,13 +197,6 @@ export function NewSessionSheet(props: Props) {
                   />
                 ),
               )}
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => Alert.alert('AI로 새 양식 만들기', '이 기능은 나중에(P1) 만들어요.')}
-                className="mt-1 h-12 items-center justify-center rounded-lg border border-dashed border-primary active:bg-muted"
-              >
-                <Text className="text-sm font-semibold text-primary">AI로 새 양식 만들기</Text>
-              </Pressable>
             </>
           )}
         </ScrollView>
