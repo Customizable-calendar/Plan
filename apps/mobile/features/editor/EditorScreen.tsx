@@ -752,6 +752,7 @@ export function EditorScreen() {
         template={template}
         body={doc.body}
         onApply={applyAi}
+        onApplyTitle={(title) => edit({ title }, 'block')}
         onPullSchedules={() => void pullSchedules()}
         onClose={() => setAiOpen(false)}
       />
