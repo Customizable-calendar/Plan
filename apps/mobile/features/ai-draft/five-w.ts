@@ -167,3 +167,122 @@ function overlaps(a: string, b: string): boolean {
   const wa = words(a);
   return [...words(b)].some((w) => wa.has(w));
 }
+
+// ---------------------------------------------------------------------------
+// 규칙으로 주제 묶기. AI 없이 정리할 때 일정끼리 같은 일로 이어지는지 육하원칙 칸으로 봐요.
+// 두 일정이 아래 중 하나면 같은 주제예요. 이어진 것끼리는 한 묶음이 돼요(A와 B, B와 C면 A, B, C).
+// - 누구랑에 같은 사람이 있고 날짜가 같아요(한쪽이 날짜를 모르면 같다고 봐요). 다른 날 만나면 다른 약속이에요.
+// - 어디서가 같거나, 한쪽의 어디서가 다른 쪽 제목에 나와요("파스타집에서 저녁"과 "파스타집 후기 확인").
+// - 무엇을(제목)에 같은 낱말이 있어요.
+// - "그 전에", "끝나고", "다녀와서"처럼 앞 일정에 잇는 말로 시작하면 바로 앞 일정과 같은 주제예요. "약속", "확인", "내일"처럼 어디에나 붙는 말은 빼요.
+// 주제 이름은 묶은 까닭이 된 말 그대로 써요(지어내지 않아요). 혼자인 일정은 제목이 주제예요.
+
+/** 어느 일정에나 붙어서 묶는 까닭이 되지 못하는 말 */
+const COMMON_WORDS = new Set([
+  '약속',
+  '일정',
+  '확인',
+  '준비',
+  '하기',
+  '예약',
+  '연락',
+  '오늘',
+  '내일',
+  '모레',
+  '아침',
+  '점심',
+  '저녁',
+  '오전',
+  '오후',
+  '이번',
+  '다음',
+]);
+
+/** 낱말 끝의 조사를 떼요. "파스타집에서"는 "파스타집" */
+function stem(word: string): string {
+  const cut = word.replace(
+    /(에서|까지|부터|이랑|에게|한테|으로|을|를|이|가|은|는|에|랑|와|과|도|의|로)$/,
+    '',
+  );
+  return cut.length >= 2 ? cut : word;
+}
+
+/** 제목에서 묶는 데 쓸 낱말. 두 글자 이상, 흔한 말은 빼요. */
+function topicWords(title: string): string[] {
+  return title
+    .split(/[\s,./]+/)
+    .map(stem)
+    .filter((w) => w.length >= 2 && !COMMON_WORDS.has(w));
+}
+
+const people = (who: string) =>
+  who
+    .split(/,\s*/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+
+/** 두 일정을 같은 주제로 묶는 까닭. 없으면 null. 이 말이 주제 이름이 돼요. */
+interface TopicItem {
+  keywords: ScheduleKeywords;
+  /** YYYY-MM-DD, 모르면 '' */
+  date: string;
+  /** 앞 일정에 잇는 말로 시작해요(followsPrevious) */
+  follows?: boolean;
+}
+
+/** 앞 일정에 잇는 말: 그 전에, 그 다음, 끝나고, 다녀와서, 이후에 */
+const FOLLOW_WORDS =
+  /^\s*(?:그\s?전에|그\s?다음에?|그러고\s?나서|끝나고|다녀와서|갔다\s?와서|이후에?)/;
+
+/** 일정 카드의 원문 문장이 앞 일정에 잇는 말로 시작하는지. 메모에서 그 문장 앞부분까지 봐요. */
+export function followsPrevious(memo: string, card: Card): boolean {
+  const [start] = card.source.span;
+  const piece = splitPieces(memo).find((p) => p.start <= start && start < p.start + p.text.length);
+  return FOLLOW_WORDS.test(piece?.text ?? memo.slice(start));
+}
+
+function linkReason(x: TopicItem, y: TopicItem): string | null {
+  const [a, b] = [x.keywords, y.keywords];
+  // 같은 낱말이 여럿이면 다 써요("엄마 생신"). 두 낱말까지요.
+  const shared = topicWords(a.what).filter((w) => topicWords(b.what).includes(w));
+  if (shared.length) return [...new Set(shared)].slice(0, 2).join(' ');
+  const sameDay = !x.date || !y.date || x.date === y.date;
+  const person = sameDay && people(a.who).find((p) => people(b.who).includes(p));
+  if (person) return `${person}랑`;
+  const [wa, wb] = [stem(a.where.trim()), stem(b.where.trim())];
+  if (wa && wa === wb) return wa;
+  if (wa && topicWords(b.what).includes(wa)) return wa;
+  if (wb && topicWords(a.what).includes(wb)) return wb;
+  return null;
+}
+
+/**
+ * 일정마다 주제 이름을 규칙으로 정해요. 돌려주는 배열은 받은 순서와 같아요.
+ * 이어진 일정끼리는 처음 찾은 까닭(낱말, 사람, 장소)을 이름으로 같이 써요.
+ */
+export function topicsByRules(items: TopicItem[]): string[] {
+  // 묶음마다 대표 번호를 따라가는 간단한 합치기(union-find)예요.
+  const parent = items.map((_, i) => i);
+  const root = (i: number): number => (parent[i] === i ? i : (parent[i] = root(parent[i])));
+  const reason = new Map<number, string>();
+  /** i와 j를 한 묶음으로. 묶음 이름은 이미 있던 이름을 먼저 써요. */
+  const join = (i: number, j: number, why: string) => {
+    const [ri, rj] = [root(i), root(j)];
+    if (ri === rj) return;
+    const keep = Math.min(ri, rj);
+    const name = reason.get(ri) ?? reason.get(rj) ?? why;
+    parent[Math.max(ri, rj)] = keep;
+    reason.set(keep, name);
+  };
+  for (let i = 0; i < items.length; i++) {
+    for (let j = i + 1; j < items.length; j++) {
+      const why = linkReason(items[i], items[j]);
+      if (why) join(i, j, why);
+    }
+  }
+  // 잇는 말로 시작하는 일정은 바로 앞 일정에 붙여요. 이름이 없으면 앞 일정 제목이에요.
+  items.forEach((it, i) => {
+    if (it.follows && i > 0) join(i - 1, i, items[i - 1].keywords.what);
+  });
+  return items.map((it, i) => (reason.get(root(i)) ?? it.keywords.what).slice(0, 12));
+}
