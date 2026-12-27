@@ -11,7 +11,7 @@ import { GROUPS, groupOf } from './groups';
 
 // 왼쪽 메뉴 세션 섹션 내용. 내 세션 목록, 미완성 세션 묶음, 새 세션(＋) 줄이에요.
 // 세션을 누르면 세션 화면과 똑같이 움직여요: 마지막 문서를 열고, 문서가 없으면 그 양식으로 새 문서를 열어요.
-// 내 세션 화면(세션 목록, 양식 고르기)은 「새 세션」에서 들어가요.
+// 「새 세션」은 세션 화면을 열면서 새 문서 시트를 바로 띄워요(/sessions?new=<누른 시각>).
 // 블로그처럼 형식이 여러 개인 양식(블로그 글, 사진 포스트)은 '블로그' 한 줄로 묶고, 누르면 펼쳐요.
 // 미완성 세션(양식 없음)도 하나로 묶어 두고, 하나를 누르면 양식을 고를 수 있는 세션 화면으로 가요.
 function editorHref(s: SessionItem) {
@@ -93,7 +93,7 @@ export function LnbSessions({ onNavigate }: { onNavigate: (href: string) => void
       ) : null}
 
       <Pressable
-        onPress={() => onNavigate('/sessions')}
+        onPress={() => onNavigate(`/sessions?new=${Date.now()}`)}
         accessibilityRole="link"
         className="h-11 flex-row items-center gap-3 rounded-md px-2 active:bg-muted"
       >

@@ -1,6 +1,11 @@
-import { normalizeHashtagList, type Session, type Template, type TemplateCategory } from '@noteapp/shared';
+import {
+  normalizeHashtagList,
+  type Session,
+  type Template,
+  type TemplateCategory,
+} from '@noteapp/shared';
 import { DaySectionTitle, Icon, palette, ScrollChips, Text, TreeRow } from '@noteapp/ui';
-import { router, Stack, useFocusEffect } from 'expo-router';
+import { router, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import {
   FileDownIcon,
   FileTextIcon,
@@ -36,6 +41,7 @@ import {
   deleteDocument,
   listDocuments,
   listDraftSessions,
+  listRecentTemplates,
   listTemplates,
   removeDraftSession,
   saveDocumentTags,
@@ -44,7 +50,6 @@ import { shortDate } from './format';
 import { GROUPS, groupOf } from './groups';
 import { BatchMarkdownExportSheet, DocumentActionsSheet } from './MarkdownActionsSheet';
 import { NewSessionSheet, type NewSessionWay } from './NewSessionSheet';
-import { TemplatePickerModal } from './TemplatePickerModal';
 
 const CATEGORIES: { key: string; value: TemplateCategory | undefined; label: string }[] = [
   { key: 'all', value: undefined, label: '전체' },
@@ -62,12 +67,13 @@ export function SessionsListScreen() {
   const [query, setQuery] = useState('');
   const [items, setItems] = useState<DocumentItem[] | null>(null);
   const [templates, setTemplates] = useState<Template[]>([]);
-  const [picking, setPicking] = useState(false);
-  // 시작 방법 고르기 시트. draft가 있으면 미완성 세션을 이어 쓰는 중이에요.
-  const [choosing, setChoosing] = useState<{ draft?: Session } | null>(null);
+  const [recent, setRecent] = useState<Template[]>([]);
+  // 왼쪽 메뉴 「새 세션」은 /sessions?new=<누른 시각>으로 와서 시트를 바로 열어요.
+  const { new: openNew } = useLocalSearchParams<{ new?: string }>();
+  // 새 문서 시트. draft가 있으면 미완성 세션을 이어 쓰는 중이에요.
+  const [choosing, setChoosing] = useState<{ draft?: Session } | null>(openNew ? {} : null);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [drafts, setDrafts] = useState<Session[]>([]);
-  const [completing, setCompleting] = useState<Session | null>(null);
   const [removingDraft, setRemovingDraft] = useState<Session | null>(null);
   const [actionTarget, setActionTarget] = useState<DocumentItem | null>(null);
   const [deleting, setDeleting] = useState<DocumentItem | null>(null);
@@ -85,6 +91,20 @@ export function SessionsListScreen() {
   useEffect(() => {
     listTemplates().then(setTemplates);
   }, []);
+
+  useEffect(() => {
+    listRecentTemplates()
+      .then(setRecent)
+      .catch(() => setRecent([]));
+  }, [reload, dataVersion]);
+
+  // 세션 화면에 있는 채로 「새 세션」을 또 누르면 값이 바뀌어서 다시 열어요.
+  // (렌더 중에 바로 맞추는 방식이라 effect가 필요 없어요)
+  const [seenNew, setSeenNew] = useState(openNew);
+  if (openNew !== seenNew) {
+    setSeenNew(openNew);
+    if (openNew) setChoosing({});
+  }
 
   useEffect(() => {
     listDraftSessions()
@@ -164,20 +184,20 @@ export function SessionsListScreen() {
     setReload((n) => n + 1);
   };
 
-  const startNew = (t: Template) => {
-    setPicking(false);
-    router.push({ pathname: '/editor/[id]', params: { id: 'new', templateId: t.id } });
-  };
-
-  const completeDraft = async (t: Template) => {
-    if (!completing) return;
-    const seed = completing.source?.text ?? completing.title;
-    setCompleting(null);
-    await removeDraftSession(completing.id);
+  // 양식을 고르면 새 문서로. 미완성 세션을 이어 쓰는 중이면 그 메모를 문서 본문 씨앗으로 넘겨요.
+  const startNew = async (t: Template) => {
+    const draft = choosing?.draft;
+    setChoosing(null);
+    if (!draft) {
+      router.push({ pathname: '/editor/[id]', params: { id: 'new', templateId: t.id } });
+      return;
+    }
+    const seed = draft.source?.text ?? draft.title;
+    await removeDraftSession(draft.id);
     router.push({ pathname: '/editor/[id]', params: { id: 'new', templateId: t.id, seed } });
   };
 
-  // 시작 방법을 고르면: AI 초안은 줄글 화면으로, .md는 파일 고르기로, 템플릿은 양식 고르기 시트로 가요.
+  // 양식 말고 다른 시작 방법: AI 초안은 줄글 화면으로, .md는 파일 고르기로 가요.
   const startWith = (way: NewSessionWay) => {
     const draft = choosing?.draft;
     setChoosing(null);
@@ -186,11 +206,8 @@ export function SessionsListScreen() {
         pathname: '/draft',
         params: draft ? { mode: 'free', draftSessionId: draft.id } : { mode: 'free' },
       });
-    } else if (way === 'markdown') {
-      void handleImportMarkdown();
     } else {
-      // 시트 두 개가 한꺼번에 뜨지 않게, 앞 시트가 내려간 뒤에 열어요(iOS).
-      setTimeout(() => (draft ? setCompleting(draft) : setPicking(true)), 300);
+      void handleImportMarkdown();
     }
   };
 
@@ -502,20 +519,12 @@ export function SessionsListScreen() {
 
       <NewSessionSheet
         visible={choosing !== null}
-        onPick={startWith}
+        templates={templates}
+        recent={recent}
+        title={choosing?.draft ? '어떤 양식으로 이어 쓸까요?' : undefined}
+        onPick={(t) => void startNew(t)}
+        onWay={startWith}
         onClose={() => setChoosing(null)}
-      />
-      <TemplatePickerModal
-        visible={picking}
-        templates={templates}
-        onPick={startNew}
-        onClose={() => setPicking(false)}
-      />
-      <TemplatePickerModal
-        visible={completing !== null}
-        templates={templates}
-        onPick={completeDraft}
-        onClose={() => setCompleting(null)}
       />
 
       <DocumentActionsSheet
