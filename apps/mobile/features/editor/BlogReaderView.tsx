@@ -75,13 +75,18 @@ function Block({
     case 'caption':
       return <Text className="-mt-1 text-center text-xs text-muted-foreground">{block.text}</Text>;
     case 'photo':
+      // 사진은 블로그처럼 가운데에 놓아요. 아래 사진 설명도 가운데라 줄이 맞아요.
       return imageUrl ? (
-        <FileImage fileId={block.fileId} resolve={imageUrl} />
+        <View className="items-center">
+          <FileImage fileId={block.fileId} resolve={imageUrl} />
+        </View>
       ) : (
         <PhotoSlot label={block.alt} />
       );
     case 'slot':
       return <PhotoSlot label={`${block.alt} 자리`} empty />;
+    case 'break':
+      return <View className="h-4" />;
   }
 }
 
@@ -89,7 +94,7 @@ function Block({
 function PhotoSlot({ label, empty }: { label: string; empty?: boolean }) {
   return (
     <View
-      className={`h-32 items-center justify-center gap-1 rounded-lg ${
+      className={`items-center justify-center gap-1 rounded-lg py-8 ${
         empty ? 'border border-dashed border-border bg-muted' : 'bg-muted'
       }`}
     >

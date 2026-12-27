@@ -119,7 +119,9 @@ export function exportText(kind: ExportKind, title: string, body: string, templa
 export type ReaderBlock =
   | { kind: 'heading' | 'subheading' | 'paragraph' | 'item' | 'caption'; text: string }
   | { kind: 'photo'; fileId: string; alt: string }
-  | { kind: 'slot'; alt: string };
+  | { kind: 'slot'; alt: string }
+  /** 이름을 숨긴 칸(서론, 결론)이 바뀌는 자리. 앞 칸과 붙어 보이지 않게 띄워요. */
+  | { kind: 'break' };
 
 export interface ReaderPost {
   /** 작성 정보의 작성일. 없으면 빈 글자 */
@@ -182,7 +184,7 @@ export function readerPost(body: string, template = ''): ReaderPost {
       const block: ReaderBlock | null = shown
         ? { kind: heading[1] === '##' ? 'heading' : 'subheading', text: shown }
         : null;
-      if (heading[1] === '##') pending = block ? [block] : [];
+      if (heading[1] === '##') pending = block ? [block] : blocks.length ? [{ kind: 'break' }] : [];
       else pending = [...pending.filter((b) => b.kind === 'heading'), ...(block ? [block] : [])];
       continue;
     }
@@ -228,6 +230,7 @@ export function isEmptyPost(post: ReaderPost, template = ''): boolean {
   return post.blocks.every(
     (b) =>
       b.kind === 'slot' ||
+      b.kind === 'break' ||
       ((b.kind === 'paragraph' || b.kind === 'item') && template.includes(b.text)),
   );
 }
