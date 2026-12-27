@@ -14,7 +14,9 @@ import { Markdown } from './DraftScreen';
 import {
   buildFreeWriteRequest,
   buildPickTemplateRequest,
+  mergeIntoTemplate,
   parsePickedTemplate,
+  pickByRules,
   pickByWords,
 } from './free';
 import { buildReviseRequest, REVISE_PRESETS } from './prompt';
@@ -36,6 +38,8 @@ export function FreeDraftScreen({ draftSessionId }: Props) {
   // 초안 버전들. 마지막이 지금 보이는 것이에요.
   const [history, setHistory] = useState<string[]>([]);
   const [sourceLabel, setSourceLabel] = useState('');
+  // AI가 제목 칸에 쓴 한 줄. 편집기로 열 때 문서 제목이 돼요.
+  const [docTitle, setDocTitle] = useState<string | undefined>();
   const [busy, setBusy] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -52,14 +56,22 @@ export function FreeDraftScreen({ draftSessionId }: Props) {
     setError(null);
     try {
       const { provider, sourceLabel: label } = await resolveProvider();
-      let next = chosen ?? null;
+      // 고른 양식이 없으면 단어 규칙 먼저. 규칙에 안 걸리는 애매한 글만 AI가 골라요.
+      let next = chosen ?? pickByRules(source, templates);
       if (!next) {
-        const raw = await provider.complete(buildPickTemplateRequest(source, templates));
-        next = parsePickedTemplate(raw, templates) ?? pickByWords(source, templates);
+        try {
+          const raw = await provider.complete(buildPickTemplateRequest(source, templates));
+          next = parsePickedTemplate(raw, templates);
+        } catch {
+          // 양식 고르기가 실패해도 초안은 써요. 아래 단어 규칙(블로그 글)으로 넘어가요.
+        }
+        next ??= pickByWords(source, templates);
       }
-      const body = await provider.complete(buildFreeWriteRequest(next, source));
+      const answer = await provider.complete(buildFreeWriteRequest(next, source));
+      const merged = mergeIntoTemplate(next, answer);
       setTemplate(next);
-      setHistory([body.trim()]);
+      setHistory([merged.body.trim()]);
+      setDocTitle(merged.title);
       setSourceLabel(label);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -107,7 +119,7 @@ export function FreeDraftScreen({ draftSessionId }: Props) {
     setSaving(true);
     setError(null);
     try {
-      const saved = await saveDraftDocument(template, draft, []);
+      const saved = await saveDraftDocument(template, draft, [], docTitle);
       if (draftSessionId) await removeDraftSession(draftSessionId);
       router.replace({ pathname: '/editor/[id]', params: { id: saved.id } });
     } catch (e) {
@@ -241,7 +253,12 @@ export function FreeDraftScreen({ draftSessionId }: Props) {
             >
               {busy ? <ActivityIndicator color={colors.foreground} /> : <Text>다시 고르기</Text>}
             </Button>
-            <Button size="lg" className="flex-1" disabled={working} onPress={() => void openInEditor()}>
+            <Button
+              size="lg"
+              className="flex-1"
+              disabled={working}
+              onPress={() => void openInEditor()}
+            >
               {saving ? (
                 <ActivityIndicator color={colors.primaryForeground} />
               ) : (

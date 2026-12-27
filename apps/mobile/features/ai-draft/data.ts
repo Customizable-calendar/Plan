@@ -63,10 +63,12 @@ export async function saveDraftDocument(
   template: Template,
   body: string,
   cardIds: string[],
+  /** AI가 제목 칸에 쓴 제목. 없으면 "양식 이름 월/일"이에요. */
+  draftTitle?: string,
 ): Promise<Document> {
   const now = new Date();
   const iso = now.toISOString();
-  const title = `${template.name} ${now.getMonth() + 1}/${now.getDate()}`;
+  const title = draftTitle?.trim() || `${template.name} ${now.getMonth() + 1}/${now.getDate()}`;
 
   const saved = await putDocument({
     id: `draft-${now.getTime()}`,
