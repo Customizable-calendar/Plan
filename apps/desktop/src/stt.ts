@@ -13,8 +13,8 @@ export interface DesktopModelFile {
 }
 
 export interface DesktopModelSpec {
-  id: 'large-v3-turbo' | 'large-v3' | 'turbo-ko' | 'sensevoice';
-  engine: 'whisper' | 'sensevoice';
+  id: 'large-v3-turbo' | 'large-v3' | 'turbo-ko' | 'sensevoice' | 'speakers';
+  engine: 'whisper' | 'sensevoice' | 'speakers';
   dir: string;
   files: readonly DesktopModelFile[];
 }
@@ -88,6 +88,24 @@ export const DESKTOP_MODELS: readonly DesktopModelSpec[] = [
     files: [
       { name: 'model.int8.onnx', url: `${SENSE_VOICE_URL}model.int8.onnx`, bytes: 239_233_841 },
       { name: 'tokens.txt', url: `${SENSE_VOICE_URL}tokens.txt`, bytes: 315_894 },
+    ],
+  },
+  // 화자 구분(speakers.ts). 받아쓰기 모델이 아니라 transcribe에는 못 써요.
+  {
+    id: 'speakers',
+    engine: 'speakers',
+    dir: 'speakers',
+    files: [
+      {
+        name: 'model.onnx',
+        url: 'https://huggingface.co/csukuangfj/sherpa-onnx-pyannote-segmentation-3-0/resolve/main/model.onnx',
+        bytes: 5_992_913,
+      },
+      {
+        name: '3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx',
+        url: 'https://huggingface.co/csukuangfj/speaker-embedding-models/resolve/main/3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx',
+        bytes: 39_593_762,
+      },
     ],
   },
 ];
@@ -450,6 +468,7 @@ export function transcribeDesktopPcm(
 
   const run = decodeQueue.then(async (): Promise<DesktopTranscribeResult> => {
     if (input.pcm.byteLength < 2) return { result: '', segments: [] };
+    if (spec.engine === 'speakers') throw new Error('화자 구분 모델로는 받아쓸 수 없어요.');
     if (spec.engine === 'whisper') {
       const modelPath = path.join(modelDir(baseDir, spec), spec.files[0]!.name);
       return decodeWithWhisper(modelPath, input.pcm, language, input.prompt);

@@ -28,7 +28,12 @@ import { cutAtGap, keepSpeech } from './speech';
 import { cleanSegment, type PreviewSegment, promptFor, settledCount, UNCLEAR } from './text';
 import { spellEnglish, spellingsFor } from './english';
 import { denoiseRecordingToTempFile, type DenoisedTemp } from './denoiser';
-import { isDesktopSttAvailable, openDesktopContext, openDesktopMic } from './desktop';
+import {
+  isDesktopSttAvailable,
+  keepDesktopAudio,
+  openDesktopContext,
+  openDesktopMic,
+} from './desktop';
 import { openSenseVoice } from './sensevoice';
 import { prepareVad, releaseVad, speechIn } from './vad';
 import {
@@ -143,6 +148,8 @@ export interface SttResult {
   durationMs: number;
   /** 녹음 원본을 남겼으면 그 녹음 id(recordings.ts) */
   recordingId?: string;
+  /** 데스크톱에서 가져온 파일 소리를 메모리에 뒀으면 그 키(desktop.ts desktopAudio). 화자 나누기에 써요. */
+  audioKey?: string;
   /** 실제로 최종 결과를 만든 모델 id (2단계 정밀 보정 시 정밀 모델 id) */
   modelId?: SttModel['id'];
 }
@@ -1300,7 +1307,7 @@ export async function transcribePcm(
   const job = sourceJob(model, async () => ({ source: memorySource(pcm) }), onProgress, options);
   const result = await job.promise;
   if (!result) throw new SttError('받아쓰기를 취소했어요.');
-  return result;
+  return isDesktopSttAvailable() ? { ...result, audioKey: keepDesktopAudio(pcm) } : result;
 }
 
 /** 다 못 받아쓴 녹음을 버려요. */
