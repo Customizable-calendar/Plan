@@ -7,8 +7,10 @@ import { findCardsFromMemo } from '@/features/cards';
 import { QuickNoteSection } from '@/features/notes';
 import { homeWidget } from '@/features/registry';
 import { HomeHeader } from '@/shell/HomeHeader';
+import { QuickTools } from '@/shell/QuickTools';
 
 // 홈 화면은 처음에 막쓰기, 녹음, 캘린더 3가지 핵심 진입점만 깔끔하게 보여 줘요.
+// 오른쪽 아래 빠른 도구(녹음, AI 초안) 버튼은 어디까지 내려도 떠 있어요.
 // 캘린더 위젯은 앱이 켜질 때 한 번만 찾아요(렌더할 때마다 찾지 않게).
 const Schedule = homeWidget('schedule');
 
@@ -16,7 +18,7 @@ export default function HomeScreen() {
   return (
     <View className="flex-1 bg-background">
       <ScrollView
-        contentContainerClassName="gap-6 px-5 pb-28 pt-16"
+        contentContainerClassName="gap-6 px-5 pb-40 pt-16"
         keyboardShouldPersistTaps="handled"
       >
         <HomeHeader />
@@ -50,6 +52,7 @@ export default function HomeScreen() {
 
         {Schedule ? <Schedule /> : null}
       </ScrollView>
+      <QuickTools />
     </View>
   );
 }
