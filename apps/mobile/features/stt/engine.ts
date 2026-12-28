@@ -809,6 +809,8 @@ export async function startDictation(
       original = null;
     }
   }
+  // 데스크톱은 녹음 파일을 안 남기는 대신 이번 소리를 메모리에 모아 둬요. 끝나면 화자 나누기에 써요(desktop.ts).
+  const desktopPieces: Uint8Array[] | null = desktop ? [] : null;
 
   // 화면이 꺼지거나 앱을 나가도 녹음을 이어 가게 알림을 띄워요(Android 포그라운드 서비스, 새 APK부터).
   const recordingText = options.systemAudio
@@ -825,6 +827,7 @@ export async function startDictation(
       original?.discard(); // 저장 공간이 모자라면 원본은 그만 남기고 받아쓰기는 계속해요.
       original = null;
     }
+    desktopPieces?.push(bytes.slice());
     chunker.push(bytes);
   };
   let closeMic: () => Promise<void>;
@@ -933,6 +936,9 @@ export async function startDictation(
           ...resultOf(segments, Math.round((total / BYTES_PER_SECOND) * 1000)),
           modelId: model.id,
           ...(original && !tempAudioForRefine ? { recordingId: original.id } : {}),
+          ...(desktopPieces?.length
+            ? { audioKey: keepDesktopAudio(joinBytes(desktopPieces)) }
+            : {}),
         };
       } finally {
         stopKeepAlive();
@@ -1071,6 +1077,17 @@ export async function resumeLeftover(
 const READ_BYTES = 4096;
 /** 밀린 조각이 이만큼이면 파일 읽기를 잠깐 쉬어요(메모리를 조각 몇 개만큼만 써요). */
 const READ_AHEAD = 2;
+
+/** 조각들을 한 덩어리로 이어 붙여요. */
+function joinBytes(pieces: readonly Uint8Array[]): Uint8Array {
+  const out = new Uint8Array(pieces.reduce((n, p) => n + p.length, 0));
+  let at = 0;
+  for (const p of pieces) {
+    out.set(p, at);
+    at += p.length;
+  }
+  return out;
+}
 
 /** 받아쓸 소리(16kHz 모노 16비트 PCM)를 차례로 읽는 곳. 남긴 녹음 파일이나 메모리예요. */
 interface PcmSource {
