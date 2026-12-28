@@ -39,10 +39,13 @@ class SttNativeModule : Module() {
   /** 화면 공유 허락 창을 띄우고 답을 기다리는 중 */
   private var projectionPromise: Promise? = null
 
+  /** 기본 디지털 어시스턴트 역할 선택 창을 띄우고 답을 기다리는 중 */
+  private var assistantRolePromise: Promise? = null
+
   override fun definition() = ModuleDefinition {
     Name("SttNative")
 
-    Events("onKeepAliveAction", "onSystemAudio", "onSystemAudioError")
+    Events("onKeepAliveAction", "onSystemAudio", "onSystemAudioError", "onQuickMemoSaved")
 
     OnCreate {
       SttRecordingService.onAction = { sendEvent("onKeepAliveAction", mapOf("action" to it)) }
@@ -50,12 +53,16 @@ class SttNativeModule : Module() {
         sendEvent("onSystemAudio", mapOf("data" to Base64.encodeToString(it, Base64.NO_WRAP)))
       }
       SttRecordingService.onCaptureError = { sendEvent("onSystemAudioError", mapOf("message" to it)) }
+      QuickAssistPrefs.onQuickMemoEnqueued = { id, text, createdAt ->
+        sendEvent("onQuickMemoSaved", mapOf("id" to id, "text" to text, "createdAt" to createdAt))
+      }
     }
 
     OnDestroy {
       SttRecordingService.onAction = null
       SttRecordingService.onPcm = null
       SttRecordingService.onCaptureError = null
+      QuickAssistPrefs.onQuickMemoEnqueued = null
     }
 
     Function("startKeepAlive") { title: String, text: String ->
@@ -90,11 +97,18 @@ class SttNativeModule : Module() {
     }.runOnQueue(Queues.MAIN)
 
     OnActivityResult { _, payload ->
-      if (payload.requestCode != PROJECTION_REQUEST) return@OnActivityResult
-      val granted = payload.resultCode == Activity.RESULT_OK && payload.data != null
-      SttRecordingService.projectionData = if (granted) payload.data else null
-      projectionPromise?.resolve(granted)
-      projectionPromise = null
+      if (payload.requestCode == PROJECTION_REQUEST) {
+        val granted = payload.resultCode == Activity.RESULT_OK && payload.data != null
+        SttRecordingService.projectionData = if (granted) payload.data else null
+        projectionPromise?.resolve(granted)
+        projectionPromise = null
+        return@OnActivityResult
+      }
+      if (payload.requestCode == ASSISTANT_ROLE_REQUEST) {
+        val held = payload.resultCode == Activity.RESULT_OK || QuickLaunchHelper.isDefaultAssistant(context)
+        assistantRolePromise?.resolve(held)
+        assistantRolePromise = null
+      }
     }
 
     // 녹음 알림(startKeepAlive)이 떠 있는 상태에서 불러요. 소리는 onSystemAudio로 와요.
@@ -131,6 +145,44 @@ class SttNativeModule : Module() {
       QuickLaunchHelper.openSideButtonSettings(context)
     }
 
+    // 전원 버튼 길게 누르기(기본 디지털 어시스턴트) 오버레이 및 빠른 메모 대기열
+    Function("isDefaultAssistant") {
+      QuickLaunchHelper.isDefaultAssistant(context)
+    }
+    AsyncFunction("requestDefaultAssistant") { promise: Promise ->
+      val activity = appContext.currentActivity
+      val roleIntent = QuickLaunchHelper.createRequestAssistantIntent(context)
+      if (activity != null && roleIntent != null && !QuickLaunchHelper.isDefaultAssistant(context)) {
+        assistantRolePromise?.resolve(false)
+        assistantRolePromise = promise
+        try {
+          activity.startActivityForResult(roleIntent, ASSISTANT_ROLE_REQUEST)
+        } catch (_: Exception) {
+          assistantRolePromise = null
+          QuickLaunchHelper.openAssistantSettings(context)
+          promise.resolve(QuickLaunchHelper.isDefaultAssistant(context))
+        }
+      } else {
+        QuickLaunchHelper.openAssistantSettings(context)
+        promise.resolve(QuickLaunchHelper.isDefaultAssistant(context))
+      }
+    }.runOnQueue(Queues.MAIN)
+    Function("openAssistantSettings") {
+      QuickLaunchHelper.openAssistantSettings(context)
+    }
+    Function("getAssistAction") {
+      QuickAssistPrefs.getAssistAction(context)
+    }
+    Function("setAssistAction") { action: String ->
+      QuickAssistPrefs.setAssistAction(context, action)
+    }
+    Function("openAssistOverlayPreview") {
+      QuickLaunchHelper.openAssistOverlayPreview(context)
+    }
+    Function("drainPendingQuickMemos") {
+      QuickAssistPrefs.drainPendingQuickMemos(context)
+    }
+
     // 오래 걸려서 백그라운드에서 돌아요. 돌려주는 값은 소리 길이(ms)예요.
     AsyncFunction("decodeToWav") { input: String, output: String ->
       decode(context, input, output)
@@ -139,6 +191,7 @@ class SttNativeModule : Module() {
 }
 
 private const val PROJECTION_REQUEST = 4108
+private const val ASSISTANT_ROLE_REQUEST = 4109
 
 private class DecodeException(message: String, cause: Throwable? = null) :
   CodedException("ERR_STT_DECODE", message, cause)
