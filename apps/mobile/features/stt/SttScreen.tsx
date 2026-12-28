@@ -27,7 +27,7 @@ import {
   Trash2Icon,
 } from 'lucide-react-native';
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Platform, Pressable, ScrollView, View } from 'react-native';
+import { AppState, Platform, Pressable, ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { router, useLocalSearchParams } from 'expo-router';
@@ -37,20 +37,28 @@ import { listCalendarEvents } from '@/features/calendar';
 import { findCardsFromTranscript, linkCardsToRecording, listCards } from '@/features/cards';
 import { listAllDocuments } from '@/lib/documents';
 import { listTagCategories } from '@/lib/tag-categories';
-import { hasKeepAlive, hasSystemAudio } from '@/modules/stt-native';
+import {
+  canDrawOverlay,
+  hasKeepAlive,
+  hasOverlaySupport,
+  hasSystemAudio,
+  requestOverlayPermission,
+  setKeepAliveOverlay,
+} from '@/modules/stt-native';
 
 import { canUseAi } from './ai';
 import {
   AutoPolishToggle,
   AutoSpeakersToggle,
   DenoiseToggle,
+  FloatingOverlayToggle,
   ImportAudio,
   KeepAudioToggle,
   LevelBar,
   MicCheck,
   MixedEnglishToggle,
-  SystemAudioToggle,
   RecordingList,
+  SystemAudioToggle,
   TwoPassToggle,
 } from './AudioTools';
 import { canDenoise } from './denoiser';
@@ -77,18 +85,20 @@ import {
   autoPolishEnabled,
   autoSpeakersEnabled,
   denoiseEnabled,
+  floatingOverlayEnabled,
   keepAudioEnabled,
   listRecordings,
+  mixedEnglishEnabled,
   setAutoPolish,
   setAutoSpeakers,
   setDenoise,
+  setFloatingOverlayPref,
   setKeepAudio,
-  setTwoPass,
-  twoPassEnabled,
-  mixedEnglishEnabled,
   setMixedEnglishPref,
   setSystemAudioPref,
+  setTwoPass,
   systemAudioEnabled,
+  twoPassEnabled,
 } from './recordings';
 import { EventLink } from './EventLink';
 import { MyWords } from './MyWords';
@@ -572,6 +582,45 @@ function Recorder({
     void setSystemAudioPref(on);
   };
 
+  // 녹음 중 다른 앱 위에 띄우는 플로팅 아이콘(Android, 권한 허용 시).
+  const overlaySupported = hasOverlaySupport();
+  const [overlayPref, setOverlayPrefState] = useState(true);
+  const [overlayPermitted, setOverlayPermitted] = useState(() =>
+    overlaySupported ? canDrawOverlay() : false,
+  );
+  useEffect(() => {
+    if (!overlaySupported) return;
+    floatingOverlayEnabled().then(
+      (enabled) => {
+        setOverlayPrefState(enabled);
+        setKeepAliveOverlay(enabled && canDrawOverlay());
+      },
+      () => {},
+    );
+  }, [overlaySupported]);
+  useEffect(() => {
+    if (!overlaySupported) return;
+    const sub = AppState.addEventListener('change', (next) => {
+      if (next === 'active') {
+        const permitted = canDrawOverlay();
+        setOverlayPermitted(permitted);
+        setKeepAliveOverlay(overlayPref && permitted);
+      }
+    });
+    return () => sub.remove();
+  }, [overlaySupported, overlayPref]);
+  const toggleFloatingOverlay = (on: boolean) => {
+    if (on && !canDrawOverlay()) {
+      setOverlayPrefState(true);
+      void setFloatingOverlayPref(true);
+      requestOverlayPermission();
+      return;
+    }
+    setOverlayPrefState(on);
+    void setFloatingOverlayPref(on);
+    setKeepAliveOverlay(on && overlayPermitted);
+  };
+
   // 고른 모델을 미리 띄워 둬요. 녹음 버튼을 누르면 바로 받아써요(안 쓰면 몇 분 뒤 닫아요).
   useEffect(() => {
     if (mixedEnglish === null) return;
@@ -953,6 +1002,13 @@ function Recorder({
                 <MixedEnglishToggle on={mixedEnglish === true} onChange={toggleMixedEnglish} />
                 {systemAudioSupported ? (
                   <SystemAudioToggle on={systemAudio} onChange={toggleSystemAudio} />
+                ) : null}
+                {overlaySupported ? (
+                  <FloatingOverlayToggle
+                    on={overlayPref}
+                    permitted={overlayPermitted}
+                    onChange={toggleFloatingOverlay}
+                  />
                 ) : null}
                 {model.id === 'sensevoice' && refineRow ? (
                   <TwoPassToggle

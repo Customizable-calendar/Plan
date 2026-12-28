@@ -41,6 +41,9 @@ class SttRecordingService : Service() {
     text = intent?.getStringExtra(EXTRA_TEXT) ?: "화면이 꺼져도 녹음을 이어 가요."
     mode = MODE_RECORDING
     goForeground(ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+    if (overlayEnabled) {
+      RecordingOverlay.showOrUpdate(this, title, text, mode)
+    }
     return START_NOT_STICKY
   }
 
@@ -85,6 +88,7 @@ class SttRecordingService : Service() {
   }
 
   override fun onDestroy() {
+    RecordingOverlay.hide()
     stopCapture()
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
       stopForeground(STOP_FOREGROUND_REMOVE)
@@ -115,6 +119,8 @@ class SttRecordingService : Service() {
     @Volatile private var title = "받아쓰는 중"
     @Volatile private var text = "화면이 꺼져도 녹음을 이어 가요."
     @Volatile private var mode = MODE_RECORDING
+    /** 녹음 중 다른 앱 위 플로팅 아이콘 표시 여부 (권한이 있을 때만 실제로 떠요) */
+    @Volatile var overlayEnabled = true
 
     /** 알림 버튼을 누르면 "pause" | "resume" | "finish" | "cancel" */
     @Volatile var onAction: ((String) -> Unit)? = null
@@ -202,6 +208,18 @@ class SttRecordingService : Service() {
       if (newMode != null) mode = newMode
       val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
       manager.notify(NOTIFICATION_ID, buildNotification(context))
+      if (overlayEnabled && mode != MODE_BUSY) {
+        RecordingOverlay.showOrUpdate(context, title, text, mode)
+      } else {
+        RecordingOverlay.hide()
+      }
+    }
+
+    fun setOverlayEnabled(context: Context, enabled: Boolean) {
+      overlayEnabled = enabled
+      if (!enabled) {
+        RecordingOverlay.hide()
+      }
     }
   }
 }

@@ -113,6 +113,24 @@ class SttNativeModule : Module() {
       context.stopService(Intent(context, SttRecordingService::class.java))
     }
 
+    // 녹음 중 화면 위 플로팅 아이콘(SYSTEM_ALERT_WINDOW)
+    Function("canDrawOverlay") { RecordingOverlay.canDraw(context) }
+    Function("requestOverlayPermission") { RecordingOverlay.requestPermission(context) }
+    Function("setKeepAliveOverlay") { enabled: Boolean ->
+      SttRecordingService.setOverlayEnabled(context, enabled)
+    }
+
+    // 측면(전원) 버튼 두 번 누르기용 전용 런처 아이콘 및 기기 설정 열기
+    Function("isQuickLauncherEnabled") { target: String ->
+      QuickLaunchHelper.isEnabled(context, target)
+    }
+    Function("setQuickLauncherEnabled") { target: String, enabled: Boolean ->
+      QuickLaunchHelper.setEnabled(context, target, enabled)
+    }
+    Function("openSideButtonSettings") {
+      QuickLaunchHelper.openSideButtonSettings(context)
+    }
+
     // 오래 걸려서 백그라운드에서 돌아요. 돌려주는 값은 소리 길이(ms)예요.
     AsyncFunction("decodeToWav") { input: String, output: String ->
       decode(context, input, output)

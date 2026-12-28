@@ -4,6 +4,7 @@ import {
   FileAudioIcon,
   LanguagesIcon,
   MicIcon,
+  PictureInPicture2Icon,
   RefreshCwIcon,
   Share2Icon,
   SmartphoneIcon,
@@ -214,6 +215,38 @@ export function SystemAudioToggle({
       onPress={() => onChange(!on)}
       right={
         <Switch checked={on} onCheckedChange={onChange} accessibilityLabel="폰 소리도 같이 녹음" />
+      }
+    />
+  );
+}
+
+/** 녹음 중 다른 앱 위에 작은 플로팅 녹음 아이콘을 띄워요(Android SYSTEM_ALERT_WINDOW). */
+export function FloatingOverlayToggle({
+  on,
+  permitted,
+  onChange,
+}: {
+  on: boolean;
+  permitted: boolean;
+  onChange: (on: boolean) => void;
+}) {
+  const active = on && permitted;
+  return (
+    <ToolRow
+      icon={PictureInPicture2Icon}
+      label="녹음 중 화면 위 플로팅 아이콘"
+      hint={
+        permitted
+          ? '다른 앱을 쓰는 동안에도 작은 녹음 아이콘이 떠서 멈춤, 끝내기, 취소를 바로 누를 수 있어요.'
+          : '켜면 다른 앱 위에 표시 권한 화면을 열어요. 허용하면 녹음 중 작은 플로팅 아이콘이 떠요.'
+      }
+      onPress={() => onChange(!active)}
+      right={
+        <Switch
+          checked={active}
+          onCheckedChange={onChange}
+          accessibilityLabel="녹음 중 화면 위 플로팅 아이콘"
+        />
       }
     />
   );

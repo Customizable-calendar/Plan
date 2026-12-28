@@ -240,6 +240,26 @@ export async function setSystemAudioPref(on: boolean): Promise<void> {
   }
 }
 
+const FLOATING_OVERLAY_KEY = 'stt.floatingOverlay';
+
+/** 녹음 중 다른 앱 위에 플로팅 아이콘을 띄울지(Android, 권한 허용 시). 기본값 켜짐 */
+export async function floatingOverlayEnabled(): Promise<boolean> {
+  try {
+    const raw = await AsyncStorage.getItem(FLOATING_OVERLAY_KEY);
+    return raw !== '0';
+  } catch {
+    return true;
+  }
+}
+
+export async function setFloatingOverlayPref(on: boolean): Promise<void> {
+  try {
+    await AsyncStorage.setItem(FLOATING_OVERLAY_KEY, on ? '1' : '0');
+  } catch {
+    // 기억 못 하면 다음에 다시 바꾸면 돼요.
+  }
+}
+
 const DENOISE_KEY = 'stt.neuralDenoise';
 
 /** 정밀 재전사나 음성 파일 받아쓰기 전에 GTCRN 신경망 잡음 제거를 돌릴지(기기 설정). 기본값 켜짐 */
