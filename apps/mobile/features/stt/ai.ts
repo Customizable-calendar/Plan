@@ -1,9 +1,17 @@
 import { AiError } from '@noteapp/ai-client';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   clockOf,
   DOMAIN_GLOSSARIES,
   type DomainGlossaryId,
+  type MeetingSummary,
+  MEETING_SUMMARY_SCHEMA,
+  MEETING_SUMMARY_SYSTEM,
+  meetingTranscript,
+  parseMeetingSummary,
   promptTermsForDomains,
+  type SpeakerNames,
+  type TimedText,
 } from '@noteapp/extractor';
 import type { Card, SttMark, SttTransform } from '@noteapp/shared';
 
@@ -280,4 +288,46 @@ export async function runTransform(
     maxTokens: 4000,
   });
   return answer.trim();
+}
+
+/**
+ * 회의 정리: 요약, 결정 사항, 할 일·담당자를 뽑아요(팀 AI). 글만 보내고 소리는 안 보내요.
+ * 프롬프트와 답 읽기는 @noteapp/extractor(meeting-summary.ts)에 있어요.
+ */
+export async function summarizeMeeting(
+  lines: readonly TimedText[],
+  names?: SpeakerNames,
+  context?: TranscriptContext,
+): Promise<MeetingSummary> {
+  if (lines.length === 0) throw new AiError('정리할 대화가 없어요.');
+  const prompt = [
+    formatContextHint(context),
+    `받아쓴 회의 대화:\n${meetingTranscript(lines, names)}`,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+  const answer = await teamAi.complete({
+    system: MEETING_SUMMARY_SYSTEM,
+    prompt,
+    json: MEETING_SUMMARY_SCHEMA as unknown as Record<string, unknown>,
+    maxTokens: 4000,
+  });
+  const summary = parseMeetingSummary(answer);
+  if (!summary) throw new AiError('회의 정리 결과를 읽지 못했어요. 다시 해 주세요.');
+  return summary;
+}
+
+const summaryKey = (noteId: string) => `stt.meetingSummary.${noteId}`;
+
+/** 이 기기에 남긴 회의 정리. 없으면 null이에요. */
+export async function loadMeetingSummary(noteId: string): Promise<MeetingSummary | null> {
+  try {
+    return parseMeetingSummary(await AsyncStorage.getItem(summaryKey(noteId)));
+  } catch {
+    return null;
+  }
+}
+
+export async function saveMeetingSummary(noteId: string, summary: MeetingSummary): Promise<void> {
+  await AsyncStorage.setItem(summaryKey(noteId), JSON.stringify(summary)).catch(() => {});
 }

@@ -1,6 +1,7 @@
 import {
   extractCorrectedWords,
   mergeSpeakerIds,
+  type MeetingSummary,
   mergeSpeakerNames,
   minutesBlocks,
   minutesDocx,
@@ -67,7 +68,13 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { addCardFromLine } from '@/features/cards';
 
-import { canUseAi, polishSegments, type TranscriptContext } from './ai';
+import {
+  canUseAi,
+  loadMeetingSummary,
+  polishSegments,
+  saveMeetingSummary,
+  type TranscriptContext,
+} from './ai';
 import { saveTranscriptDocument } from './doc';
 import type { SttResult, SttSegment } from './engine';
 import { listRecordings } from './recordings';
@@ -197,6 +204,23 @@ export function NoteView({
   const autoSplitKeyRef = useRef<string | null>(null);
   // 문맥 정밀 교정(원문과 교정본을 오가며 비교할 수 있어요)
   const [aiAllowed, setAiAllowed] = useState(false);
+  // 회의 정리(요약·결정 사항·할 일). 노트마다 이 기기에 남겨요.
+  const [meeting, setMeeting] = useState<{ noteId?: string; summary: MeetingSummary } | null>(null);
+  useEffect(() => {
+    if (!noteId) return;
+    let alive = true;
+    void loadMeetingSummary(noteId).then((summary) => {
+      if (alive && summary) setMeeting({ noteId, summary });
+    });
+    return () => {
+      alive = false;
+    };
+  }, [noteId]);
+  const meetingSummary = meeting && meeting.noteId === noteId ? meeting.summary : null;
+  const changeMeeting = (summary: MeetingSummary) => {
+    setMeeting({ noteId, summary });
+    if (noteId) void saveMeetingSummary(noteId, summary);
+  };
   const [polishing, setPolishing] = useState(false);
   const polishingRef = useRef(false);
   const mountedRef = useRef(true);
@@ -575,6 +599,7 @@ export function NoteView({
     durationMs: result.durationMs,
     lines,
     names: speakerNames,
+    ...(meetingSummary ? { summary: meetingSummary } : {}),
   });
 
   // 받아쓰기 기록을 편집기 문서로 옮겨서 열어요. 같은 녹음이면 이미 만든 문서를 열어요.
@@ -1007,6 +1032,10 @@ export function NoteView({
             context={fullContext}
             onCards={onCards}
             onSeek={canPlay ? seek : undefined}
+            lines={lines}
+            speakerNames={speakerNames}
+            meeting={meetingSummary}
+            onMeeting={changeMeeting}
           />
         ) : (
           <MemoTab

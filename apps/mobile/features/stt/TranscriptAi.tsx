@@ -15,7 +15,16 @@ import { ActivityIndicator, Pressable, Share, View } from 'react-native';
 
 import { cardDetail, saveCard } from '@/features/cards';
 
-import { canUseAi, organizeTranscript, runTransform, type TranscriptContext } from './ai';
+import type { MeetingSummary, SpeakerNames, TimedText } from '@noteapp/extractor';
+
+import {
+  canUseAi,
+  organizeTranscript,
+  runTransform,
+  summarizeMeeting,
+  type TranscriptContext,
+} from './ai';
+import { MeetingSummaryCard } from './MeetingSummaryCard';
 import { SmallButton } from './SmallButton';
 import {
   autoTransformId,
@@ -28,6 +37,7 @@ import {
 
 // 녹음 노트의 "요약" 탭(디자인 시스템 녹음 노트: 요약). 팀 AI로 받아쓴 글을 정리해요.
 // 소리는 안 보내고 받아쓴 글만 보내요. 로그인한 팀원만 써요.
+// - 회의 정리: 화자 이름이 붙은 대화로 요약, 결정 사항, 할 일·담당자를 뽑아요. 회의록 내보내기에 들어가요.
 // - 요약: 요약하고 카드를 다시 찾아요. 규칙으로 찾은 카드(확인 안 한 것)는 AI가 찾은 카드로 바뀌어요.
 // - 다음 할 일: 받아쓴 글에서 찾은 일정·할 일 카드 후보예요. 확인해야 저장돼요.
 // - 지시문: "회의록으로 정리" 같은 지시문을 적용해요. 하나는 받아쓰기가 끝나면 자동으로 돌릴 수 있어요.
@@ -56,7 +66,17 @@ export function SummaryTab({
   context,
   onCards,
   onSeek,
+  lines,
+  speakerNames,
+  meeting,
+  onMeeting,
 }: {
+  /** 회의 정리에 보낼 줄(시각·화자) */
+  lines?: readonly TimedText[];
+  speakerNames?: SpeakerNames;
+  /** 지금 회의 정리. 있으면 카드로 보여요. */
+  meeting?: MeetingSummary | null;
+  onMeeting?: (summary: MeetingSummary) => void;
   text: string;
   found: Found | null;
   context?: TranscriptContext;
@@ -81,6 +101,20 @@ export function SummaryTab({
           AI 정리는 팀 AI로 해요. 로그인한 팀원만 써요. 설정의 계정 칸에서 로그인해 주세요.
         </Text>
       ) : null}
+      {meeting ? (
+        <View className="pb-3">
+          <MeetingSummaryCard summary={meeting} />
+        </View>
+      ) : null}
+      {allowed && lines && onMeeting ? (
+        <Meeting
+          lines={lines}
+          names={speakerNames}
+          context={context}
+          again={Boolean(meeting)}
+          onDone={onMeeting}
+        />
+      ) : null}
       {allowed ? (
         <Organize
           text={text}
@@ -101,6 +135,53 @@ export function SummaryTab({
         <AiNotice />
       </View>
     </View>
+  );
+}
+
+function Meeting({
+  lines,
+  names,
+  context,
+  again,
+  onDone,
+}: {
+  lines: readonly TimedText[];
+  names?: SpeakerNames;
+  context?: TranscriptContext;
+  again: boolean;
+  onDone: (summary: MeetingSummary) => void;
+}) {
+  const [run, setRun] = useState<{ kind: 'running' } | { kind: 'error'; message: string } | null>(
+    null,
+  );
+  const start = async () => {
+    setRun({ kind: 'running' });
+    try {
+      onDone(await summarizeMeeting(lines, names, context));
+      setRun(null);
+    } catch (e) {
+      setRun({ kind: 'error', message: messageOf(e) });
+    }
+  };
+  return (
+    <SummarySection title="회의 정리">
+      {run?.kind === 'running' ? (
+        <Busy label="결정 사항과 할 일을 찾는 중이에요" />
+      ) : (
+        <>
+          {run?.kind === 'error' ? <ErrorText message={run.message} /> : null}
+          <Text className="text-[13px] leading-5 text-muted-foreground">
+            화자 이름이 붙은 대화로 요약, 결정 사항, 할 일과 담당자를 뽑아요. 회의록으로 내보낼 때도
+            들어가요.
+          </Text>
+          <SmallButton
+            label={again ? '다시 정리하기' : '회의 정리하기'}
+            primary={!again}
+            onPress={() => void start()}
+          />
+        </>
+      )}
+    </SummarySection>
   );
 }
 
