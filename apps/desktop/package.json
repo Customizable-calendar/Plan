@@ -1,0 +1,25 @@
+{
+  "name": "desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "noteApp 웹 빌드를 Electron으로 감싼 데스크탑 앱 (Windows 우선)",
+  "author": "Customizable-calendar",
+  "main": "dist/main.js",
+  "scripts": {
+    "build:web": "pnpm --filter mobile exec expo export --platform web --output-dir dist",
+    "build:main": "tsc -p tsconfig.build.json",
+    "build": "pnpm build:web && pnpm build:main",
+    "dev": "pnpm build:main && node scripts/launch.mjs --dev",
+    "start": "pnpm build:main && node scripts/launch.mjs",
+    "dist:win": "pnpm build && electron-builder --win",
+    "dist:win:dir": "pnpm build && electron-builder --win --dir",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "electron": "45.8.2",
+    "electron-builder": "~26.18.0",
+    "typescript": "~6.0.3",
+    "vitest": "~3.2.7"
+  }
+}

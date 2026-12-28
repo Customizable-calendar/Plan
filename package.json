@@ -7,6 +7,9 @@
   },
   "scripts": {
     "dev": "pnpm --filter mobile start",
+    "desktop:dev": "pnpm --filter desktop dev",
+    "desktop:start": "pnpm --filter desktop start",
+    "desktop:build:win": "pnpm --filter desktop dist:win",
     "stage": "node scripts/stage.mjs",
     "lint": "eslint .",
     "typecheck": "pnpm -r typecheck",

@@ -7,6 +7,9 @@ dist/
 web-build/
 expo-env.d.ts
 
+# Desktop (Electron)
+apps/desktop/release/
+
 # generated native folders
 /apps/mobile/ios
 /apps/mobile/android
