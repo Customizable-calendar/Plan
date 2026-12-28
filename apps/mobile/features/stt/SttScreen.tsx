@@ -1277,7 +1277,7 @@ function NoteList({ refreshKey, onOpen }: { refreshKey: string; onOpen: (note: S
             size="icon"
             accessibilityLabel="기록 지우기"
             onPress={() => {
-              void removeSttNote(n.id).then(() => setVersion((v) => v + 1));
+              void removeSttNote(n).then(() => setVersion((v) => v + 1));
             }}
           >
             <Icon as={Trash2Icon} size={18} className="text-foreground" />
