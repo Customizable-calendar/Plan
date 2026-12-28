@@ -153,13 +153,17 @@ async function openSherpa(
 const SENSE_VOICE_MAX_SECONDS = 30;
 
 /** SenseVoice int8. 비자기회귀(CTC) 방식이라 Android CPU에서도 매우 빠르게 받아써요. */
-export function openSenseVoice(model: SttModel): Promise<SherpaContext> {
+/** language: 'ko'(한국어로 맞춤) 또는 'auto'(영어 섞어 말할 때, 말마다 언어를 알아내요) */
+export function openSenseVoice(
+  model: SttModel,
+  language: 'ko' | 'auto' = 'ko',
+): Promise<SherpaContext> {
   return openSherpa(
     {
       modelDir: packDir(model).uri,
       modelType: 'sense_voice',
       modelFiles: { model: model.files[0]!.name, tokens: model.files[1]!.name },
-      language: 'ko',
+      language,
       useItn: true,
       numThreads: 4,
     },

@@ -26,6 +26,7 @@ import {
 import { clearSession, leftover, type SavedChunk, saveChunk, saveSegments } from './session';
 import { cutAtGap, keepSpeech } from './speech';
 import { cleanSegment, type PreviewSegment, promptFor, settledCount, UNCLEAR } from './text';
+import { spellEnglish, spellingsFor } from './english';
 import { denoiseRecordingToTempFile, type DenoisedTemp } from './denoiser';
 import { openSenseVoice } from './sensevoice';
 import { prepareVad, releaseVad, speechIn } from './vad';
@@ -198,6 +199,15 @@ function ensureAvailable() {
 const IDLE_RELEASE_MS = 3 * 60_000;
 
 let loaded: { id: string; context: Promise<WhisperContext> } | null = null;
+
+// "영어 섞어 말해요"(recordings.ts). 켜면 SenseVoice는 말마다 언어를 알아내고(auto),
+// whisper는 영어 낱말을 영어로 적은 예시를 받고, 받아쓴 글의 한글 소리 영어를 철자로 바꿔요(english.ts).
+let mixedEnglish = false;
+
+/** 받아쓰기 화면이 설정을 읽으면 불러요. 다음에 여는 모델과 다음 녹음부터 적용돼요. */
+export function setMixedEnglish(on: boolean): void {
+  mixedEnglish = on;
+}
 let users = 0;
 let idleTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -232,7 +242,7 @@ async function openContext(model: SttModel): Promise<WhisperContext> {
   // sherpa-onnx 모델(SenseVoice)은 whisper.rn 컨텍스트와 같은 모양으로 감싸서 나머지는 똑같이 써요(sensevoice.ts).
   if (model.engine === 'sensevoice') {
     try {
-      return await openSenseVoice(model);
+      return await openSenseVoice(model, mixedEnglish ? 'auto' : 'ko');
     } catch (e) {
       if (e instanceof SttError) throw e;
       throw new SttError(`${model.label} 모델을 열지 못했어요. 모델을 지우고 다시 받아 주세요.`, e);
@@ -260,7 +270,8 @@ async function openContext(model: SttModel): Promise<WhisperContext> {
 
 /** 모델을 열어요. 이미 열었거나 여는 중이면 그걸 같이 써요(두 번 열지 않아요). */
 function contextFor(model: SttModel): Promise<WhisperContext> {
-  const key = model.id;
+  // SenseVoice는 언어를 열 때 정해서, 설정이 바뀌면 다시 열어요.
+  const key = model.engine === 'sensevoice' && mixedEnglish ? `${model.id}:auto` : model.id;
   if (loaded?.id === key) return loaded.context;
   const previous = loaded?.context;
   const context = (async () => {
@@ -428,6 +439,10 @@ function createTranscriber(
   /** 오프라인 정밀 보정/재전사 모드. Android에서도 beam search를 켜 정확도를 높여요. */
   highAccuracy = false,
 ) {
+  // 녹음을 시작할 때의 설정으로 정해요(중간에 바꿔도 이 녹음은 그대로).
+  const mixed = mixedEnglish;
+  const spellings = spellingsFor(words, mixed);
+  const spell = (text: string) => spellEnglish(text, spellings);
   const separatePreview = concurrentPreview && previewContext != null;
   let chain: Promise<void> = Promise.resolve();
   // 미리 받아쓰기는 조각이 없을 때만 돌고, 조각이 오면 멈춰요(CPU 경합을 막아요).
@@ -461,6 +476,7 @@ function createTranscriber(
             prompt: promptFor(
               segments.map((s) => s.text),
               words,
+              mixed,
             ),
           }
         : {}),
@@ -481,7 +497,7 @@ function createTranscriber(
     const out: SttSegment[] = [];
     let previous = segments[segments.length - 1]?.text;
     for (const s of result.segments) {
-      const text = cleanSegment(s.text, previous);
+      const text = spell(cleanSegment(s.text, previous));
       if (!text) continue;
       previous = text;
       // whisper.cpp 시간 단위는 10ms예요. 30초 패딩으로 조각 길이를 넘거나 앞 문장보다 뒤로 가는 시각을 보정해요.
@@ -514,7 +530,7 @@ function createTranscriber(
     const fallbackEndMs = Math.max(fallbackStartMs, chunkEndMs);
     // 2) 녹음하는 동안 이 조각을 미리 받아써서 보여 준 글(회색 글)이 있으면 그걸 써요.
     if (found.length === 0 && extra.hint) {
-      const text = cleanSegment(extra.hint, segments[segments.length - 1]?.text);
+      const text = spell(cleanSegment(extra.hint, segments[segments.length - 1]?.text));
       if (text) found = [{ text, startMs: fallbackStartMs, endMs: fallbackEndMs }];
     }
     // 3) 말소리는 확실히 있었는데 글이 안 나오면 자리를 남겨요. 시각이 남아서 원본을 다시 들어 볼 수 있어요.
@@ -566,7 +582,7 @@ function createTranscriber(
         const enhanced = enhanceSpeechPcm(pcm);
         const job = ctx.transcribeData(toArrayBuffer(enhanced), {
           language: 'ko',
-          prompt: promptFor(previous, words),
+          prompt: promptFor(previous, words, mixed),
           // 미리보기는 후보 1개(greedy), 온도 재시도 없음으로 가장 빠르게 돌려요.
           bestOf: 1,
           temperatureInc: 0,
@@ -577,7 +593,10 @@ function createTranscriber(
         const result = await job.promise;
         if (result.isAborted || cancelled) return null;
         const windowMs = (pcm.length / BYTES_PER_SECOND) * 1000;
-        return previewSegments(result, windowMs, previous[previous.length - 1]);
+        return previewSegments(result, windowMs, previous[previous.length - 1]).map((p) => ({
+          ...p,
+          text: spell(p.text),
+        }));
       } catch {
         return null;
       } finally {
