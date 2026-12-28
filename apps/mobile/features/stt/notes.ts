@@ -9,7 +9,7 @@ import {
 
 import { localFirstTable } from '@/lib/local-first';
 
-import { DESKTOP_AUDIO_PREFIX } from './desktop';
+import { DESKTOP_AUDIO_PREFIX, desktopAudioBridge } from './desktop';
 import type { SttResult, SttSegment } from './engine';
 
 // 받아쓰기 기록(녹음 노트) 저장소. 테이블: stt_notes. (담당: B)
@@ -33,8 +33,14 @@ export async function saveSttNote(note: SttNote): Promise<void> {
   await table.put([{ ...note, updatedAt: new Date().toISOString() }]);
 }
 
-export async function removeSttNote(id: string): Promise<void> {
-  await table.remove([id]);
+/** 기록을 지워요. 데스크톱에 남긴 그 노트의 소리(desktop-audio-…)도 같이 지워요. */
+export async function removeSttNote(note: Pick<SttNote, 'id' | 'recordingId'>): Promise<void> {
+  await table.remove([note.id]);
+  if (note.recordingId?.startsWith(DESKTOP_AUDIO_PREFIX)) {
+    await desktopAudioBridge()
+      ?.delete(note.recordingId)
+      .catch(() => {});
+  }
 }
 
 const pad = (n: number) => String(n).padStart(2, '0');
