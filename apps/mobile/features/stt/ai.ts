@@ -1,5 +1,10 @@
 import { AiError } from '@noteapp/ai-client';
-import { clockOf } from '@noteapp/extractor';
+import {
+  clockOf,
+  DOMAIN_GLOSSARIES,
+  type DomainGlossaryId,
+  promptTermsForDomains,
+} from '@noteapp/extractor';
 import type { Card, SttMark, SttTransform } from '@noteapp/shared';
 
 import { addAiCardsFromTranscript, type TranscriptItem } from '@/features/cards';
@@ -24,6 +29,8 @@ export interface TranscriptContext {
   events?: string[];
   /** 내 단어(사람 이름, 태그, 최근 문서 키워드) */
   words?: string[];
+  /** 사용자가 고른 전문 분야 용어팩 */
+  domains?: DomainGlossaryId[];
   /** 녹음 중 남긴 북마크, 메모, 하이라이트 */
   marks?: SttMark[];
   /** 화자 이름 목록 */
@@ -44,11 +51,19 @@ export function formatContextHint(context?: TranscriptContext): string {
   const speakers = [...new Set((context.speakers ?? []).map((s) => s.trim()).filter(Boolean))];
   if (speakers.length > 0) blocks.push(`참석자(화자): ${speakers.join(', ')}`);
 
-  const words = [...new Set((context.words ?? []).map((w) => w.trim()).filter(Boolean))].slice(
-    0,
-    40,
-  );
-  if (words.length > 0) blocks.push(`자주 쓰는 단어(고유명사 사전): ${words.join(', ')}`);
+  const domainIds = context.domains ?? [];
+  if (domainIds.length > 0) {
+    const labels = DOMAIN_GLOSSARIES.filter((g) => domainIds.includes(g.id)).map((g) => g.label);
+    if (labels.length > 0) blocks.push(`전문 분야: ${labels.join(' / ')}`);
+  }
+
+  const words = [
+    ...new Set([
+      ...(context.words ?? []).map((w) => w.trim()).filter(Boolean),
+      ...promptTermsForDomains(domainIds),
+    ]),
+  ].slice(0, 60);
+  if (words.length > 0) blocks.push(`자주 쓰는 단어(고유명사·전문용어 사전): ${words.join(', ')}`);
 
   const memos = (context.marks ?? [])
     .filter((m) => m.text && m.text.trim())
@@ -99,10 +114,11 @@ export async function polishSegments(
     '너는 한국어 음성 인식 결과의 오인식만 정밀 교정하는 편집기야.',
     '규칙:',
     '1. 입력된 각 줄의 index를 빠짐없이 그대로 유지해서 돌려줘. 줄을 합치거나 나누거나 삭제하지 마.',
-    '2. 참고 문맥(일정 제목, 참석자, 고유명사 사전, 사용자 메모)을 바탕으로 잘못 받아쓴 사람 이름, 프로젝트명, 영어 약어(예: 피알 -> PR, 에이피아이 -> API), 동음이의어, 조사, 띄어쓰기, 문장 부호만 고쳐.',
-    '3. 원래 말한 내용을 요약하거나 생략하거나 없는 사실을 덧붙이지 마.',
-    '4. "(잘 안 들린 말)"이나 불확실한 부분은 추측해서 지어내지 말고 그대로 둬.',
-    '5. 구어체 말투는 자연스럽게 살리되 읽기 좋게 다듬어.',
+    '2. 참고 문맥(일정 제목, 참석자, 전문 분야, 고유명사·전문용어 사전, 사용자 메모)을 바탕으로 잘못 받아쓴 사람 이름, 프로젝트명, 전문용어, 영어 약어(예: 피알 -> PR, 에이피아이 -> API, 케이피아이 -> KPI), 동음이의어, 조사, 띄어쓰기, 문장 부호만 고쳐.',
+    '3. 숫자와 단위는 읽기 쉬운 아라비아 숫자와 표준 단위로 통일해(예: 삼십 퍼센트 -> 30%, 오백 밀리그램 -> 500mg, 이 점 오 기가 -> 2.5GB, 삼백오십만 원 -> 350만 원). 단, 없는 숫자를 지어내거나 바꾸지 마.',
+    '4. 원래 말한 내용을 요약하거나 생략하거나 없는 사실을 덧붙이지 마.',
+    '5. "(잘 안 들린 말)"이나 불확실한 부분은 추측해서 지어내지 말고 그대로 둬.',
+    '6. 구어체 말투는 자연스럽게 살리되 읽기 좋게 다듬어.',
   ].join('\n');
 
   const out = segments.map((s) => ({ ...s }));
