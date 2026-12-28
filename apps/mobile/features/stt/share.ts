@@ -1,12 +1,24 @@
 import { File, Paths } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
-import { Share } from 'react-native';
+import { Platform, Share } from 'react-native';
 
 // 받아쓴 글·자막·녹음 원본을 파일로 내보내요(expo-sharing). (담당: B)
-// 파일 공유가 안 되는 곳(웹 등)에서는 글은 글로 공유하고, 녹음은 못 내보낸다고 알려요.
+// 웹·데스크탑에서는 브라우저 다운로드로 .srt/.txt 파일을 저장하고, 파일 공유가 안 되는 환경은 글로 공유해요.
 
-/** 글을 파일(예: 회의록.srt)로 만들어 공유해요. 파일 공유가 안 되면 글로 공유해요. */
+/** 글을 파일(예: 회의록.srt)로 만들어 공유하거나 내려받아요. */
 export async function shareTextFile(name: string, content: string, mimeType: string) {
+  if (Platform.OS === 'web' && typeof document !== 'undefined') {
+    const blob = new Blob([content], { type: `${mimeType};charset=utf-8` });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = name;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return;
+  }
   if (!(await Sharing.isAvailableAsync().catch(() => false))) {
     await Share.share({ message: content });
     return;

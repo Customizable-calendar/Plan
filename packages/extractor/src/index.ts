@@ -46,7 +46,9 @@ export {
   type TimedText,
 } from './transcript';
 export {
+  documentToSrt,
   findInTranscript,
+  parseTimedLinesFromDocument,
   type TranscriptHit,
   type TranscriptMark,
   transcriptDocBody,

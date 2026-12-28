@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { findInTranscript, transcriptDocBody } from '../src';
+import {
+  documentToSrt,
+  findInTranscript,
+  parseTimedLinesFromDocument,
+  transcriptDocBody,
+} from '../src';
 
 const lines = [
   { text: '오늘 회의를 시작하겠습니다.', startMs: 0, endMs: 4000, speaker: 0 },
@@ -54,5 +59,49 @@ describe('transcriptDocBody', () => {
     expect(transcriptDocBody({ lines: [{ text: '안녕', startMs: 0, endMs: 1 }] })).toBe(
       '## 받아쓴 글\n[0:00] 안녕',
     );
+  });
+});
+
+describe('parseTimedLinesFromDocument & documentToSrt', () => {
+  it('받아쓰기 문서의 받아쓴 글 섹션만 골라 SRT 자막으로 바꿔요', () => {
+    const body = transcriptDocBody({
+      lines,
+      marks: [
+        { ms: 6000, highlight: true },
+        { ms: 66000, text: '담당자 확인' },
+      ],
+      names: { 1: '민지' },
+      info: '12/10 14:00 녹음, 1분',
+    });
+
+    const parsed = parseTimedLinesFromDocument(body);
+    expect(parsed).toEqual([
+      { text: '화자 1: 오늘 회의를 시작하겠습니다.', startMs: 0, endMs: 5000 },
+      {
+        text: '민지: 다음 주 화요일까지 견적서를 보내 주세요.',
+        startMs: 5000,
+        endMs: 12000,
+      },
+      { text: '화자 1: 네 알겠습니다.', startMs: 65000, endMs: 68000 },
+    ]);
+
+    const srt = documentToSrt(body);
+    expect(srt).toBe(
+      [
+        '1\n00:00:00,000 --> 00:00:05,000\n화자 1: 오늘 회의를 시작하겠습니다.\n',
+        '2\n00:00:05,000 --> 00:00:12,000\n민지: 다음 주 화요일까지 견적서를 보내 주세요.\n',
+        '3\n00:01:05,000 --> 00:01:08,000\n화자 1: 네 알겠습니다.\n',
+      ].join('\n'),
+    );
+  });
+
+  it('시:분:초 형식과 받아쓴 글 제목이 없는 시각 문서도 SRT로 바꿔요', () => {
+    const srt = documentToSrt('[1:02:03] 발표를 시작합니다.\n[1:02:06] 감사합니다.');
+    expect(srt).toContain('01:02:03,000 --> 01:02:06,000\n발표를 시작합니다.');
+    expect(srt).toContain('01:02:06,000 --> 01:02:09,000\n감사합니다.');
+  });
+
+  it('시각 줄이 없는 일반 문서는 null을 돌려줘요', () => {
+    expect(documentToSrt('## 오늘 할 일\n- 보고서 정리\n- [0:05] 불릿은 제외')).toBeNull();
   });
 });

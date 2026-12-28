@@ -222,7 +222,7 @@ export function SessionsListScreen() {
       const result = await importMarkdownFiles({ multiple: true });
       if (result.canceled) return;
       if (result.documents.length === 0) {
-        const reason = result.skipped[0]?.reason ?? '가져올 수 있는 마크다운 파일이 없어요.';
+        const reason = result.skipped[0]?.reason ?? '가져올 수 있는 문서 파일이 없어요.';
         setMdNotice({ text: reason, tone: 'error' });
         return;
       }
@@ -234,11 +234,11 @@ export function SessionsListScreen() {
       const skippedText =
         result.skipped.length > 0 ? ` (${result.skipped.length}개는 건너뛰었어요)` : '';
       setMdNotice({
-        text: `마크다운 문서 ${result.documents.length}개를 가져왔어요.${skippedText}`,
+        text: `문서 ${result.documents.length}개를 가져왔어요.${skippedText}`,
         tone: 'ok',
       });
     } catch {
-      setMdNotice({ text: '마크다운 파일을 가져오지 못했어요. 다시 해 볼까요?', tone: 'error' });
+      setMdNotice({ text: '파일을 가져오지 못했어요. 다시 해 볼까요?', tone: 'error' });
     } finally {
       setImporting(false);
     }
@@ -344,7 +344,7 @@ export function SessionsListScreen() {
               </Pressable>
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="마크다운 파일 가져오기"
+                accessibilityLabel="문서 파일(.md, .txt) 가져오기"
                 accessibilityState={{ disabled: importing }}
                 disabled={importing}
                 onPress={() => void handleImportMarkdown()}
@@ -353,13 +353,13 @@ export function SessionsListScreen() {
               >
                 <Icon as={FileUpIcon} size={15} className="text-primary" />
                 <Text className="text-xs font-semibold text-foreground">
-                  {importing ? '읽는 중' : '.md 가져오기'}
+                  {importing ? '읽는 중' : '가져오기'}
                 </Text>
               </Pressable>
               {items && items.length > 0 ? (
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel="전체 문서 마크다운으로 내보내기"
+                  accessibilityLabel="전체 문서 내보내기"
                   onPress={() => setBatchExporting(true)}
                   hitSlop={8}
                   className="h-8 w-8 items-center justify-center rounded-full border border-border bg-card active:bg-muted"

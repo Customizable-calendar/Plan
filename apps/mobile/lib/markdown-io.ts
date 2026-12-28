@@ -1,3 +1,4 @@
+import { documentToSrt } from '@noteapp/extractor';
 import {
   containsBinaryContent,
   type Document,
@@ -5,11 +6,13 @@ import {
   MARKDOWN_MAX_BYTES,
   normalizeHashtagList,
   parseMarkdownFile,
+  sanitizeExportFilename,
   sanitizeMarkdownFilename,
   serializeMarkdownDocument,
   type SerializeMarkdownOptions,
+  serializePlainTextDocument,
   templates,
-  uniqueMarkdownFilename,
+  uniqueExportFilename,
 } from '@noteapp/shared';
 import * as DocumentPicker from 'expo-document-picker';
 import { Directory, File, Paths } from 'expo-file-system';
@@ -18,14 +21,16 @@ import { Platform, Share } from 'react-native';
 
 import { putDocument } from './documents';
 
-// 마크다운(.md) 파일 내보내기·가져오기 입출력. 편집기와 세션 화면이 함께 써요.
+// 문서 파일(.md, .txt, .srt) 내보내기·가져오기 입출력. 편집기와 세션 화면이 함께 써요.
 // 앱(Android/iOS)은 expo-file-system + expo-sharing + expo-document-picker를 쓰고,
-// 웹은 브라우저 다운로드(Blob)와 파일 선택 창으로 똑같이 동작해요.
+// 웹과 데스크탑(Electron)은 브라우저 다운로드(Blob)와 파일 선택 창으로 똑같이 동작해요.
 
 export interface ExportMarkdownResult {
   filename: string;
   method: 'download' | 'share' | 'text';
 }
+
+export type BatchExportFormat = 'md' | 'txt';
 
 export interface FolderSaveResult {
   canceled: boolean;
@@ -54,9 +59,9 @@ type ExportableDoc = Pick<
   'title' | 'body' | 'templateId' | 'createdAt' | 'updatedAt' | 'tags'
 >;
 
-/** 웹 브라우저에서 .md 파일을 바로 내려받아요. */
-function downloadMarkdownWeb(filename: string, content: string): void {
-  const blob = new Blob([content], { type: 'text/markdown;charset=utf-8' });
+/** 웹 브라우저(및 Electron)에서 텍스트 파일을 바로 내려받아요. */
+function downloadTextWeb(filename: string, content: string, mimeType: string): void {
+  const blob = new Blob([content], { type: `${mimeType};charset=utf-8` });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
@@ -65,6 +70,37 @@ function downloadMarkdownWeb(filename: string, content: string): void {
   link.click();
   document.body.removeChild(link);
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/** 텍스트 내용을 파일로 만들어 다운로드(웹) 또는 공유 시트(모바일)로 내보내요. */
+async function exportTextFile(input: {
+  title: string;
+  filename: string;
+  content: string;
+  mimeType: string;
+  uti?: string;
+}): Promise<ExportMarkdownResult> {
+  if (Platform.OS === 'web') {
+    downloadTextWeb(input.filename, input.content, input.mimeType);
+    return { filename: input.filename, method: 'download' };
+  }
+
+  const canShare = await Sharing.isAvailableAsync().catch(() => false);
+  if (!canShare) {
+    await Share.share({ title: input.title, message: input.content });
+    return { filename: input.filename, method: 'text' };
+  }
+
+  const file = new File(Paths.cache, input.filename);
+  if (file.exists) file.delete();
+  file.create({ overwrite: true });
+  await file.write(input.content);
+  await Sharing.shareAsync(file.uri, {
+    mimeType: input.mimeType,
+    ...(input.uti ? { UTI: input.uti } : {}),
+    dialogTitle: input.filename,
+  });
+  return { filename: input.filename, method: 'share' };
 }
 
 /** 사용자가 시스템 폴더 선택 창을 닫아 취소했는지 판별해요. */
@@ -87,30 +123,43 @@ export async function exportMarkdownAsFile(
   doc: ExportableDoc,
   options: SerializeMarkdownOptions = {},
 ): Promise<ExportMarkdownResult> {
-  const filename = sanitizeMarkdownFilename(doc.title);
-  const content = serializeMarkdownDocument(doc, options);
-
-  if (Platform.OS === 'web') {
-    downloadMarkdownWeb(filename, content);
-    return { filename, method: 'download' };
-  }
-
-  const canShare = await Sharing.isAvailableAsync().catch(() => false);
-  if (!canShare) {
-    await Share.share({ title: doc.title, message: content });
-    return { filename, method: 'text' };
-  }
-
-  const file = new File(Paths.cache, filename);
-  if (file.exists) file.delete();
-  file.create({ overwrite: true });
-  await file.write(content);
-  await Sharing.shareAsync(file.uri, {
+  return exportTextFile({
+    title: doc.title,
+    filename: sanitizeMarkdownFilename(doc.title),
+    content: serializeMarkdownDocument(doc, options),
     mimeType: 'text/markdown',
-    UTI: 'net.daringfireball.markdown',
-    dialogTitle: filename,
+    uti: 'net.daringfireball.markdown',
   });
-  return { filename, method: 'share' };
+}
+
+/** 문서 하나를 일반 텍스트(.txt) 파일로 내보내요. */
+export async function exportPlainTextAsFile(
+  doc: Pick<Document, 'title' | 'body'>,
+): Promise<ExportMarkdownResult> {
+  return exportTextFile({
+    title: doc.title,
+    filename: sanitizeExportFilename(doc.title, 'txt'),
+    content: serializePlainTextDocument(doc),
+    mimeType: 'text/plain',
+    uti: 'public.plain-text',
+  });
+}
+
+/**
+ * 받아쓰기 시각 줄이 들어 있는 문서를 자막(.srt) 파일로 내보내요.
+ * 시각 줄이 없는 일반 문서면 null을 돌려줘요.
+ */
+export async function exportDocumentSrtAsFile(
+  doc: Pick<Document, 'title' | 'body'>,
+): Promise<ExportMarkdownResult | null> {
+  const srt = documentToSrt(doc.body);
+  if (!srt) return null;
+  return exportTextFile({
+    title: doc.title,
+    filename: sanitizeExportFilename(doc.title, 'srt'),
+    content: srt,
+    mimeType: 'application/x-subrip',
+  });
 }
 
 /**
@@ -125,7 +174,7 @@ export async function saveMarkdownToFolder(
   const content = serializeMarkdownDocument(doc, options);
 
   if (Platform.OS === 'web') {
-    downloadMarkdownWeb(filename, content);
+    downloadTextWeb(filename, content, 'text/markdown');
     return { canceled: false, filename };
   }
 
@@ -137,56 +186,66 @@ export async function saveMarkdownToFolder(
     throw error;
   }
 
-  const savedName = await writeMarkdownIntoDirectory(dir, filename, content);
+  const savedName = await writeTextIntoDirectory(dir, filename, content, 'text/markdown', 'md');
   return { canceled: false, filename: savedName };
 }
 
-/** 폴더에 .md 파일을 써요. 같은 이름이 이미 있어 실패하면 시각을 붙여 다시 저장해요. */
-async function writeMarkdownIntoDirectory(
+/** 폴더에 텍스트 파일을 써요. 같은 이름이 이미 있어 실패하면 시각을 붙여 다시 저장해요. */
+async function writeTextIntoDirectory(
   dir: Directory,
   filename: string,
   content: string,
+  mimeType: string,
+  ext: BatchExportFormat,
 ): Promise<string> {
   try {
-    const file = dir.createFile(filename, 'text/markdown');
+    const file = dir.createFile(filename, mimeType);
     await file.write(content);
     return file.name || filename;
   } catch {
-    const stem = filename.endsWith('.md') ? filename.slice(0, -3) : filename;
-    const fallbackName = `${stem} ${timeSuffix()}.md`;
-    const file = dir.createFile(fallbackName, 'text/markdown');
+    const suffix = `.${ext}`;
+    const stem = filename.endsWith(suffix) ? filename.slice(0, -suffix.length) : filename;
+    const fallbackName = `${stem} ${timeSuffix()}${suffix}`;
+    const file = dir.createFile(fallbackName, mimeType);
     await file.write(content);
     return file.name || fallbackName;
   }
 }
 
 /**
- * 문서 여러 개를 고른 폴더에 한 번에 .md 파일로 내보내요.
+ * 문서 여러 개를 고른 폴더에 한 번에 .md 또는 .txt 파일로 내보내요.
  * 제목이 겹치는 문서는 뒤에 (2), (3) 번호를 자동으로 붙여요.
  */
 export async function exportDocumentsToFolder(
   docs: readonly ExportableDoc[],
   options: {
+    format?: BatchExportFormat;
     includeFrontmatter?: boolean;
     templateNameOf?: (templateId: string) => string | undefined;
   } = {},
 ): Promise<BatchExportResult> {
   if (docs.length === 0) return { canceled: false, count: 0, failed: 0 };
 
+  const format: BatchExportFormat = options.format ?? 'md';
+  const mimeType = format === 'txt' ? 'text/plain' : 'text/markdown';
   const includeFrontmatter = options.includeFrontmatter ?? true;
   const used = new Set<string>();
+
+  const serialize = (doc: ExportableDoc) =>
+    format === 'txt'
+      ? serializePlainTextDocument(doc)
+      : serializeMarkdownDocument(doc, {
+          includeFrontmatter,
+          templateName: options.templateNameOf?.(doc.templateId),
+        });
 
   if (Platform.OS === 'web') {
     let count = 0;
     let failed = 0;
     for (const doc of docs) {
       try {
-        const filename = uniqueMarkdownFilename(doc.title, used);
-        const content = serializeMarkdownDocument(doc, {
-          includeFrontmatter,
-          templateName: options.templateNameOf?.(doc.templateId),
-        });
-        downloadMarkdownWeb(filename, content);
+        const filename = uniqueExportFilename(doc.title, format, used);
+        downloadTextWeb(filename, serialize(doc), mimeType);
         count += 1;
       } catch {
         failed += 1;
@@ -207,12 +266,8 @@ export async function exportDocumentsToFolder(
   let failed = 0;
   for (const doc of docs) {
     try {
-      const filename = uniqueMarkdownFilename(doc.title, used);
-      const content = serializeMarkdownDocument(doc, {
-        includeFrontmatter,
-        templateName: options.templateNameOf?.(doc.templateId),
-      });
-      await writeMarkdownIntoDirectory(dir, filename, content);
+      const filename = uniqueExportFilename(doc.title, format, used);
+      await writeTextIntoDirectory(dir, filename, serialize(doc), mimeType, format);
       count += 1;
     } catch {
       failed += 1;
@@ -239,14 +294,15 @@ async function readPickedAssetText(asset: DocumentPicker.DocumentPickerAsset): P
 }
 
 /**
- * 기기에서 .md 파일 하나 또는 여러 개를 골라 문서로 저장해요.
+ * 기기에서 .md, .txt 파일 하나 또는 여러 개를 골라 문서로 저장해요.
  * Android·iOS 파일 관리자마다 .md의 MIME이 달라서 모바일에서는 모든 파일을 열어 두고 확장자·내용으로 걸러요.
  */
 export async function importMarkdownFiles(
   options: { multiple?: boolean } = {},
 ): Promise<ImportMarkdownResult> {
   const result = await DocumentPicker.getDocumentAsync({
-    type: Platform.OS === 'web' ? ['.md', '.markdown', 'text/markdown', 'text/plain'] : '*/*',
+    type:
+      Platform.OS === 'web' ? ['.md', '.markdown', '.txt', 'text/markdown', 'text/plain'] : '*/*',
     copyToCacheDirectory: true,
     multiple: options.multiple ?? true,
   });

@@ -13,10 +13,11 @@ export const DEFAULT_MARKDOWN_TEMPLATE_ID = 'markdown';
 
 const SUPPORTED_EXTENSIONS = new Set(['.md', '.markdown', '.mdown', '.mkd', '.txt']);
 const SUPPORTED_MIMES = new Set(['text/markdown', 'text/x-markdown', 'text/plain']);
-const STRIP_EXTENSION = /\.(?:markdown|mdown|mkd|md|txt)$/i;
-const STRIP_MD_EXTENSION = /\.(?:markdown|mdown|mkd|md)$/i;
+const STRIP_EXTENSION = /\.(?:markdown|mdown|mkd|md|txt|srt)$/i;
 const WINDOWS_RESERVED = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
 const MAX_FILENAME_BASE = 80;
+
+export type ExportFileExtension = 'md' | 'txt' | 'srt';
 
 export interface SerializeMarkdownOptions {
   /** 맨 위에 YAML frontmatter(---)를 넣을지 여부. 기본값 true */
@@ -67,13 +68,20 @@ export function isSupportedMarkdownFile(name: string, mimeType?: string): boolea
 }
 
 /**
- * Android·iOS·Windows·macOS 어디서나 안전하게 저장할 수 있는 .md 파일 이름을 만들어요.
+ * Android·iOS·Windows·macOS 어디서나 안전하게 저장할 수 있는 내보내기 파일 이름을 만들어요.
  * 한글은 그대로 두고, 파일 시스템 금지 문자(/ \ : * ? " < > |)만 정리해요.
  */
-export function sanitizeMarkdownFilename(title: string, fallback = '문서'): string {
+export function sanitizeExportFilename(
+  title: string,
+  ext: ExportFileExtension,
+  fallback = '문서',
+): string {
+  const stripPattern =
+    ext === 'md' ? /\.(?:markdown|mdown|mkd|md)$/i : ext === 'txt' ? /\.txt$/i : /\.srt$/i;
+
   const cleaned = title
     .normalize('NFC')
-    .replace(STRIP_MD_EXTENSION, '')
+    .replace(stripPattern, '')
     .replace(/[\\/:*?"<>|\x00-\x1f\x7f]/g, ' ')
     .replace(/\s+/g, ' ')
     .replace(/^[.\s]+|[.\s]+$/g, '')
@@ -82,7 +90,42 @@ export function sanitizeMarkdownFilename(title: string, fallback = '문서'): st
 
   const base = cleaned || fallback;
   const safeBase = WINDOWS_RESERVED.test(base) ? `_${base}` : base;
-  return `${safeBase}.md`;
+  return `${safeBase}.${ext}`;
+}
+
+/**
+ * Android·iOS·Windows·macOS 어디서나 안전하게 저장할 수 있는 .md 파일 이름을 만들어요.
+ * 한글은 그대로 두고, 파일 시스템 금지 문자(/ \ : * ? " < > |)만 정리해요.
+ */
+export function sanitizeMarkdownFilename(title: string, fallback = '문서'): string {
+  return sanitizeExportFilename(title, 'md', fallback);
+}
+
+/** 여러 문서를 한 폴더에 내보낼 때 이름이 겹치면 `문서 (2).<ext>`처럼 번호를 붙여요. */
+export function uniqueExportFilename(
+  title: string,
+  ext: ExportFileExtension,
+  usedLower: Set<string>,
+  fallback = '문서',
+): string {
+  const candidate = sanitizeExportFilename(title, ext, fallback);
+  const lower = candidate.toLowerCase();
+  if (!usedLower.has(lower)) {
+    usedLower.add(lower);
+    return candidate;
+  }
+  const suffixLength = ext.length + 1;
+  const stem = candidate.slice(0, -suffixLength);
+  let index = 2;
+  while (true) {
+    const numbered = `${stem} (${index}).${ext}`;
+    const key = numbered.toLowerCase();
+    if (!usedLower.has(key)) {
+      usedLower.add(key);
+      return numbered;
+    }
+    index += 1;
+  }
 }
 
 /** 여러 문서를 한 폴더에 내보낼 때 이름이 겹치면 `문서 (2).md`처럼 번호를 붙여요. */
@@ -91,23 +134,7 @@ export function uniqueMarkdownFilename(
   usedLower: Set<string>,
   fallback = '문서',
 ): string {
-  const candidate = sanitizeMarkdownFilename(title, fallback);
-  const lower = candidate.toLowerCase();
-  if (!usedLower.has(lower)) {
-    usedLower.add(lower);
-    return candidate;
-  }
-  const stem = candidate.slice(0, -3);
-  let index = 2;
-  while (true) {
-    const numbered = `${stem} (${index}).md`;
-    const key = numbered.toLowerCase();
-    if (!usedLower.has(key)) {
-      usedLower.add(key);
-      return numbered;
-    }
-    index += 1;
-  }
+  return uniqueExportFilename(title, 'md', usedLower, fallback);
 }
 
 /** YAML 값에 특수 문자나 줄바꿈이 있으면 안전하게 큰따옴표로 감싸요. */
@@ -184,6 +211,65 @@ export function serializeMarkdownDocument(
   }
 
   return `${parts.join('\n\n')}\n`;
+}
+
+/** 마크다운 문법 기호를 걷어내어 일반 메모장에서 읽기 편한 줄로 바꿔요. */
+function plainLineFromMarkdown(line: string): string {
+  // 체크박스는 완료 상태가 보이도록 유지해요.
+  const unchecked = /^(\s*)[-*+]\s+\[\s\]\s+(.*)$/.exec(line);
+  if (unchecked) return `${unchecked[1]}[ ] ${stripInlineMarkdown(unchecked[2])}`;
+
+  const checked = /^(\s*)[-*+]\s+\[[xX]\]\s+(.*)$/.exec(line);
+  if (checked) return `${checked[1]}[x] ${stripInlineMarkdown(checked[2])}`;
+
+  // 제목(#, ##, ###)은 기호만 떼어내요.
+  const heading = /^#{1,6}\s+(.+?)\s*#*$/.exec(line);
+  if (heading) return stripInlineMarkdown(heading[1]);
+
+  // 인용(> ) 기호를 떼어내요.
+  const quote = /^>\s?(.*)$/.exec(line);
+  if (quote) return stripInlineMarkdown(quote[1]);
+
+  return stripInlineMarkdown(line);
+}
+
+/** 한 줄 안의 이미지, 링크, 강조 기호를 읽기 좋은 평문으로 정리해요. */
+function stripInlineMarkdown(text: string): string {
+  return text
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, (_, alt: string) =>
+      alt.trim() ? `[사진: ${alt.trim()}]` : '[사진]',
+    )
+    .replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, label: string, url: string) =>
+      /^https?:\/\//i.test(url.trim()) ? `${label} (${url.trim()})` : label,
+    )
+    .replace(/\*\*(.+?)\*\*/g, '$1')
+    .replace(/__(.+?)__/g, '$1')
+    .replace(/~~(.+?)~~/g, '$1')
+    .replace(/`([^`]+)`/g, '$1');
+}
+
+/**
+ * 앱 문서를 일반 텍스트(.txt) 문자열로 변환해요.
+ * YAML frontmatter 없이 제목과 읽기 쉬운 본문만 깔끔하게 내보내요.
+ */
+export function serializePlainTextDocument(doc: Pick<Document, 'title' | 'body'>): string {
+  const title = doc.title.normalize('NFC').trim();
+  let body = normalizeMarkdownText(doc.body).replace(/^\n+/, '').trimEnd();
+
+  if (title && startsWithMatchingHeading(body, title)) {
+    body = body.split('\n').slice(1).join('\n').replace(/^\n+/, '');
+  }
+
+  const plainBody = body
+    ? body
+        .split('\n')
+        .map((line) => plainLineFromMarkdown(line))
+        .join('\n')
+        .trimEnd()
+    : '';
+
+  const parts = [title, plainBody].filter(Boolean);
+  return parts.length > 0 ? `${parts.join('\n\n')}\n` : '';
 }
 
 /** 따옴표로 감싼 YAML 스칼라 문자열을 원래 글자로 풀어요. */
