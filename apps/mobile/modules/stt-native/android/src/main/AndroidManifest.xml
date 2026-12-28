@@ -14,16 +14,19 @@
       android:exported="false"
       android:foregroundServiceType="microphone|mediaProjection" />
 
-    <!-- 갤럭시 측면(전원) 버튼 두 번 누르기 → 앱 열기용 전용 진입점 (설정에서 켤 때만 앱 목록에 표시) -->
+    <!-- 갤럭시 측면(전원) 버튼 두 번 누르기 → 앱 열기용 전용 진입점 (taskAffinity 분리로 본 앱 전체 화면 강제 전면화 방지) -->
     <activity
       android:name=".QuickMemoLauncherActivity"
+      android:allowTaskReparenting="false"
       android:enabled="false"
       android:excludeFromRecents="true"
       android:exported="true"
       android:icon="@drawable/stt_tile_memo"
       android:label="막쓰기"
+      android:launchMode="singleInstance"
       android:noHistory="true"
-      android:theme="@android:style/Theme.Translucent.NoTitleBar">
+      android:taskAffinity=""
+      android:theme="@style/Theme.Noteapp.AssistOverlay">
       <intent-filter>
         <action android:name="android.intent.action.MAIN" />
         <category android:name="android.intent.category.LAUNCHER" />
@@ -31,27 +34,34 @@
     </activity>
     <activity
       android:name=".QuickRecordLauncherActivity"
+      android:allowTaskReparenting="false"
       android:enabled="false"
       android:excludeFromRecents="true"
       android:exported="true"
       android:icon="@drawable/stt_tile_mic"
       android:label="바로 녹음"
+      android:launchMode="singleInstance"
       android:noHistory="true"
-      android:theme="@android:style/Theme.Translucent.NoTitleBar">
+      android:taskAffinity=""
+      android:theme="@style/Theme.Noteapp.AssistOverlay">
       <intent-filter>
         <action android:name="android.intent.action.MAIN" />
         <category android:name="android.intent.category.LAUNCHER" />
       </intent-filter>
     </activity>
-    <!-- Android ACTION_ASSIST 진입점 및 설정 미리보기용 빠른 기록 오버레이 -->
+    <!-- Android ACTION_ASSIST 진입점 및 플로팅 오버레이 액티비티 (taskAffinity="" + singleInstance로 본 앱 MainActivity 미실행) -->
     <activity
       android:name=".QuickMemoAssistActivity"
+      android:allowTaskReparenting="false"
       android:excludeFromRecents="true"
       android:exported="true"
+      android:finishOnTaskLaunch="true"
       android:icon="@drawable/stt_tile_memo"
       android:label="noteApp 빠른 기록"
+      android:launchMode="singleInstance"
       android:noHistory="true"
-      android:theme="@android:style/Theme.Translucent.NoTitleBar"
+      android:taskAffinity=""
+      android:theme="@style/Theme.Noteapp.AssistOverlay"
       android:windowSoftInputMode="adjustResize">
       <intent-filter>
         <action android:name="android.intent.action.ASSIST" />
@@ -60,11 +70,14 @@
     </activity>
     <activity
       android:name=".QuickAssistSettingsActivity"
+      android:allowTaskReparenting="false"
       android:excludeFromRecents="true"
       android:exported="true"
       android:label="noteApp 빠른 실행 설정"
+      android:launchMode="singleInstance"
       android:noHistory="true"
-      android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+      android:taskAffinity=""
+      android:theme="@style/Theme.Noteapp.AssistOverlay" />
 
     <!-- Android 기본 디지털 어시스턴트(전원 버튼 길게 누르기) 오버레이 서비스 -->
     <service
