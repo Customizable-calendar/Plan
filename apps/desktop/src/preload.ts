@@ -17,6 +17,8 @@ contextBridge.exposeInMainWorld('noteappDesktop', {
       language?: 'ko' | 'auto';
       prompt?: string;
     }) => ipcRenderer.invoke('stt:transcribePcm', input),
+    findSpeakers: (input: { pcm: Uint8Array; speakers?: number }) =>
+      ipcRenderer.invoke('stt:findSpeakers', input),
     release: () => ipcRenderer.invoke('stt:release'),
     onDownloadProgress: (listener: (event: { modelId: string; ratio: number }) => void) => {
       const handler = (_e: unknown, payload: { modelId: string; ratio: number }) =>

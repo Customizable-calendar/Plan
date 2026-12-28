@@ -19,6 +19,7 @@ import {
   mimeTypeFor,
   resolveStaticAsset,
 } from './paths.js';
+import { findDesktopSpeakers } from './speakers.js';
 import {
   cancelDesktopDownload,
   deleteDesktopModel,
@@ -160,6 +161,12 @@ function setupMediaAndStt(): void {
         ...input,
         pcm: input.pcm instanceof Uint8Array ? input.pcm : new Uint8Array(input.pcm),
       }),
+  );
+  ipcMain.handle('stt:findSpeakers', (_event, input: { pcm: Uint8Array; speakers?: number }) =>
+    findDesktopSpeakers(userData, {
+      ...input,
+      pcm: input.pcm instanceof Uint8Array ? input.pcm : new Uint8Array(input.pcm),
+    }),
   );
   ipcMain.handle('stt:release', () => {
     releaseDesktopStt();

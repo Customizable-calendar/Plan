@@ -2,7 +2,6 @@ import { useState } from 'react';
 import { ActivityIndicator, Text, View } from 'react-native';
 
 import type { SttSegment } from './engine';
-import { listRecordings } from './recordings';
 import { SmallButton } from './SmallButton';
 import {
   assignSpeakers,
@@ -10,8 +9,10 @@ import {
   downloadSpeakerModel,
   findSpeakers,
   MAX_SPEAKER_SECONDS,
+  type SpeakerSource,
   speakerModelReady,
 } from './speakers';
+import { BYTES_PER_SECOND } from './chunker';
 
 type Step =
   | { kind: 'idle' }
@@ -29,15 +30,15 @@ const COUNTS: { label: string; value?: number }[] = [
 
 /**
  * 받아쓴 글에 "화자 1, 화자 2"를 붙여요(기기 안 sherpa-onnx, speakers.ts).
- * 녹음 원본이 있어야 해요(recordingId). 없거나 이 빌드에 엔진이 없으면 안 보여요.
+ * 녹음 원본(휴대폰)이나 가져온 파일 소리(데스크톱)가 있어야 해요. 없거나 이 빌드에 엔진이 없으면 안 보여요.
  */
 export function SpeakerSplit({
-  recordingId,
+  source,
   segments,
   denoise = false,
   onSegments,
 }: {
-  recordingId?: string;
+  source?: SpeakerSource;
   segments: SttSegment[];
   /** 켜 두면 화자 구분 전에 GTCRN 잡음 제거를 먼저 돌려요. */
   denoise?: boolean;
@@ -45,10 +46,9 @@ export function SpeakerSplit({
 }) {
   const [step, setStep] = useState<Step>({ kind: 'idle' });
   const [count, setCount] = useState<number | undefined>(undefined);
-  if (!recordingId || !canFindSpeakers() || segments.length === 0) return null;
-  const recording = listRecordings().find((r) => r.id === recordingId);
-  if (!recording) return null;
-  const tooLong = recording.seconds > MAX_SPEAKER_SECONDS;
+  if (!source || !canFindSpeakers() || segments.length === 0) return null;
+  const seconds = 'pcm' in source ? source.pcm.length / BYTES_PER_SECOND : source.seconds;
+  const tooLong = seconds > MAX_SPEAKER_SECONDS;
 
   const run = async () => {
     try {
@@ -57,7 +57,7 @@ export function SpeakerSplit({
         await downloadSpeakerModel((ratio) => setStep({ kind: 'downloading', ratio }));
       }
       setStep({ kind: 'finding', ratio: 0 });
-      const turns = await findSpeakers(recording, count, {
+      const turns = await findSpeakers(source, count, {
         denoise,
         onProgress: (ratio) => setStep({ kind: 'finding', ratio }),
       });
@@ -91,7 +91,7 @@ export function SpeakerSplit({
           <Text className="text-[13px] leading-5 text-muted-foreground">
             {step.kind === 'done'
               ? `${step.speakers}명으로 나눴어요. 화자 표를 누르면 이름을 붙이거나 같은 사람끼리 합칠 수 있어요.`
-              : `녹음 원본으로 이 기기 안에서 목소리를 나눠요.${speakerModelReady() ? '' : ' 처음엔 모델(45MB)을 받아요.'}`}
+              : `녹음으로 이 기기 안에서 목소리를 나눠요.${speakerModelReady() ? '' : ' 처음엔 모델(45MB)을 받아요.'}`}
           </Text>
           <View className="flex-row flex-wrap gap-2">
             {COUNTS.map((c) => (

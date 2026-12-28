@@ -68,7 +68,14 @@ import type { SttResult, SttSegment } from './engine';
 import { listRecordings } from './recordings';
 import { shareTextFile, stamp } from './share';
 import { SmallButton } from './SmallButton';
-import { assignSpeakers, canFindSpeakers, findSpeakers, speakerModelReady } from './speakers';
+import { desktopAudio } from './desktop';
+import {
+  assignSpeakers,
+  canFindSpeakers,
+  findSpeakers,
+  type SpeakerSource,
+  speakerModelReady,
+} from './speakers';
 import { SpeakerBar, SpeakerSheet } from './SpeakerNames';
 import { SpeakerSplit } from './SpeakerSplit';
 import { type Found, SummaryTab } from './TranscriptAi';
@@ -315,10 +322,17 @@ export function NoteView({
     [result.recordingId],
   );
 
+  // 화자를 나눌 소리: 휴대폰 녹음 원본, 또는 데스크톱에서 가져온 파일 소리(메모리)
+  const speakerSource = useMemo<SpeakerSource | undefined>(() => {
+    if (recording) return recording;
+    const pcm = desktopAudio(result.audioKey);
+    return pcm ? { pcm } : undefined;
+  }, [recording, result.audioKey]);
+
   const shouldAutoSplit = Boolean(
     autoSpeakers &&
     !refining &&
-    recording &&
+    speakerSource &&
     canFindSpeakers() &&
     speakerModelReady() &&
     !bySpeaker &&
@@ -329,12 +343,12 @@ export function NoteView({
 
   // "끝나면 자동 화자 나누기"가 켜져 있고 녹음 원본과 모델이 준비됐으면 정밀 보정 직후 한 번 화자를 나눠요.
   useEffect(() => {
-    if (!shouldAutoSplit || !recording || !polishKey) return;
+    if (!shouldAutoSplit || !speakerSource || !polishKey) return;
     if (autoSplitKeyRef.current === polishKey) return;
     autoSplitKeyRef.current = polishKey;
     const key = polishKey;
     setAutoSplitting({ ratio: 0 });
-    void findSpeakers(recording, undefined, {
+    void findSpeakers(speakerSource, undefined, {
       denoise,
       onProgress: (ratio) => {
         if (mountedRef.current) setAutoSplitting({ ratio });
@@ -354,7 +368,7 @@ export function NoteView({
           setAutoSplitDoneKey(key);
         }
       });
-  }, [denoise, onSegments, onSpeakerNames, polishKey, recording, segments, shouldAutoSplit]);
+  }, [denoise, onSegments, onSpeakerNames, polishKey, speakerSource, segments, shouldAutoSplit]);
 
   // "끝나면 자동 문맥 교정"이 켜져 있으면 2단계 정밀 보정과 자동 화자 나누기가 끝난 뒤 한 번 자동 교정해요.
   useEffect(() => {
@@ -911,7 +925,7 @@ export function NoteView({
                 />
               ) : null}
               <SpeakerSplit
-                recordingId={result.recordingId}
+                source={speakerSource}
                 segments={segments}
                 denoise={denoise}
                 onSegments={(next) => {

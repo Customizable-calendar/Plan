@@ -49,6 +49,7 @@ describe('desktop stt helpers', () => {
         'large-v3',
         'turbo-ko',
         'sensevoice',
+        'speakers',
       ]);
       expect(list.every((m) => !m.downloaded && m.partial === null)).toBe(true);
     } finally {

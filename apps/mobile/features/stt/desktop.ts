@@ -30,6 +30,11 @@ export interface DesktopSttBridge {
     result: string;
     segments: { text: string; t0: number; t1: number }[];
   }>;
+  /** 화자 구분(초 단위 구간). 이 기능이 없는 옛 데스크톱 앱에는 없어요. */
+  findSpeakers?(input: {
+    pcm: Uint8Array;
+    speakers?: number;
+  }): Promise<{ start: number; end: number; speaker: number }[]>;
   release(): Promise<void>;
   onDownloadProgress(listener: (event: { modelId: string; ratio: number }) => void): () => void;
 }
@@ -284,6 +289,23 @@ export function openDesktopContext(modelId: string, language: 'ko' | 'auto') {
       await bridge.release().catch(() => {});
     },
   };
+}
+
+// 가져온 파일 소리는 기기에 녹음 파일로 남기지 않고, 마지막 하나만 메모리에 둬서 화자 나누기에 써요.
+// 3시간이면 340MB쯤이라 둘 이상 들고 있지 않아요. 앱을 다시 열면 사라져요.
+let keptAudio: { key: string; pcm: Uint8Array } | null = null;
+let keptSeq = 0;
+
+/** 가져온 파일 소리를 메모리에 둬요. 받아쓰기 결과(audioKey)로 다시 찾아요. */
+export function keepDesktopAudio(pcm: Uint8Array): string {
+  const key = `desktop-audio-${++keptSeq}`;
+  keptAudio = { key, pcm };
+  return key;
+}
+
+/** 메모리에 둔 소리. 다른 파일을 가져왔거나 앱을 다시 열었으면 없어요. */
+export function desktopAudio(key: string | undefined): Uint8Array | undefined {
+  return key && keptAudio?.key === key ? keptAudio.pcm : undefined;
 }
 
 /** 데스크톱에서 가져올 수 있는 파일 길이 한도(초). 녹음 한도(engine.ts MAX_SECONDS)와 같아요. */

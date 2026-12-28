@@ -7,6 +7,7 @@ import type { File } from 'expo-file-system';
 
 import { BYTES_PER_SECOND } from './chunker';
 import { canDenoise, type DenoisedTemp, denoiseRecordingToTempFile } from './denoiser';
+import { desktopSttBridge, isDesktopModelDownloaded, syncDesktopModelCache } from './desktop';
 import { downloadModel, isDownloaded, packDir, packFile, SPEAKER_MODEL } from './models';
 import { type Recording, sliceWavToTempFile, WAV_HEADER_BYTES } from './recordings';
 import { hasSherpa, sherpa } from './sherpa';
@@ -46,13 +47,80 @@ interface SherpaDiarization {
 
 const diarization = () => (sherpa() as { Diarization: SherpaDiarization }).Diarization;
 
-/** 이 앱 빌드에서 화자 구분을 쓸 수 있는지(새 APK, Android) */
-export const canFindSpeakers = hasSherpa;
+/** 데스크톱 앱 메인 프로세스의 화자 모델 id(apps/desktop/src/stt.ts DESKTOP_MODELS) */
+const DESKTOP_SPEAKER_MODEL = 'speakers';
 
-export const speakerModelReady = () => isDownloaded(SPEAKER_MODEL);
+const desktopSpeakers = () => {
+  const bridge = desktopSttBridge();
+  return bridge?.findSpeakers ? bridge : null;
+};
 
-export const downloadSpeakerModel = (onProgress: (ratio: number) => void, signal?: AbortSignal) =>
-  downloadModel(SPEAKER_MODEL, onProgress, signal);
+/** 이 앱 빌드에서 화자 구분을 쓸 수 있는지(새 APK Android, 새 데스크톱 앱) */
+export const canFindSpeakers = () => hasSherpa() || desktopSpeakers() !== null;
+
+export const speakerModelReady = () =>
+  desktopSpeakers() ? isDesktopModelDownloaded(DESKTOP_SPEAKER_MODEL) : isDownloaded(SPEAKER_MODEL);
+
+export async function downloadSpeakerModel(
+  onProgress: (ratio: number) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  const bridge = desktopSpeakers();
+  if (!bridge) return downloadModel(SPEAKER_MODEL, onProgress, signal);
+  const unsub = bridge.onDownloadProgress(({ modelId, ratio }) => {
+    if (modelId === DESKTOP_SPEAKER_MODEL) onProgress(ratio);
+  });
+  const stop = () => void bridge.cancelDownload(DESKTOP_SPEAKER_MODEL);
+  signal?.addEventListener('abort', stop);
+  try {
+    await bridge.downloadModel(DESKTOP_SPEAKER_MODEL);
+    syncDesktopModelCache(await bridge.listModels());
+  } finally {
+    signal?.removeEventListener('abort', stop);
+    unsub();
+  }
+}
+
+/** 화자를 나눌 소리: 휴대폰에 남긴 녹음, 또는 데스크톱 메모리에 둔 소리(16kHz 모노 16비트 PCM) */
+export type SpeakerSource = Recording | { pcm: Uint8Array };
+
+const toTurns = (segments: readonly { start: number; end: number; speaker: number }[]) =>
+  segments.map((s) => ({
+    startMs: Math.round(s.start * 1000),
+    endMs: Math.round(s.end * 1000),
+    speaker: s.speaker,
+  }));
+
+/** 데스크톱: 메인 프로세스 작업 스레드로 나눠요. 긴 소리는 휴대폰처럼 겹치는 15분 창으로 나눠 이어 붙여요. */
+async function findSpeakersOnDesktop(
+  pcm: Uint8Array,
+  speakers: number | undefined,
+  onProgress?: (ratio: number) => void,
+): Promise<SpeakerTurn[]> {
+  const bridge = desktopSpeakers();
+  if (!bridge?.findSpeakers)
+    throw new Error('이 데스크톱 앱은 화자 구분을 못 해요. 새로 받아 주세요.');
+  const total = pcm.length - (pcm.length % 2);
+  const windowBytes = SPEAKER_WINDOW_SECONDS * BYTES_PER_SECOND;
+  const stepBytes = (SPEAKER_WINDOW_SECONDS - SPEAKER_OVERLAP_SECONDS) * BYTES_PER_SECOND;
+  const windows: SpeakerTurnWindow[] = [];
+  const starts: number[] = [];
+  for (let offset = 0; offset < total; offset += stepBytes) {
+    starts.push(offset);
+    if (offset + windowBytes >= total) break;
+  }
+  for (let i = 0; i < starts.length; i++) {
+    const offset = starts[i]!;
+    const slice = pcm.subarray(offset, Math.min(total, offset + windowBytes));
+    const found = await bridge.findSpeakers({ pcm: slice, speakers });
+    windows.push({
+      offsetMs: Math.round((offset / BYTES_PER_SECOND) * 1000),
+      turns: toTurns(found),
+    });
+    onProgress?.((i + 1) / starts.length);
+  }
+  return windows.length === 1 ? windows[0]!.turns : mergeSpeakerTurnWindows(windows);
+}
 
 export interface FindSpeakersOptions {
   /** 긴 녹음의 창별 진행률(0~1) */
@@ -76,10 +144,17 @@ const safeDelete = (file: File | null) => {
  * SpokenLog와 같은 기본값이에요(threshold 0.5, 말 0.3초, 쉼 0.5초).
  */
 export async function findSpeakers(
-  recording: Recording,
+  source: SpeakerSource,
   speakers?: number,
   options?: FindSpeakersOptions,
 ): Promise<SpeakerTurn[]> {
+  if ('pcm' in source) {
+    if (source.pcm.length / BYTES_PER_SECOND > MAX_SPEAKER_SECONDS)
+      throw new Error(`화자 구분은 ${MAX_SPEAKER_SECONDS / 3600}시간 이하 녹음만 돼요.`);
+    if (!speakerModelReady()) throw new Error('먼저 화자 구분 모델을 받아 주세요.');
+    return findSpeakersOnDesktop(source.pcm, speakers, options?.onProgress);
+  }
+  const recording = source;
   if (recording.seconds > MAX_SPEAKER_SECONDS)
     throw new Error(`화자 구분은 ${MAX_SPEAKER_SECONDS / 3600}시간 이하 녹음만 돼요.`);
   if (!speakerModelReady()) throw new Error('먼저 화자 구분 모델을 받아 주세요.');
