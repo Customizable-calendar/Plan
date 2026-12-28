@@ -2,6 +2,7 @@ import { Button, cn, Icon, Switch, Text } from '@noteapp/ui';
 import {
   AudioLinesIcon,
   FileAudioIcon,
+  LanguagesIcon,
   MicIcon,
   RefreshCwIcon,
   Share2Icon,
@@ -168,6 +169,29 @@ export function KeepAudioToggle({
       onPress={() => onChange(!on)}
       right={
         <Switch checked={on} onCheckedChange={onChange} accessibilityLabel="녹음 원본 남기기" />
+      }
+    />
+  );
+}
+
+/** 한국어에 영어를 섞어 말할 때(english.ts). 영어 이름·줄임말을 영어 철자로 적어요. */
+export function MixedEnglishToggle({
+  on,
+  onChange,
+}: {
+  on: boolean;
+  onChange: (on: boolean) => void;
+}) {
+  return (
+    <ToolRow
+      icon={LanguagesIcon}
+      label="영어 섞어 말해요"
+      hint={
+        'React, GitHub, API처럼 섞어 말한 영어를 영어로 적어요. 내 단어에 "리액트=React"처럼 적으면 그 말도 바꿔요.'
+      }
+      onPress={() => onChange(!on)}
+      right={
+        <Switch checked={on} onCheckedChange={onChange} accessibilityLabel="영어 섞어 말해요" />
       }
     />
   );
