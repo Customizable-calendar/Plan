@@ -37,7 +37,7 @@ import { listCalendarEvents } from '@/features/calendar';
 import { findCardsFromTranscript, linkCardsToRecording, listCards } from '@/features/cards';
 import { listAllDocuments } from '@/lib/documents';
 import { listTagCategories } from '@/lib/tag-categories';
-import { hasKeepAlive } from '@/modules/stt-native';
+import { hasKeepAlive, hasSystemAudio } from '@/modules/stt-native';
 
 import { canUseAi } from './ai';
 import {
@@ -49,6 +49,7 @@ import {
   LevelBar,
   MicCheck,
   MixedEnglishToggle,
+  SystemAudioToggle,
   RecordingList,
   TwoPassToggle,
 } from './AudioTools';
@@ -86,6 +87,8 @@ import {
   twoPassEnabled,
   mixedEnglishEnabled,
   setMixedEnglishPref,
+  setSystemAudioPref,
+  systemAudioEnabled,
 } from './recordings';
 import { EventLink } from './EventLink';
 import { MyWords } from './MyWords';
@@ -558,6 +561,17 @@ function Recorder({
     void setMixedEnglishPref(on);
   };
 
+  // 폰 소리도 같이 녹음(이 기기 설정, 새 APK의 Android 10+). 기본은 꺼져 있어요.
+  const systemAudioSupported = hasSystemAudio();
+  const [systemAudio, setSystemAudioState] = useState(false);
+  useEffect(() => {
+    if (systemAudioSupported) systemAudioEnabled().then(setSystemAudioState, () => {});
+  }, [systemAudioSupported]);
+  const toggleSystemAudio = (on: boolean) => {
+    setSystemAudioState(on);
+    void setSystemAudioPref(on);
+  };
+
   // 고른 모델을 미리 띄워 둬요. 녹음 버튼을 누르면 바로 받아써요(안 쓰면 몇 분 뒤 닫아요).
   useEffect(() => {
     if (mixedEnglish === null) return;
@@ -630,6 +644,7 @@ function Recorder({
       keepAudio,
       refineModel,
       denoise: denoiserSupported && denoise,
+      systemAudio: systemAudioSupported && systemAudio,
     });
   useLeaveGuard(state.phase, { finish: () => void finish(), cancel });
 
@@ -931,11 +946,14 @@ function Recorder({
                 speakersSupported && autoSpeakers ? ', 자동 화자 나누기 켜짐' : ''
               }${aiAllowed && autoPolish ? ', 자동 문맥 교정 켜짐' : ''}${
                 mixedEnglish ? ', 영어 섞기 켜짐' : ''
-              }`}
+              }${systemAudioSupported && systemAudio ? ', 폰 소리 녹음 켜짐' : ''}`}
             >
               <View>
                 <MicCheck />
                 <MixedEnglishToggle on={mixedEnglish === true} onChange={toggleMixedEnglish} />
+                {systemAudioSupported ? (
+                  <SystemAudioToggle on={systemAudio} onChange={toggleSystemAudio} />
+                ) : null}
                 {model.id === 'sensevoice' && refineRow ? (
                   <TwoPassToggle
                     ready={refineRow.downloaded}

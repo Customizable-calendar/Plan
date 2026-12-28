@@ -2,12 +2,36 @@
   <!-- 받아쓰기(B): 화면이 꺼지거나 앱을 나가도 녹음을 이어 가는 포그라운드 서비스 -->
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+  <!-- 폰 소리 녹음(화면 공유 허락 뒤 AudioPlaybackCapture) -->
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
   <application>
     <service
       android:name=".SttRecordingService"
       android:exported="false"
-      android:foregroundServiceType="microphone" />
+      android:foregroundServiceType="microphone|mediaProjection" />
+
+    <!-- 빠른 설정 타일: 잠금화면에서도 알림창을 내려 막쓰기·받아쓰기를 바로 열어요 -->
+    <service
+      android:name=".QuickMemoTile"
+      android:exported="true"
+      android:icon="@drawable/stt_tile_memo"
+      android:label="막쓰기"
+      android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+      <intent-filter>
+        <action android:name="android.service.quicksettings.action.QS_TILE" />
+      </intent-filter>
+    </service>
+    <service
+      android:name=".QuickRecordTile"
+      android:exported="true"
+      android:icon="@drawable/stt_tile_mic"
+      android:label="받아쓰기"
+      android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+      <intent-filter>
+        <action android:name="android.service.quicksettings.action.QS_TILE" />
+      </intent-filter>
+    </service>
   </application>
 </manifest>

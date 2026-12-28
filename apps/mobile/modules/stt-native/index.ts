@@ -3,11 +3,28 @@ import { requireOptionalNativeModule } from 'expo';
 // 받아쓰기(B) 네이티브 도우미. Android만 있어요(android/…/SttNativeModule.kt).
 // 예전 APK·iOS·웹·Expo Go에는 없어서, 없으면 아무것도 안 하고 has*()가 false예요.
 
+type Subscription = { remove(): void };
+
+/** 녹음 알림의 상태. recording·paused일 때만 알림에 버튼이 보여요. */
+export type KeepAliveMode = 'recording' | 'paused' | 'busy';
+/** 녹음 알림 버튼 */
+export type KeepAliveAction = 'pause' | 'resume' | 'finish' | 'cancel';
+
 interface SttNativeModule {
   startKeepAlive(title: string, text: string): void;
   updateKeepAlive(title: string, text: string): void;
   stopKeepAlive(): void;
   decodeToWav(input: string, output: string): Promise<number>;
+  // 아래는 알림 버튼·폰 소리 녹음을 넣은 APK부터 있어요.
+  setKeepAliveMode?(title: string, text: string, mode: KeepAliveMode): void;
+  hasSystemAudio?(): boolean;
+  requestSystemAudio?(): Promise<boolean>;
+  startSystemAudio?(withMic: boolean): void;
+  stopSystemAudio?(): void;
+  addListener?(
+    event: 'onKeepAliveAction' | 'onSystemAudio' | 'onSystemAudioError',
+    listener: (e: { action?: KeepAliveAction; data?: string; message?: string }) => void,
+  ): Subscription;
 }
 
 const native = requireOptionalNativeModule<SttNativeModule>('SttNative');
@@ -33,6 +50,70 @@ export function updateKeepAlive(title: string, text: string): void {
   } catch {
     // 알림 글만 못 바꿔요.
   }
+}
+
+/** 알림 글과 상태를 같이 바꿔요. 예전 APK면 글만 바꿔요. */
+export function setKeepAliveMode(title: string, text: string, mode: KeepAliveMode): void {
+  try {
+    if (native?.setKeepAliveMode) native.setKeepAliveMode(title, text, mode);
+    else native?.updateKeepAlive(title, text);
+  } catch {
+    // 알림만 못 바꿔요.
+  }
+}
+
+/** 녹음 알림 버튼을 누르면 불러요. 돌려준 걸 remove()로 그만 들어요. */
+export function onKeepAliveAction(listener: (action: KeepAliveAction) => void): Subscription {
+  const sub = native?.addListener?.('onKeepAliveAction', (e) => {
+    if (e.action) listener(e.action);
+  });
+  return sub ?? { remove() {} };
+}
+
+/** 폰에서 나는 소리를 녹음할 수 있는지(Android 10 이상, 새 APK) */
+export function hasSystemAudio(): boolean {
+  try {
+    return native?.hasSystemAudio?.() === true;
+  } catch {
+    return false;
+  }
+}
+
+/** 화면 공유 허락 창을 띄워요. 허락하면 true. 녹음 한 번마다 다시 물어요(Android 규칙). */
+export async function requestSystemAudio(): Promise<boolean> {
+  if (!native?.requestSystemAudio) return false;
+  return native.requestSystemAudio();
+}
+
+/**
+ * 폰 소리를 녹음해요(withMic이면 마이크 소리도 섞어요). 녹음 알림(startKeepAlive)을 먼저 띄운 뒤,
+ * requestSystemAudio로 허락받고 불러요. 소리는 16kHz 모노 16비트 PCM(base64)으로 onBase64에 와요.
+ * 돌려준 함수로 멈춰요.
+ */
+export function startSystemAudio(
+  withMic: boolean,
+  onBase64: (base64: string) => void,
+  onError: (message: string) => void,
+): () => void {
+  const n = native;
+  if (!n?.startSystemAudio || !n.addListener)
+    throw new Error('이 앱 버전에서는 폰 소리를 녹음할 수 없어요.');
+  const data = n.addListener('onSystemAudio', (e) => {
+    if (e.data) onBase64(e.data);
+  });
+  const error = n.addListener('onSystemAudioError', (e) =>
+    onError(e.message ?? '폰 소리 녹음이 멈췄어요.'),
+  );
+  n.startSystemAudio(withMic);
+  return () => {
+    data.remove();
+    error.remove();
+    try {
+      n.stopSystemAudio?.();
+    } catch {
+      // 이미 멈췄어요.
+    }
+  };
 }
 
 export function stopKeepAlive(): void {
