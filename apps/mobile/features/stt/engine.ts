@@ -217,8 +217,10 @@ const IDLE_RELEASE_MS = 3 * 60_000;
 
 let loaded: { id: string; context: Promise<WhisperContext> } | null = null;
 
-// "영어 섞어 말해요"(recordings.ts). 켜면 SenseVoice는 말마다 언어를 알아내고(auto),
-// whisper는 영어 낱말을 영어로 적은 예시를 받고, 받아쓴 글의 한글 소리 영어를 철자로 바꿔요(english.ts).
+// "영어 섞어 말해요"(recordings.ts). 켜면 whisper는 영어 낱말을 영어로 적은 예시를 받고,
+// 받아쓴 글의 한글 소리 영어를 더 넓은 용어팩으로 철자로 바꿔요(english.ts).
+// 알아듣는 언어는 켜도 끄도 한국어로 둬요. 언어 자동(auto)은 한국어를 중국어·일본어로
+// 잘못 알아들을 때가 있어서, 받아쓴 글은 한글·영어·숫자만 나오게 해요.
 let mixedEnglish = false;
 
 /** 받아쓰기 화면이 설정을 읽으면 불러요. 다음에 여는 모델과 다음 녹음부터 적용돼요. */
@@ -257,12 +259,12 @@ function hold(): () => void {
 
 async function openContext(model: SttModel): Promise<WhisperContext> {
   if (isDesktopSttAvailable()) {
-    return openDesktopContext(model.id, mixedEnglish ? 'auto' : 'ko');
+    return openDesktopContext(model.id, 'ko');
   }
   // sherpa-onnx 모델(SenseVoice)은 whisper.rn 컨텍스트와 같은 모양으로 감싸서 나머지는 똑같이 써요(sensevoice.ts).
   if (model.engine === 'sensevoice') {
     try {
-      return await openSenseVoice(model, mixedEnglish ? 'auto' : 'ko');
+      return await openSenseVoice(model, 'ko');
     } catch (e) {
       if (e instanceof SttError) throw e;
       throw new SttError(`${model.label} 모델을 열지 못했어요. 모델을 지우고 다시 받아 주세요.`, e);
@@ -290,8 +292,7 @@ async function openContext(model: SttModel): Promise<WhisperContext> {
 
 /** 모델을 열어요. 이미 열었거나 여는 중이면 그걸 같이 써요(두 번 열지 않아요). */
 function contextFor(model: SttModel): Promise<WhisperContext> {
-  // SenseVoice는 언어를 열 때 정해서, 설정이 바뀌면 다시 열어요.
-  const key = model.engine === 'sensevoice' && mixedEnglish ? `${model.id}:auto` : model.id;
+  const key = model.id;
   if (loaded?.id === key) return loaded.context;
   const previous = loaded?.context;
   const context = (async () => {
