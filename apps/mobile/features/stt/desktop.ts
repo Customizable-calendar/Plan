@@ -3,6 +3,7 @@ import * as DocumentPicker from 'expo-document-picker';
 import { Platform } from 'react-native';
 
 import { SttError } from './errors';
+import { wavHeader } from './recordings';
 
 // Electron 데스크탑(window.noteappDesktop.stt)용 로컬 받아쓰기 어댑터예요.
 // - 소리 캡처: Web Audio API로 PC 마이크와 Windows 시스템 소리(WASAPI loopback)를 16kHz 모노 16비트 PCM으로 섞어요.
@@ -293,14 +294,28 @@ export function openDesktopContext(modelId: string, language: 'ko' | 'auto') {
 
 // 가져온 파일 소리는 기기에 녹음 파일로 남기지 않고, 마지막 하나만 메모리에 둬서 화자 나누기에 써요.
 // 3시간이면 340MB쯤이라 둘 이상 들고 있지 않아요. 앱을 다시 열면 사라져요.
-let keptAudio: { key: string; pcm: Uint8Array } | null = null;
+let keptAudio: { key: string; pcm: Uint8Array; url?: string } | null = null;
 let keptSeq = 0;
 
-/** 가져온 파일 소리를 메모리에 둬요. 받아쓰기 결과(audioKey)로 다시 찾아요. */
+/** 가져온 파일·마이크 소리를 메모리에 둬요. 받아쓰기 결과(audioKey)로 다시 찾아요. */
 export function keepDesktopAudio(pcm: Uint8Array): string {
+  if (keptAudio?.url) URL.revokeObjectURL(keptAudio.url);
   const key = `desktop-audio-${++keptSeq}`;
   keptAudio = { key, pcm };
   return key;
+}
+
+/** 메모리에 둔 소리를 재생할 주소(WAV blob URL). 없으면 null이에요. */
+export function desktopAudioUrl(key: string | undefined): string | null {
+  if (!key || keptAudio?.key !== key || typeof URL === 'undefined') return null;
+  if (!keptAudio.url) {
+    const { pcm } = keptAudio;
+    const blob = new Blob([new Uint8Array(wavHeader(pcm.length)), pcm as Uint8Array<ArrayBuffer>], {
+      type: 'audio/wav',
+    });
+    keptAudio.url = URL.createObjectURL(blob);
+  }
+  return keptAudio.url;
 }
 
 /** 메모리에 둔 소리. 다른 파일을 가져왔거나 앱을 다시 열었으면 없어요. */

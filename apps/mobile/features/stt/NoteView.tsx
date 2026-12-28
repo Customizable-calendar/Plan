@@ -68,7 +68,7 @@ import type { SttResult, SttSegment } from './engine';
 import { listRecordings } from './recordings';
 import { shareTextFile, stamp } from './share';
 import { SmallButton } from './SmallButton';
-import { desktopAudio } from './desktop';
+import { desktopAudio, desktopAudioUrl } from './desktop';
 import {
   assignSpeakers,
   canFindSpeakers,
@@ -405,12 +405,15 @@ export function NoteView({
   // 받아쓰기가 끝나면 뒤에서 찾은 카드. 요약 탭에 있어서 지나치지 않게 위에 한 줄로 알려요.
   const foundCards = found?.kind === 'found' ? found.cards : [];
 
-  const player = useAudioPlayer(recording ? recording.file.uri : null);
+  // 들을 소리: 휴대폰 녹음 원본, 또는 데스크톱 메모리에 둔 소리(WAV blob)
+  const audioUri = recording ? recording.file.uri : desktopAudioUrl(result.audioKey);
+  const canPlay = audioUri !== null;
+  const player = useAudioPlayer(audioUri);
   const status = useAudioPlayerStatus(player);
   const nowMs = (status.currentTime ?? 0) * 1000;
   const totalMs = recording ? recording.seconds * 1000 : result.durationMs;
   const seek = (ms: number) => {
-    if (!recording) return;
+    if (!canPlay) return;
     void player.seekTo(Math.max(0, Math.min(totalMs, ms)) / 1000);
     if (!status.playing) player.play();
   };
@@ -426,11 +429,11 @@ export function NoteView({
   // 카드에서 "들어 보기"로 왔으면 녹음이 열리는 대로 그 자리부터 들려줘요.
   const loaded = status.isLoaded;
   useEffect(() => {
-    if (focusMs === undefined || !recording || !loaded || focusDone.current) return;
+    if (focusMs === undefined || !canPlay || !loaded || focusDone.current) return;
     focusDone.current = true;
     void player.seekTo(Math.max(0, focusMs) / 1000);
     player.play();
-  }, [focusMs, recording, loaded, player]);
+  }, [focusMs, canPlay, loaded, player]);
 
   const isHighlighted = (start: number, end: number) =>
     marks.some((m) => m.highlight && m.ms >= start && m.ms < end);
@@ -815,7 +818,7 @@ export function NoteView({
                 const span = Math.max(1, line.endMs - line.startMs);
                 const inLine = (ms: number) => ms >= line.startMs && ms < line.endMs;
                 const playing =
-                  recording && status.playing && inLine(nowMs)
+                  canPlay && status.playing && inLine(nowMs)
                     ? Math.min(
                         rawWords.length - 1,
                         Math.floor(((nowMs - line.startMs) / span) * rawWords.length),
@@ -856,7 +859,7 @@ export function NoteView({
                       selected={i === picked || i === focusLine}
                       onLongPress={() => setPicked(i)}
                       onWordPress={
-                        recording
+                        canPlay
                           ? (w) => seek(line.startMs + (w / Math.max(1, words.length)) * span)
                           : undefined
                       }
@@ -943,18 +946,18 @@ export function NoteView({
             found={found}
             context={fullContext}
             onCards={onCards}
-            onSeek={recording ? seek : undefined}
+            onSeek={canPlay ? seek : undefined}
           />
         ) : (
           <MemoTab
             marks={marks}
             memos={memos.length}
             lines={lines}
-            onSeek={recording ? seek : undefined}
+            onSeek={canPlay ? seek : undefined}
           />
         )}
       </ScrollView>
-      {recording ? (
+      {canPlay ? (
         <PlayerBar
           current={clock(nowMs)}
           total={clock(totalMs)}
@@ -973,7 +976,7 @@ export function NoteView({
           names={speakerNames}
           lines={lines}
           noteId={noteId}
-          onPlay={recording ? seek : undefined}
+          onPlay={canPlay ? seek : undefined}
           onChange={onSpeakerNames}
           onMerge={handleMergeSpeakers}
           onClose={() => setNaming(null)}
@@ -1033,7 +1036,7 @@ export function NoteView({
                   accessibilityLabel="문장 고치기"
                 />
                 <View className="flex-row items-center justify-between gap-2">
-                  {recording && pickedLine ? (
+                  {canPlay && pickedLine ? (
                     <SmallButton label="다시 듣기" onPress={() => seek(pickedLine.startMs)} />
                   ) : (
                     <View />
@@ -1145,7 +1148,7 @@ export function NoteView({
                     }}
                   />
                 ) : null}
-                {recording && pickedLine ? (
+                {canPlay && pickedLine ? (
                   <Action
                     icon={PlayIcon}
                     label="여기부터 듣기"
