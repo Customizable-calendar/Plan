@@ -1,7 +1,13 @@
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-import { APP_ORIGIN, isSafeExternalUrl, mimeTypeFor, resolveStaticAsset } from '../src/paths.js';
+import {
+  APP_ORIGIN,
+  isSafeExternalUrl,
+  isSameAppOrigin,
+  mimeTypeFor,
+  resolveStaticAsset,
+} from '../src/paths.js';
 
 describe('resolveStaticAsset', () => {
   const root = path.resolve('virtual-web-dist');
@@ -54,5 +60,13 @@ describe('mimeTypeFor & isSafeExternalUrl', () => {
     expect(isSafeExternalUrl('mailto:test@example.com')).toBe(true);
     expect(isSafeExternalUrl('file:///C:/Windows/System32/cmd.exe')).toBe(false);
     expect(isSafeExternalUrl('javascript:alert(1)')).toBe(false);
+  });
+
+  it('커스텀 스킴(app://noteapp)과 개발 서버의 동일 출처를 정확히 판별해요', () => {
+    expect(isSameAppOrigin('app://noteapp/stt', APP_ORIGIN)).toBe(true);
+    expect(isSameAppOrigin('app://noteapp/', APP_ORIGIN)).toBe(true);
+    expect(isSameAppOrigin('https://noteapp.example.com/', APP_ORIGIN)).toBe(false);
+    expect(isSameAppOrigin('http://localhost:8081/stt', 'http://localhost:8081')).toBe(true);
+    expect(isSameAppOrigin('http://localhost:8082/stt', 'http://localhost:8081')).toBe(false);
   });
 });

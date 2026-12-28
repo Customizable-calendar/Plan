@@ -28,6 +28,7 @@ import { cutAtGap, keepSpeech } from './speech';
 import { cleanSegment, type PreviewSegment, promptFor, settledCount, UNCLEAR } from './text';
 import { spellEnglish, spellingsFor } from './english';
 import { denoiseRecordingToTempFile, type DenoisedTemp } from './denoiser';
+import { isDesktopSttAvailable, openDesktopContext, openDesktopMic } from './desktop';
 import { openSenseVoice } from './sensevoice';
 import { prepareVad, releaseVad, speechIn } from './vad';
 import {
@@ -54,10 +55,16 @@ const PREVIEW_EVERY_MS = 2000;
 const FAST_PREVIEW_EVERY_MS = 800;
 
 /** SenseVoice는 30초 패딩 없이 들어온 만큼만 계산해서 더 짧은 조각으로 바로 확정해요. */
-const chunkerOptionsFor = (model: SttModel): ChunkerOptions | undefined =>
-  model.engine === 'sensevoice'
-    ? { minSeconds: 8, earlyMinSeconds: 3, longPauseSeconds: 0.8 }
-    : undefined;
+const chunkerOptionsFor = (model: SttModel): ChunkerOptions | undefined => {
+  if (model.engine === 'sensevoice') {
+    return { minSeconds: 8, earlyMinSeconds: 3, longPauseSeconds: 0.8 };
+  }
+  // 데스크탑 Whisper(GPU 가속)는 문맥을 충분히 주면서도 5~10초 단위로 빠르게 결과를 보여 줘요.
+  if (isDesktopSttAvailable()) {
+    return { minSeconds: 10, earlyMinSeconds: 5, longPauseSeconds: 0.9 };
+  }
+  return undefined;
+};
 
 /**
  * 저장된 녹음을 오프라인으로 다시 받아쓸 때의 조각 설정이에요.
@@ -195,7 +202,7 @@ export interface Dictation {
 }
 
 export function isSttAvailable(): boolean {
-  if (Platform.OS === 'web') return false; // 웹(아이폰 stage 링크)에는 기기 안 음성 인식이 없어요.
+  if (Platform.OS === 'web') return isDesktopSttAvailable();
   return TurboModuleRegistry.get('RNWhisper') != null && NativeModules.RNLiveAudioStream != null;
 }
 
@@ -249,6 +256,9 @@ function hold(): () => void {
 }
 
 async function openContext(model: SttModel): Promise<WhisperContext> {
+  if (isDesktopSttAvailable()) {
+    return openDesktopContext(model.id, mixedEnglish ? 'auto' : 'ko');
+  }
   // sherpa-onnx 모델(SenseVoice)은 whisper.rn 컨텍스트와 같은 모양으로 감싸서 나머지는 똑같이 써요(sensevoice.ts).
   if (model.engine === 'sensevoice') {
     try {
@@ -701,6 +711,9 @@ export async function testMicrophone(
   onLevel: (level: number) => void,
 ): Promise<() => Promise<void>> {
   ensureAvailable();
+  if (isDesktopSttAvailable()) {
+    return openDesktopMic(false, (bytes) => onLevel(levelOf(rmsOf(bytes))));
+  }
   await askMicrophone();
   return openMic((bytes) => onLevel(levelOf(rmsOf(bytes))));
 }
@@ -712,13 +725,16 @@ export async function startDictation(
 ): Promise<Dictation> {
   ensureAvailable();
   if (!isDownloaded(model)) throw new SttError('먼저 음성 인식 모델을 받아 주세요.');
+  const desktop = isDesktopSttAvailable();
   const release = hold();
   try {
-    await askMicrophone();
-    await askNotifications();
-    // 폰 소리는 녹음마다 화면 공유 허락을 받아요(Android 규칙).
-    if (options.systemAudio && !(await requestSystemAudio()))
-      throw new SttError('화면 공유를 허락해야 폰 소리를 같이 녹음할 수 있어요.');
+    if (!desktop) {
+      await askMicrophone();
+      await askNotifications();
+      // 폰 소리는 녹음마다 화면 공유 허락을 받아요(Android 규칙).
+      if (options.systemAudio && !(await requestSystemAudio()))
+        throw new SttError('화면 공유를 허락해야 폰 소리를 같이 녹음할 수 있어요.');
+    }
   } catch (e) {
     release();
     throw e;
@@ -778,7 +794,7 @@ export async function startDictation(
   const tempAudioForRefine = Boolean(refineModel && !options.keepAudio);
   // 원본을 남기거나 2단계 정밀 보정이 켜져 있으면 들어오는 소리를 그대로 WAV에 이어 써요.
   let original: RecordingWriter | null = null;
-  if (options.keepAudio || refineModel) {
+  if (!desktop && (options.keepAudio || refineModel)) {
     try {
       original = startRecordingFile(Date.now());
     } catch {
@@ -790,7 +806,7 @@ export async function startDictation(
   const recordingText = options.systemAudio
     ? '폰 소리와 내 목소리를 같이 녹음하고 있어요.'
     : '화면이 꺼져도 녹음을 이어 가요. 눌러서 앱으로 돌아가요.';
-  startKeepAlive('받아쓰는 중', recordingText);
+  if (!desktop) startKeepAlive('받아쓰는 중', recordingText);
   const onBytes = (bytes: Uint8Array) => {
     if (stopped || paused || total >= MAX_SECONDS * BYTES_PER_SECOND) return;
     total += bytes.length;
@@ -803,7 +819,18 @@ export async function startDictation(
     }
     chunker.push(bytes);
   };
-  const closeMic = options.systemAudio ? openSystemAudio(onBytes) : openMic(onBytes);
+  let closeMic: () => Promise<void>;
+  try {
+    closeMic = desktop
+      ? await openDesktopMic(Boolean(options.systemAudio), onBytes)
+      : options.systemAudio
+        ? openSystemAudio(onBytes)
+        : openMic(onBytes);
+  } catch (e) {
+    if (!desktop) stopKeepAlive();
+    release();
+    throw e;
+  }
 
   const stop = async () => {
     if (stopped) return;

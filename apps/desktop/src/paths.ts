@@ -97,3 +97,18 @@ export function isSafeExternalUrl(rawUrl: string): boolean {
     return false;
   }
 }
+
+/**
+ * Node의 URL.origin은 커스텀 스킴(app://noteapp)에서 "null"을 돌려줘요.
+ * 그래서 protocol + host로 앱 자체 출처인지 정확히 비교해요.
+ */
+export function isSameAppOrigin(rawUrl: string, expectedOrigin: string): boolean {
+  if (!rawUrl) return false;
+  try {
+    const a = new URL(rawUrl);
+    const b = new URL(expectedOrigin);
+    return a.protocol === b.protocol && a.host.toLowerCase() === b.host.toLowerCase();
+  } catch {
+    return false;
+  }
+}

@@ -5,6 +5,9 @@ directories:
 files:
   - dist/**/*
   - package.json
+asarUnpack:
+  - node_modules/sherpa-onnx-*/**
+  - node_modules/@kutalia/whisper-node-addon/**
 extraResources:
   - from: ../mobile/dist
     to: web-dist

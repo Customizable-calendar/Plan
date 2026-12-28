@@ -434,7 +434,15 @@ export function buildTermSpellings(
 
   for (const w of words) {
     const pair = parseTermSpelling(w);
-    if (pair) addEntry(pair.sound, pair.spelling);
+    if (pair) {
+      addEntry(pair.sound, pair.spelling);
+    } else {
+      // "오르카짱"처럼 사용자가 직접 넣은 3글자 이상 한글 고유명사도 비슷한 발음 오인식 보정에 써요.
+      const cleanWord = w.replace(/^#/, '').trim();
+      if (/^[가-힣]{3,}$/.test(cleanWord) && !map.has(cleanWord)) {
+        map.set(cleanWord, cleanWord);
+      }
+    }
   }
 
   return map;
@@ -451,12 +459,282 @@ function patternOf(spellings: TermSpellings): RegExp | null {
   return re;
 }
 
-/** 한글 소리로 적힌 영어·전문용어를 표준 표기로 바꿔요. */
+// ── 한글 자모 발음 유사도 매칭 (비슷한 발음 오인식 보정) ──
+// SenseVoice·Whisper가 "구버네티스", "수파 베이스", "리엑트", "타이프스크립트"처럼
+// 한두 자모가 뭉개지거나 띄어쓰기가 갈라진 전문용어·내 단어를 정확히 되살려요.
+
+const CHO = [
+  'ㄱ',
+  'ㄲ',
+  'ㄴ',
+  'ㄷ',
+  'ㄸ',
+  'ㄹ',
+  'ㅁ',
+  'ㅂ',
+  'ㅃ',
+  'ㅅ',
+  'ㅆ',
+  'ㅇ',
+  'ㅈ',
+  'ㅉ',
+  'ㅊ',
+  'ㅋ',
+  'ㅌ',
+  'ㅍ',
+  'ㅎ',
+];
+const JUNG = [
+  'ㅏ',
+  'ㅐ',
+  'ㅑ',
+  'ㅒ',
+  'ㅓ',
+  'ㅔ',
+  'ㅕ',
+  'ㅖ',
+  'ㅗ',
+  'ㅘ',
+  'ㅙ',
+  'ㅚ',
+  'ㅛ',
+  'ㅜ',
+  'ㅝ',
+  'ㅞ',
+  'ㅟ',
+  'ㅠ',
+  'ㅡ',
+  'ㅢ',
+  'ㅣ',
+];
+const JONG = [
+  '',
+  'ㄱ',
+  'ㄲ',
+  'ㄳ',
+  'ㄴ',
+  'ㄵ',
+  'ㄶ',
+  'ㄷ',
+  'ㄹ',
+  'ㄺ',
+  'ㄻ',
+  'ㄼ',
+  'ㄽ',
+  'ㄾ',
+  'ㄿ',
+  'ㅀ',
+  'ㅁ',
+  'ㅂ',
+  'ㅄ',
+  'ㅅ',
+  'ㅆ',
+  'ㅇ',
+  'ㅈ',
+  'ㅊ',
+  'ㅋ',
+  'ㅌ',
+  'ㅍ',
+  'ㅎ',
+];
+
+/** 한국어에서 발음이 사실상 같은 모음을 하나로 합쳐요(ㅐ=ㅔ, ㅒ=ㅖ, ㅚ=ㅙ=ㅞ). */
+function normalizeJamo(j: string): string {
+  if (j === 'ㅔ') return 'ㅐ';
+  if (j === 'ㅖ') return 'ㅒ';
+  if (j === 'ㅙ' || j === 'ㅞ') return 'ㅚ';
+  return j;
+}
+
+/** 한글 문자열을 발음 정규화된 자모 배열로 풀어요. */
+function toPhoneticJamo(text: string): string[] {
+  const out: string[] = [];
+  for (const ch of text) {
+    const code = ch.charCodeAt(0);
+    if (code >= 0xac00 && code <= 0xd7a3) {
+      const idx = code - 0xac00;
+      const c = Math.floor(idx / 588);
+      const v = Math.floor((idx % 588) / 28);
+      const t = idx % 28;
+      out.push(normalizeJamo(CHO[c]!));
+      out.push(normalizeJamo(JUNG[v]!));
+      if (t > 0) out.push(normalizeJamo(JONG[t]!));
+    } else if (!/\s/.test(ch)) {
+      out.push(ch.toLowerCase());
+    }
+  }
+  return out;
+}
+
+const CONFUSABLE_GROUPS = [
+  new Set(['ㄱ', 'ㅋ', 'ㄲ']),
+  new Set(['ㄷ', 'ㅌ', 'ㄸ']),
+  new Set(['ㅂ', 'ㅍ', 'ㅃ']),
+  new Set(['ㅈ', 'ㅊ', 'ㅉ']),
+  new Set(['ㅅ', 'ㅆ']),
+  new Set(['ㄹ', 'ㄴ']),
+  new Set(['ㅓ', 'ㅗ']),
+  new Set(['ㅜ', 'ㅡ']),
+];
+
+function jamoSubCost(a: string, b: string): number {
+  if (a === b) return 0;
+  for (const g of CONFUSABLE_GROUPS) {
+    if (g.has(a) && g.has(b)) return 0.35;
+  }
+  return 1;
+}
+
+/** 두 한글 문자열의 발음 유사도(0~1). 1이면 발음이 같아요. */
+export function koreanPhoneticSimilarity(a: string, b: string): number {
+  const ja = toPhoneticJamo(a);
+  const jb = toPhoneticJamo(b);
+  const n = ja.length;
+  const m = jb.length;
+  if (n === 0 || m === 0) return 0;
+  const maxLen = Math.max(n, m);
+  if (Math.abs(n - m) > Math.ceil(maxLen * 0.35)) return 0;
+
+  let prev = Array.from({ length: m + 1 }, (_, j) => j);
+  for (let i = 1; i <= n; i += 1) {
+    const curr = new Array<number>(m + 1);
+    curr[0] = i;
+    for (let j = 1; j <= m; j += 1) {
+      const cost = jamoSubCost(ja[i - 1]!, jb[j - 1]!);
+      curr[j] = Math.min(prev[j]! + 1, curr[j - 1]! + 1, prev[j - 1]! + cost);
+    }
+    prev = curr;
+  }
+  return Math.max(0, 1 - prev[m]! / maxLen);
+}
+
+const KO_TAIL_PARTICLE =
+  /(?:에서는|에서도|으로는|으로도|에게서|한테서|에게는|에게도|에서|으로|에게|한테|부터|까지|처럼|만큼|보다|하고|이랑|예요|이에요|입니다|였어요|이었어요|이고|이며|이나|이라|인데|[은는이가을를에의로도만와과랑고])$/;
+
+function splitKoStemAndTail(token: string): {
+  leadPunct: string;
+  stem: string;
+  tail: string;
+  trailPunct: string;
+} {
+  const m = /^([^가-힣A-Za-z0-9]*)([가-힣A-Za-z0-9]+)([^가-힣A-Za-z0-9]*)$/.exec(token);
+  if (!m) return { leadPunct: '', stem: token, tail: '', trailPunct: '' };
+  const [, leadPunct, core, trailPunct] = m;
+  if (/^[가-힣]{3,}$/.test(core!)) {
+    const pm = KO_TAIL_PARTICLE.exec(core!);
+    if (pm && core!.length - pm[0].length >= 3) {
+      return {
+        leadPunct: leadPunct!,
+        stem: core!.slice(0, -pm[0].length),
+        tail: pm[0],
+        trailPunct: trailPunct!,
+      };
+    }
+  }
+  return { leadPunct: leadPunct!, stem: core!, tail: '', trailPunct: trailPunct! };
+}
+
+interface FuzzyCandidate {
+  compactSound: string;
+  spelling: string;
+  minSimilarity: number;
+}
+
+const fuzzyCache = new WeakMap<TermSpellings, FuzzyCandidate[]>();
+
+function fuzzyCandidatesOf(spellings: TermSpellings): FuzzyCandidate[] {
+  if (fuzzyCache.has(spellings)) return fuzzyCache.get(spellings)!;
+  const list: FuzzyCandidate[] = [];
+  const seen = new Set<string>();
+  for (const [sound, spelling] of spellings.entries()) {
+    const compact = sound.replace(/\s+/g, '');
+    // 3음절 이상 한글 발음만 퍼지 매칭(짧은 2글자 일반어 오탐 방지)
+    if (!/^[가-힣]{3,}$/.test(compact) || seen.has(compact)) continue;
+    seen.add(compact);
+    list.push({
+      compactSound: compact,
+      spelling,
+      // 3글자는 0.84 이상(거의 같은 소리: 리엑트->리액트), 4글자 이상은 0.78 이상(구버네티스->쿠버네티스)
+      minSimilarity: compact.length <= 3 ? 0.84 : 0.78,
+    });
+  }
+  fuzzyCache.set(spellings, list);
+  return list;
+}
+
+function findBestFuzzyMatch(
+  compactHangul: string,
+  candidates: readonly FuzzyCandidate[],
+): string | null {
+  if (!/^[가-힣]{3,}$/.test(compactHangul)) return null;
+  let best: string | null = null;
+  let bestScore = 0;
+  for (const cand of candidates) {
+    if (Math.abs(compactHangul.length - cand.compactSound.length) > 2) continue;
+    const score = koreanPhoneticSimilarity(compactHangul, cand.compactSound);
+    if (score >= cand.minSimilarity && score > bestScore) {
+      bestScore = score;
+      best = cand.spelling;
+    }
+  }
+  return best;
+}
+
+/**
+ * 한글 소리로 적힌 영어·전문용어를 표준 표기로 바꿔요.
+ * 1) 정확한 사전 일치를 먼저 적용하고,
+ * 2) 3음절 이상 전문용어·내 단어는 한글 자모 발음 유사도로 뭉개진 발음("구버네티스", "수파 베이스", "리엑트")까지 보정해요.
+ */
 export function applyTermSpellings(text: string, spellings: TermSpellings): string {
+  if (!text || spellings.size === 0) return text;
   const re = patternOf(spellings);
-  if (!re || !text) return text;
-  return text.replace(
-    re,
-    (_, lead: string, sound: string) => lead + (spellings.get(sound) ?? sound),
-  );
+  const exact = re
+    ? text.replace(re, (_, lead: string, sound: string) => lead + (spellings.get(sound) ?? sound))
+    : text;
+
+  const candidates = fuzzyCandidatesOf(spellings);
+  if (candidates.length === 0) return exact;
+
+  const tokens = exact.split(/(\s+)/);
+  const out: string[] = [];
+
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i]!;
+    if (/^\s+$/.test(tok) || !tok) {
+      out.push(tok);
+      continue;
+    }
+
+    // 1) 띄어쓰기로 쪼개진 2어절 전문용어 먼저 확인("수파 베이스로" -> "Supabase로", "타입 스크립트가" -> "TypeScript가")
+    if (i + 2 < tokens.length && /^\s+$/.test(tokens[i + 1]!) && tokens[i + 2]) {
+      const first = splitKoStemAndTail(tok);
+      const second = splitKoStemAndTail(tokens[i + 2]!);
+      if (
+        !first.trailPunct &&
+        !second.leadPunct &&
+        /^[가-힣]+$/.test(first.stem + first.tail) &&
+        /^[가-힣]+$/.test(second.stem)
+      ) {
+        const mergedFull = first.stem + first.tail + second.stem;
+        const matched = mergedFull.length >= 4 ? findBestFuzzyMatch(mergedFull, candidates) : null;
+        if (matched) {
+          out.push(`${first.leadPunct}${matched}${second.tail}${second.trailPunct}`);
+          i += 2;
+          continue;
+        }
+      }
+    }
+
+    // 2) 단일 어절 발음 유사도 보정("구버네티스에서" -> "Kubernetes에서", "리엑트로" -> "React로")
+    const part = splitKoStemAndTail(tok);
+    const matched = findBestFuzzyMatch(part.stem, candidates);
+    if (matched) {
+      out.push(`${part.leadPunct}${matched}${part.tail}${part.trailPunct}`);
+      continue;
+    }
+
+    out.push(tok);
+  }
+
+  return out.join('');
 }

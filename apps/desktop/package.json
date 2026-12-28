@@ -21,5 +21,9 @@
     "electron-builder": "~26.18.0",
     "typescript": "~6.0.3",
     "vitest": "~3.2.7"
+  },
+  "dependencies": {
+    "@kutalia/whisper-node-addon": "^1.1.0",
+    "sherpa-onnx-node": "^2.0.4"
   }
 }

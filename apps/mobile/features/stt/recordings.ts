@@ -1,5 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Directory, File, FileMode, Paths } from 'expo-file-system';
+import { Platform } from 'react-native';
 
 import { decodeToWav } from '@/modules/stt-native';
 
@@ -92,6 +93,7 @@ export function startRecordingFile(startedAt: number): RecordingWriter {
 
 /** 남긴 녹음, 최근 것부터. 앱이 꺼져서 머리에 길이를 못 적은 파일은 여기서 고쳐요. */
 export function listRecordings(): Recording[] {
+  if (Platform.OS === 'web') return [];
   const out: Recording[] = [];
   for (const entry of dir().list()) {
     if (!(entry instanceof File) || !entry.name.endsWith('.wav')) continue;

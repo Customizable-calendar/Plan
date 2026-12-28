@@ -62,6 +62,7 @@ import {
   TwoPassToggle,
 } from './AudioTools';
 import { canDenoise } from './denoiser';
+import { isDesktopSttAvailable } from './desktop';
 import {
   discardLeftover,
   leftoverSeconds,
@@ -134,14 +135,15 @@ const clock = (s: number) => {
 
 /** 받아쓰기 확인 화면: 모델 받기, 말하기, 받아쓴 글로 카드 찾기 */
 export function SttScreen() {
-  // 웹(아이폰 stage 링크)에는 기기 안 음성 인식도, 모델 파일 저장도 없어요.
-  if (Platform.OS === 'web')
+  // 일반 브라우저 웹(아이폰 stage 링크)에는 기기 안 음성 인식도, 모델 파일 저장도 없어요.
+  // Electron 데스크탑 앱에서는 메인 프로세스의 로컬 STT를 그대로 써요.
+  if (Platform.OS === 'web' && !isDesktopSttAvailable())
     return (
       <View className="flex-1 gap-2 bg-background p-5">
         <Text className="text-[22px] font-bold text-foreground">받아쓰기</Text>
         <Text className="text-[14px] leading-5 text-muted-foreground">
-          받아쓰기는 폰 안에서 음성 인식을 돌려서 앱(Android stage APK)에서만 돼요. 웹에서는 못
-          써요.
+          받아쓰기는 기기 안에서 음성 인식을 돌려서 모바일 앱이나 데스크탑 앱에서만 돼요. 일반
+          브라우저 웹에서는 못 써요.
         </Text>
       </View>
     );
@@ -571,8 +573,9 @@ function Recorder({
     void setMixedEnglishPref(on);
   };
 
-  // 폰 소리도 같이 녹음(이 기기 설정, 새 APK의 Android 10+). 기본은 꺼져 있어요.
-  const systemAudioSupported = hasSystemAudio();
+  // 폰·PC 소리도 같이 녹음(Android 10+ 또는 Electron 데스크탑). 기본은 꺼져 있어요.
+  const desktopStt = isDesktopSttAvailable();
+  const systemAudioSupported = hasSystemAudio() || desktopStt;
   const [systemAudio, setSystemAudioState] = useState(false);
   useEffect(() => {
     if (systemAudioSupported) systemAudioEnabled().then(setSystemAudioState, () => {});
@@ -1034,11 +1037,13 @@ function Recorder({
                 {aiAllowed ? (
                   <AutoPolishToggle on={autoPolish} onChange={toggleAutoPolish} />
                 ) : null}
-                <KeepAudioToggle on={keepAudio} onChange={toggleKeepAudio} />
-                <RecordingList
-                  refreshKey={`${state.phase}:${keepAudio}`}
-                  onAgain={(recording) => begin(() => void again(recording))}
-                />
+                {!desktopStt ? <KeepAudioToggle on={keepAudio} onChange={toggleKeepAudio} /> : null}
+                {!desktopStt ? (
+                  <RecordingList
+                    refreshKey={`${state.phase}:${keepAudio}`}
+                    onAgain={(recording) => begin(() => void again(recording))}
+                  />
+                ) : null}
               </View>
               <MyWords auto={autoWords} prefs={wordPrefs} onChange={changeWords} />
               {models}
