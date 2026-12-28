@@ -1,5 +1,7 @@
 import { Directory, File, Paths } from 'expo-file-system';
+import { Platform } from 'react-native';
 
+import { isDesktopModelDownloaded, isDesktopSttAvailable } from './desktop';
 import { SttError } from './errors';
 
 // 받아쓰기 모델은 앱에 넣지 않고 처음 쓸 때 기기에 받아요. 크기로 다 받았는지 확인해요.
@@ -119,6 +121,7 @@ const RETIRED: ModelPack[] = [
 
 /** 예전 모델 파일을 지워요. 지운 게 있으면 true */
 export function removeRetiredModels(): boolean {
+  if (Platform.OS === 'web') return false;
   let removed = false;
   for (const pack of RETIRED) {
     for (const f of pack.files) {
@@ -191,6 +194,11 @@ export function modelFile(model: SttModel): File {
 export const packBytes = (pack: ModelPack) => pack.files.reduce((sum, f) => sum + f.bytes, 0);
 
 export function isDownloaded(pack: ModelPack): boolean {
+  if (isDesktopSttAvailable()) {
+    const id = 'id' in pack ? String((pack as SttModel).id) : '';
+    return id ? isDesktopModelDownloaded(id) : false;
+  }
+  if (Platform.OS === 'web') return false;
   return pack.files.every((f) => {
     const file = packFile(pack, f.name);
     return file.exists && file.size === f.bytes;

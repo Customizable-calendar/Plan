@@ -1,7 +1,27 @@
-import { contextBridge } from 'electron';
+import { contextBridge, ipcRenderer } from 'electron';
 
-// 렌더러(웹 앱)에 최소한의 데스크탑 환경 정보만 안전하게 노출해요.
+// 렌더러(웹 앱)에 데스크탑 환경 정보와 로컬 오프라인 받아쓰기 브릿지를 안전하게 노출해요.
 contextBridge.exposeInMainWorld('noteappDesktop', {
   isDesktop: true,
   platform: process.platform,
+  stt: {
+    isAvailable: true,
+    listModels: () => ipcRenderer.invoke('stt:listModels'),
+    downloadModel: (modelId: string) => ipcRenderer.invoke('stt:downloadModel', modelId),
+    cancelDownload: (modelId: string) => ipcRenderer.invoke('stt:cancelDownload', modelId),
+    deleteModel: (modelId: string) => ipcRenderer.invoke('stt:deleteModel', modelId),
+    transcribePcm: (input: {
+      modelId: string;
+      pcm: Uint8Array;
+      sampleRate?: number;
+      language?: 'ko' | 'auto';
+    }) => ipcRenderer.invoke('stt:transcribePcm', input),
+    release: () => ipcRenderer.invoke('stt:release'),
+    onDownloadProgress: (listener: (event: { modelId: string; ratio: number }) => void) => {
+      const handler = (_e: unknown, payload: { modelId: string; ratio: number }) =>
+        listener(payload);
+      ipcRenderer.on('stt:downloadProgress', handler);
+      return () => ipcRenderer.removeListener('stt:downloadProgress', handler);
+    },
+  },
 });

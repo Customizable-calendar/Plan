@@ -1,6 +1,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { app, BrowserWindow, Menu, protocol, shell } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  desktopCapturer,
+  ipcMain,
+  Menu,
+  protocol,
+  session,
+  shell,
+} from 'electron';
 
 import {
   APP_ORIGIN,
@@ -9,6 +18,14 @@ import {
   mimeTypeFor,
   resolveStaticAsset,
 } from './paths.js';
+import {
+  cancelDesktopDownload,
+  deleteDesktopModel,
+  downloadDesktopModel,
+  listDesktopModels,
+  releaseDesktopStt,
+  transcribeDesktopPcm,
+} from './stt.js';
 
 // noteApp Electron 메인 프로세스.
 // - 개발 모드(NOTEAPP_DEV_URL): 로컬 Expo 웹 개발 서버(예: http://localhost:8081)를 바로 띄워요.
@@ -74,6 +91,68 @@ function allowedOrigin(): string {
   } catch {
     return APP_ORIGIN;
   }
+}
+
+function setupMediaAndStt(): void {
+  const origin = allowedOrigin();
+  const userData = app.getPath('userData');
+
+  // 앱 자체 출처의 마이크·시스템 소리 캡처 요청을 허용해요.
+  session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
+    const allowed = permission === 'media' || permission === 'display-capture';
+    if (!allowed) {
+      callback(false);
+      return;
+    }
+    try {
+      callback(new URL(webContents.getURL()).origin === origin);
+    } catch {
+      callback(false);
+    }
+  });
+
+  // Windows 시스템 사운드(WASAPI loopback) 캡처를 getDisplayMedia()로 바로 연결해요.
+  session.defaultSession.setDisplayMediaRequestHandler(async (_request, callback) => {
+    try {
+      const sources = await desktopCapturer.getSources({ types: ['screen'] });
+      if (sources.length === 0) {
+        callback({});
+        return;
+      }
+      callback({ video: sources[0], audio: 'loopback' });
+    } catch {
+      callback({});
+    }
+  });
+
+  ipcMain.handle('stt:listModels', () => listDesktopModels(userData));
+  ipcMain.handle('stt:downloadModel', async (event, modelId: string) => {
+    await downloadDesktopModel(userData, modelId, (ratio) => {
+      if (!event.sender.isDestroyed()) {
+        event.sender.send('stt:downloadProgress', { modelId, ratio });
+      }
+    });
+  });
+  ipcMain.handle('stt:cancelDownload', (_event, modelId: string) => {
+    cancelDesktopDownload(modelId);
+  });
+  ipcMain.handle('stt:deleteModel', (_event, modelId: string) => {
+    deleteDesktopModel(userData, modelId);
+  });
+  ipcMain.handle(
+    'stt:transcribePcm',
+    (
+      _event,
+      input: { modelId: string; pcm: Uint8Array; sampleRate?: number; language?: 'ko' | 'auto' },
+    ) =>
+      transcribeDesktopPcm(userData, {
+        ...input,
+        pcm: input.pcm instanceof Uint8Array ? input.pcm : new Uint8Array(input.pcm),
+      }),
+  );
+  ipcMain.handle('stt:release', () => {
+    releaseDesktopStt();
+  });
 }
 
 function setupMenu(): void {
@@ -199,6 +278,7 @@ if (!gotSingleInstanceLock) {
   app.whenReady().then(() => {
     const webRoot = resolveWebRoot();
     registerAppProtocol(webRoot);
+    setupMediaAndStt();
     setupMenu();
     mainWindow = createWindow(webRoot);
 

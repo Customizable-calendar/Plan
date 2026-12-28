@@ -21,5 +21,8 @@
     "electron-builder": "~26.18.0",
     "typescript": "~6.0.3",
     "vitest": "~3.2.7"
+  },
+  "dependencies": {
+    "sherpa-onnx-node": "^2.0.4"
   }
 }

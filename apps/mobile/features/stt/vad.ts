@@ -1,3 +1,5 @@
+import { Platform } from 'react-native';
+
 import { ensureVadModel } from './models';
 import type { Span } from './speech';
 
@@ -44,6 +46,7 @@ function serialized<T>(task: () => Promise<T>): Promise<T> {
 }
 
 function open(): Promise<VadContext | null> {
+  if (Platform.OS === 'web') return Promise.resolve(null);
   opening ??= (async () => {
     try {
       const file = await ensureVadModel();

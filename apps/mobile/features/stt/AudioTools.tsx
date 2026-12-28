@@ -14,7 +14,7 @@ import {
   type LucideIcon,
 } from 'lucide-react-native';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, View } from 'react-native';
+import { Platform, Pressable, View } from 'react-native';
 
 import { hasDecoder } from '@/modules/stt-native';
 
@@ -199,7 +199,7 @@ export function MixedEnglishToggle({
   );
 }
 
-/** 폰에서 나는 소리(영상, 온라인 회의 등)를 내 목소리와 같이 녹음해요(Android 10+). */
+/** 폰·PC에서 나는 소리(영상, 온라인 회의 등)를 내 목소리와 같이 녹음해요. */
 export function SystemAudioToggle({
   on,
   onChange,
@@ -207,14 +207,23 @@ export function SystemAudioToggle({
   on: boolean;
   onChange: (on: boolean) => void;
 }) {
+  const desktop = Platform.OS === 'web';
   return (
     <ToolRow
       icon={SmartphoneIcon}
-      label="폰 소리도 같이 녹음"
-      hint="영상이나 온라인 회의 소리를 내 목소리와 같이 받아써요. 녹음할 때마다 화면 공유를 허락해야 해요. 통화 소리나 녹음을 막아 둔 앱 소리는 안 들어가요."
+      label={desktop ? 'PC 소리도 같이 녹음' : '폰 소리도 같이 녹음'}
+      hint={
+        desktop
+          ? '유튜브, 줌, 팀즈 같은 PC 시스템 소리를 내 마이크 목소리와 같이 받아써요.'
+          : '영상이나 온라인 회의 소리를 내 목소리와 같이 받아써요. 녹음할 때마다 화면 공유를 허락해야 해요. 통화 소리나 녹음을 막아 둔 앱 소리는 안 들어가요.'
+      }
       onPress={() => onChange(!on)}
       right={
-        <Switch checked={on} onCheckedChange={onChange} accessibilityLabel="폰 소리도 같이 녹음" />
+        <Switch
+          checked={on}
+          onCheckedChange={onChange}
+          accessibilityLabel={desktop ? 'PC 소리도 같이 녹음' : '폰 소리도 같이 녹음'}
+        />
       }
     />
   );
