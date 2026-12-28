@@ -7,6 +7,8 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -15,18 +17,42 @@ import android.view.WindowManager
 
 /**
  * 빠른 실행 전용 투명 액티비티(Android).
- * - 갤럭시 측면(전원) 버튼 두 번 누르기 → "앱 열기" 목록에 '막쓰기' / '바로 녹음'을 올릴 수 있어요.
- * 열리자마자 딥링크(noteapp://...)로 본 앱을 띄우고 바로 닫혀서 최근 앱 목록에도 남지 않아요.
+ * taskAffinity="" + singleInstance로 분리해 본 앱(MainActivity)을 불필요하게 전면으로 끌어오지 않아요.
  */
 abstract class QuickLaunchActivity(private val link: String) : Activity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
-    QuickLaunchHelper.openLinkAfterUnlock(this, link) { finish() }
+    QuickLaunchHelper.disableTransitions(this)
+    QuickLaunchHelper.openLinkAfterUnlock(this, link) { finishNoAnim() }
+  }
+
+  protected fun finishNoAnim() {
+    finish()
+    QuickLaunchHelper.disableCloseTransition(this)
   }
 }
 
-/** 갤럭시 측면 버튼 두 번 누르기용 '막쓰기' 전용 진입점(기본 비활성, 설정에서 켜면 활성화). */
-class QuickMemoLauncherActivity : QuickLaunchActivity("noteapp://cards?focus=memo")
+/**
+ * 갤럭시 측면 버튼 두 번 누르기(앱 열기)용 '막쓰기' 전용 진입점(기본 비활성, 설정에서 켜면 활성화).
+ * 기본 동작이 'overlay'면 본 앱 전체 화면을 띄우지 않고 플로팅 오버레이 시트만 바로 열어요.
+ */
+class QuickMemoLauncherActivity : Activity() {
+  override fun onCreate(savedInstanceState: Bundle?) {
+    super.onCreate(savedInstanceState)
+    QuickLaunchHelper.disableTransitions(this)
+    val action = QuickAssistPrefs.getAssistAction(this)
+    if (action == QuickAssistPrefs.ACTION_OVERLAY) {
+      QuickLaunchHelper.openAssistOverlayPreview(this)
+      finish()
+      QuickLaunchHelper.disableCloseTransition(this)
+      return
+    }
+    QuickLaunchHelper.openLinkAfterUnlock(this, QuickAssistPrefs.linkForAction(action)) {
+      finish()
+      QuickLaunchHelper.disableCloseTransition(this)
+    }
+  }
+}
 
 /** 갤럭시 측면 버튼 두 번 누르기용 '바로 녹음' 전용 진입점(기본 비활성, 설정에서 켜면 활성화). */
 class QuickRecordLauncherActivity : QuickLaunchActivity("noteapp://stt?start=1")
@@ -35,37 +61,69 @@ class QuickRecordLauncherActivity : QuickLaunchActivity("noteapp://stt?start=1")
 class QuickAssistSettingsActivity : QuickLaunchActivity("noteapp://settings")
 
 /**
- * Android ACTION_ASSIST 진입점 및 설정 화면의 오버레이 미리보기 액티비티예요.
- * 기본 동작이 'overlay'면 홈 화면·다른 앱 위에 반투명 빠른 기록 시트를 띄워요.
+ * Android ACTION_ASSIST 진입점 및 설정 미리보기용 플로팅 오버레이 액티비티예요.
+ * - taskAffinity="" + singleInstance + Theme.Noteapp.AssistOverlay로 본 앱(MainActivity)을
+ *   전면으로 끌어오지 않고 홈 화면·다른 앱 위에 플로팅 카드만 투명하게 띄워요.
  */
 class QuickMemoAssistActivity : Activity() {
   private var overlayView: QuickAssistOverlayView? = null
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
-    val forceOverlay = intent?.getBooleanExtra(EXTRA_FORCE_OVERLAY, false) == true
+    QuickLaunchHelper.disableTransitions(this)
+    configureTransparentWindow()
+    handleAssistIntent(intent)
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    handleAssistIntent(intent)
+  }
+
+  private fun configureTransparentWindow() {
+    window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+    window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+    window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+    window.statusBarColor = Color.TRANSPARENT
+    window.navigationBarColor = Color.TRANSPARENT
+  }
+
+  private fun handleAssistIntent(incoming: Intent?) {
+    val forceOverlay = incoming?.getBooleanExtra(EXTRA_FORCE_OVERLAY, false) == true
     val action =
       if (forceOverlay) QuickAssistPrefs.ACTION_OVERLAY
       else QuickAssistPrefs.getAssistAction(this)
 
     if (action != QuickAssistPrefs.ACTION_OVERLAY) {
       QuickLaunchHelper.openLinkAfterUnlock(this, QuickAssistPrefs.linkForAction(action)) {
-        finish()
+        dismissOverlay()
       }
       return
     }
 
-    window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+    val existing = overlayView
+    if (existing != null) {
+      existing.resetAndAnimateIn()
+      return
+    }
+
     val view = QuickAssistOverlayView(
       context = this,
       onOpenLink = { uri ->
-        QuickLaunchHelper.openLinkAfterUnlock(this, uri) { finish() }
+        QuickLaunchHelper.openLinkAfterUnlock(this, uri) { dismissOverlay() }
       },
-      onDismiss = { finish() },
+      onDismiss = { dismissOverlay() },
     )
     overlayView = view
     setContentView(view)
     view.resetAndAnimateIn()
+  }
+
+  private fun dismissOverlay() {
+    overlayView?.hideKeyboard()
+    finish()
+    QuickLaunchHelper.disableCloseTransition(this)
   }
 
   override fun onDestroy() {
@@ -86,6 +144,24 @@ object QuickLaunchHelper {
       else -> QuickMemoLauncherActivity::class.java
     }
     return ComponentName(context, cls)
+  }
+
+  /** 플로팅 액티비티가 전체 화면 앱처럼 확대·축소 전환되지 않도록 시스템 전환 애니메이션을 꺼요. */
+  fun disableTransitions(activity: Activity) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+      activity.overrideActivityTransition(Activity.OVERRIDE_TRANSITION_OPEN, 0, 0)
+      activity.overrideActivityTransition(Activity.OVERRIDE_TRANSITION_CLOSE, 0, 0)
+    } else {
+      @Suppress("DEPRECATION")
+      activity.overridePendingTransition(0, 0)
+    }
+  }
+
+  fun disableCloseTransition(activity: Activity) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+      @Suppress("DEPRECATION")
+      activity.overridePendingTransition(0, 0)
+    }
   }
 
   fun openLinkAfterUnlock(activity: Activity, link: String, onDone: () -> Unit) {
@@ -185,11 +261,11 @@ object QuickLaunchHelper {
     }
   }
 
-  /** 설정 화면에서 전원 버튼 길게 누르기 오버레이를 즉시 시험해 볼 수 있게 띄워요. */
+  /** 플로팅 오버레이 카드를 별도 태스크로 애니메이션 없이 바로 띄워요(본 앱 MainActivity 미실행). */
   fun openAssistOverlayPreview(context: Context) {
     val intent = Intent(context, QuickMemoAssistActivity::class.java)
       .putExtra(QuickMemoAssistActivity.EXTRA_FORCE_OVERLAY, true)
-      .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
     try {
       context.startActivity(intent)
     } catch (_: Exception) {

@@ -56,6 +56,10 @@ test('ASSIST_ACTION_OPTIONS UI 문구는 AGENTS.md 금지 기호를 포함하지
 
 test('Android 디지털 어시스턴트 Manifest, XML 리소스, Kotlin 서비스와 Expo 모듈 브리지가 일관되게 연결돼 있어요', () => {
   const manifest = readFileSync(new URL('./android/src/main/AndroidManifest.xml', import.meta.url), 'utf8');
+  const stylesXml = readFileSync(
+    new URL('./android/src/main/res/values/styles.xml', import.meta.url),
+    'utf8',
+  );
   const voiceXml = readFileSync(
     new URL('./android/src/main/res/xml/noteapp_voice_interaction.xml', import.meta.url),
     'utf8',
@@ -72,12 +76,16 @@ test('Android 디지털 어시스턴트 Manifest, XML 리소스, Kotlin 서비�
     new URL('./android/src/main/java/expo/modules/sttnative/QuickLaunchActivity.kt', import.meta.url),
     'utf8',
   );
+  const tilesKt = readFileSync(
+    new URL('./android/src/main/java/expo/modules/sttnative/QuickTiles.kt', import.meta.url),
+    'utf8',
+  );
   const moduleKt = readFileSync(
     new URL('./android/src/main/java/expo/modules/sttnative/SttNativeModule.kt', import.meta.url),
     'utf8',
   );
 
-  // AndroidManifest 필수 선언 확인
+  // AndroidManifest 필수 선언 및 본 앱 MainActivity 전면화 방지(taskAffinity="" + singleInstance + 투명 테마) 확인
   for (const token of [
     'android:name=".NoteappAssistantService"',
     'android:name=".NoteappAssistantSessionService"',
@@ -90,8 +98,22 @@ test('Android 디지털 어시스턴트 Manifest, XML 리소스, Kotlin 서비�
     'android.service.voice.VoiceInteractionService',
     'android.speech.RecognitionService',
     'android.intent.action.ASSIST',
+    'android:taskAffinity=""',
+    'android:launchMode="singleInstance"',
+    'android:allowTaskReparenting="false"',
+    'android:theme="@style/Theme.Noteapp.AssistOverlay"',
   ]) {
     assert(manifest.includes(token), `AndroidManifest.xml missing ${token}`);
+  }
+
+  // 플로팅 투명 테마 확인 (화면 전환 애니메이션 및 불투명 배경 제거)
+  for (const styleToken of [
+    'name="Theme.Noteapp.AssistOverlay"',
+    'name="android:windowIsTranslucent">true<',
+    'name="android:windowBackground">@android:color/transparent<',
+    'name="android:windowAnimationStyle">@null<',
+  ]) {
+    assert(stylesXml.includes(styleToken), `styles.xml missing ${styleToken}`);
   }
 
   // XML 리소스의 정규화 클래스명이 Kotlin 구현과 1:1 일치하는지 확인
@@ -104,9 +126,13 @@ test('Android 디지털 어시스턴트 Manifest, XML 리소스, Kotlin 서비�
   assert(serviceKt.includes('class NoteappAssistantService : VoiceInteractionService()'));
   assert(serviceKt.includes('class NoteappAssistantSessionService : VoiceInteractionSessionService()'));
   assert(serviceKt.includes('class NoteappAssistantSession(context: Context) : VoiceInteractionSession(context)'));
+  assert(serviceKt.includes('ColorDrawable(Color.TRANSPARENT)'));
   assert(serviceKt.includes('class NoteappRecognitionService : RecognitionService()'));
   assert(activityKt.includes('class QuickAssistSettingsActivity'));
   assert(activityKt.includes('class QuickMemoAssistActivity'));
+  assert(activityKt.includes('override fun onNewIntent(intent: Intent)'));
+  assert(activityKt.includes('QuickLaunchHelper.openAssistOverlayPreview(this)'));
+  assert(tilesKt.includes('QuickMemoAssistActivity::class.java'));
 
   // Expo Native Module 브리지 함수·이벤트 일치 확인
   for (const bridgeName of [

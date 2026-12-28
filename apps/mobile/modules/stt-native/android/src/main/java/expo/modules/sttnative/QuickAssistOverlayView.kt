@@ -33,7 +33,7 @@ class QuickAssistOverlayView(
 
   private val sheetCard: LinearLayout
   private val memoInput: EditText
-  private val baseBottomPaddingPx: Int
+  private val baseBottomMarginPx: Int
 
   init {
     val isDark =
@@ -52,30 +52,32 @@ class QuickAssistOverlayView(
     val primarySoftFg = Color.parseColor(if (isDark) "#CFC7EE" else "#563EB1")
 
     layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
-    setBackgroundColor(Color.parseColor("#66000000"))
+    setBackgroundColor(Color.parseColor("#55000000"))
     isClickable = true
     setOnClickListener {
       hideKeyboard()
       onDismiss()
     }
 
-    val topRadius = dp(24f).toFloat()
-    baseBottomPaddingPx = dp(20f)
+    // 사방이 둥근 플로팅 카드 형태로 홈 화면·다른 앱 위에 떠 있는 느낌을 명확히 줘요.
+    val cardRadius = dp(24f).toFloat()
+    val sideMargin = dp(12f)
+    baseBottomMarginPx = dp(12f)
     val sheet = LinearLayout(context).apply {
       orientation = LinearLayout.VERTICAL
-      background = GradientDrawable().apply {
-        setColor(cardBg)
-        cornerRadii = floatArrayOf(topRadius, topRadius, topRadius, topRadius, 0f, 0f, 0f, 0f)
-        setStroke(dp(1f), borderColor)
-      }
-      setPadding(dp(20f), dp(12f), dp(20f), baseBottomPaddingPx)
-      elevation = dp(16f).toFloat()
+      background = rounded(cardBg, cardRadius, borderColor, dp(1f))
+      setPadding(dp(20f), dp(12f), dp(20f), dp(18f))
+      elevation = dp(18f).toFloat()
       isClickable = true
       layoutParams = LayoutParams(
         LayoutParams.MATCH_PARENT,
         LayoutParams.WRAP_CONTENT,
         Gravity.BOTTOM,
-      )
+      ).apply {
+        leftMargin = sideMargin
+        rightMargin = sideMargin
+        bottomMargin = baseBottomMarginPx
+      }
     }
 
     // 상단 핸들 막대
@@ -291,7 +293,7 @@ class QuickAssistOverlayView(
     sheetCard = sheet
     memoInput = input
 
-    // 소프트 키보드(IME)와 하단 제스처 바 높이에 맞춰 시트를 위로 밀어 올려요.
+    // 소프트 키보드(IME)와 하단 제스처 바 높이에 맞춰 플로팅 카드를 위로 밀어 올려요.
     setOnApplyWindowInsetsListener { _, insets ->
       val bottomInset =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -300,12 +302,11 @@ class QuickAssistOverlayView(
           @Suppress("DEPRECATION")
           insets.systemWindowInsetBottom
         }
-      sheetCard.setPadding(
-        sheetCard.paddingLeft,
-        sheetCard.paddingTop,
-        sheetCard.paddingRight,
-        baseBottomPaddingPx + bottomInset,
-      )
+      val lp = sheetCard.layoutParams as? LayoutParams
+      if (lp != null) {
+        lp.bottomMargin = baseBottomMarginPx + bottomInset
+        sheetCard.layoutParams = lp
+      }
       insets
     }
   }

@@ -215,10 +215,26 @@ export function QuickLaunchSection() {
                 defaultAssistant ? 'text-primary-soft-foreground' : 'text-muted-foreground'
               }`}
             >
-              {assistSupported ? (defaultAssistant ? '연결됨' : '미연결') : 'Android 지원'}
+              {assistSupported
+                ? defaultAssistant
+                  ? '연결됨'
+                  : '미연결'
+                : Platform.OS === 'android'
+                  ? 'APK 업데이트 필요'
+                  : 'Android 지원'}
             </Text>
           </View>
         </View>
+
+        {Platform.OS === 'android' && !assistSupported ? (
+          <View className="rounded-lg border border-primary/30 bg-primary-soft/60 px-3 py-2.5">
+            <Text className="text-[12px] leading-4 text-primary-soft-foreground">
+              현재 설치된 APK는 이전 버전이라 전원 버튼 플로팅 오버레이가 포함되지 않았어요. 최신
+              stage APK를 설치한 뒤 기본 어시스턴트로 연결하면 앱 전체 화면 대신 플로팅 카드로
+              떠요.
+            </Text>
+          </View>
+        ) : null}
 
         <View className="gap-2">
           <Text className="text-[12px] font-semibold text-muted-foreground">
@@ -433,7 +449,7 @@ export function QuickLaunchSection() {
             onPress={() => setPreviewOpen(false)}
             className="flex-1"
           />
-          <BottomSheet className="gap-3.5 pb-7">
+          <BottomSheet className="mx-3 mb-3 gap-3.5 rounded-3xl border pb-5">
             <View className="flex-row items-center justify-between gap-2">
               <View className="flex-1 gap-0.5">
                 <Text className="text-[17px] font-bold text-popover-foreground">
