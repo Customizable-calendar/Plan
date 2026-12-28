@@ -68,7 +68,7 @@ import type { SttResult, SttSegment } from './engine';
 import { listRecordings } from './recordings';
 import { shareTextFile, stamp } from './share';
 import { SmallButton } from './SmallButton';
-import { desktopAudio, desktopAudioUrl } from './desktop';
+import { desktopAudio, desktopAudioUrl, loadDesktopAudio } from './desktop';
 import {
   assignSpeakers,
   canFindSpeakers,
@@ -322,12 +322,28 @@ export function NoteView({
     [result.recordingId],
   );
 
-  // 화자를 나눌 소리: 휴대폰 녹음 원본, 또는 데스크톱에서 가져온 파일 소리(메모리)
-  const speakerSource = useMemo<SpeakerSource | undefined>(() => {
-    if (recording) return recording;
-    const pcm = desktopAudio(result.audioKey);
-    return pcm ? { pcm } : undefined;
-  }, [recording, result.audioKey]);
+  // 데스크톱 소리: 메모리에 없으면 이 PC에 남긴 WAV를 불러와요(녹음 원본 남기기를 켰을 때).
+  const [loadedAudio, setLoadedAudio] = useState<{ key: string; pcm: Uint8Array } | null>(null);
+  useEffect(() => {
+    const key = result.audioKey;
+    if (!key) return;
+    let alive = true;
+    void loadDesktopAudio(key).then((pcm) => {
+      if (alive && pcm) setLoadedAudio({ key, pcm });
+    });
+    return () => {
+      alive = false;
+    };
+  }, [result.audioKey]);
+  const desktopPcm =
+    desktopAudio(result.audioKey) ??
+    (loadedAudio && loadedAudio.key === result.audioKey ? loadedAudio.pcm : undefined);
+
+  // 화자를 나눌 소리: 휴대폰 녹음 원본, 또는 데스크톱 소리
+  const speakerSource = useMemo<SpeakerSource | undefined>(
+    () => recording ?? (desktopPcm ? { pcm: desktopPcm } : undefined),
+    [recording, desktopPcm],
+  );
 
   const shouldAutoSplit = Boolean(
     autoSpeakers &&
@@ -406,7 +422,11 @@ export function NoteView({
   const foundCards = found?.kind === 'found' ? found.cards : [];
 
   // 들을 소리: 휴대폰 녹음 원본, 또는 데스크톱 메모리에 둔 소리(WAV blob)
-  const audioUri = recording ? recording.file.uri : desktopAudioUrl(result.audioKey);
+  const audioUri = recording
+    ? recording.file.uri
+    : desktopPcm
+      ? desktopAudioUrl(result.audioKey)
+      : null;
   const canPlay = audioUri !== null;
   const player = useAudioPlayer(audioUri);
   const status = useAudioPlayerStatus(player);

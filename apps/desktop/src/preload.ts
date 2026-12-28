@@ -4,6 +4,12 @@ import { contextBridge, ipcRenderer } from 'electron';
 contextBridge.exposeInMainWorld('noteappDesktop', {
   isDesktop: true,
   platform: process.platform,
+  audio: {
+    save: (id: string, pcm: Uint8Array) => ipcRenderer.invoke('audio:save', id, pcm),
+    read: (id: string) => ipcRenderer.invoke('audio:read', id),
+    list: () => ipcRenderer.invoke('audio:list'),
+    delete: (id?: string) => ipcRenderer.invoke('audio:delete', id),
+  },
   stt: {
     isAvailable: true,
     listModels: () => ipcRenderer.invoke('stt:listModels'),

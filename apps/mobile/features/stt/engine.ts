@@ -937,7 +937,7 @@ export async function startDictation(
           modelId: model.id,
           ...(original && !tempAudioForRefine ? { recordingId: original.id } : {}),
           ...(desktopPieces?.length
-            ? { audioKey: keepDesktopAudio(joinBytes(desktopPieces)) }
+            ? { audioKey: keepDesktopAudio(joinBytes(desktopPieces), options.keepAudio) }
             : {}),
         };
       } finally {
@@ -1324,7 +1324,9 @@ export async function transcribePcm(
   const job = sourceJob(model, async () => ({ source: memorySource(pcm) }), onProgress, options);
   const result = await job.promise;
   if (!result) throw new SttError('받아쓰기를 취소했어요.');
-  return isDesktopSttAvailable() ? { ...result, audioKey: keepDesktopAudio(pcm) } : result;
+  return isDesktopSttAvailable()
+    ? { ...result, audioKey: keepDesktopAudio(pcm, options.keepAudio) }
+    : result;
 }
 
 /** 다 못 받아쓴 녹음을 버려요. */

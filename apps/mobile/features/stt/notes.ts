@@ -9,6 +9,7 @@ import {
 
 import { localFirstTable } from '@/lib/local-first';
 
+import { DESKTOP_AUDIO_PREFIX } from './desktop';
 import type { SttResult, SttSegment } from './engine';
 
 // 받아쓰기 기록(녹음 노트) 저장소. 테이블: stt_notes. (담당: B)
@@ -69,7 +70,9 @@ export function noteFromResult(input: {
     createdAt,
     updatedAt: createdAt,
   };
-  if (result.recordingId) note.recordingId = result.recordingId;
+  // 데스크톱 소리 키(desktop-audio-…)도 같은 칸에 둬요. 휴대폰 녹음 id(숫자)와 겹치지 않아요.
+  const recordingId = result.recordingId ?? result.audioKey;
+  if (recordingId) note.recordingId = recordingId;
   if (modelId) note.modelId = modelId;
   if (speakerNames && Object.keys(speakerNames).length > 0) note.speakerNames = speakerNames;
   return note;
@@ -81,6 +84,10 @@ export function resultOfNote(note: SttNote): SttResult {
     text: note.text,
     segments: note.segments,
     durationMs: note.durationMs,
-    ...(note.recordingId ? { recordingId: note.recordingId } : {}),
+    ...(note.recordingId?.startsWith(DESKTOP_AUDIO_PREFIX)
+      ? { audioKey: note.recordingId }
+      : note.recordingId
+        ? { recordingId: note.recordingId }
+        : {}),
   };
 }

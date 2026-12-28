@@ -45,7 +45,21 @@ interface DesktopWindow {
     isDesktop?: boolean;
     platform?: string;
     stt?: DesktopSttBridge;
+    /** 받아쓰기 소리 보관(userData/stt/recordings). 이 기능이 없는 옛 데스크톱 앱에는 없어요. */
+    audio?: DesktopAudioBridge;
   };
+}
+
+export interface DesktopAudioBridge {
+  save(id: string, pcm: Uint8Array): Promise<void>;
+  read(id: string): Promise<Uint8Array | null>;
+  list(): Promise<{ id: string; bytes: number }[]>;
+  delete(id?: string): Promise<void>;
+}
+
+export function desktopAudioBridge(): DesktopAudioBridge | null {
+  if (Platform.OS !== 'web' || typeof window === 'undefined') return null;
+  return (window as unknown as DesktopWindow).noteappDesktop?.audio ?? null;
 }
 
 export function desktopSttBridge(): DesktopSttBridge | null {
@@ -292,17 +306,40 @@ export function openDesktopContext(modelId: string, language: 'ko' | 'auto') {
   };
 }
 
-// 가져온 파일 소리는 기기에 녹음 파일로 남기지 않고, 마지막 하나만 메모리에 둬서 화자 나누기에 써요.
-// 3시간이면 340MB쯤이라 둘 이상 들고 있지 않아요. 앱을 다시 열면 사라져요.
+// 받아쓴 소리는 마지막 하나만 메모리에 둬서 다시 듣기와 화자 나누기에 써요(3시간이면 340MB쯤).
+// "녹음 원본 남기기"를 켜면 이 PC에도 WAV로 남겨서, 앱을 다시 열어도 불러와요(apps/desktop/src/audio.ts).
+/** 데스크톱 소리 키 앞머리. 노트의 recordingId 칸에 같이 둬서 휴대폰 녹음 id(숫자)와 구분해요. */
+export const DESKTOP_AUDIO_PREFIX = 'desktop-audio-';
+
 let keptAudio: { key: string; pcm: Uint8Array; url?: string } | null = null;
 let keptSeq = 0;
 
-/** 가져온 파일·마이크 소리를 메모리에 둬요. 받아쓰기 결과(audioKey)로 다시 찾아요. */
-export function keepDesktopAudio(pcm: Uint8Array): string {
-  if (keptAudio?.url) URL.revokeObjectURL(keptAudio.url);
-  const key = `desktop-audio-${++keptSeq}`;
-  keptAudio = { key, pcm };
+/** 소리를 메모리에 두고 persist면 이 PC에도 남겨요. 받아쓰기 결과(audioKey)로 다시 찾아요. */
+export function keepDesktopAudio(pcm: Uint8Array, persist = false): string {
+  const key = `${DESKTOP_AUDIO_PREFIX}${Date.now()}-${++keptSeq}`;
+  setKept(key, pcm);
+  if (persist)
+    void desktopAudioBridge()
+      ?.save(key, pcm)
+      .catch(() => {});
   return key;
+}
+
+function setKept(key: string, pcm: Uint8Array) {
+  if (keptAudio?.url) URL.revokeObjectURL(keptAudio.url);
+  keptAudio = { key, pcm };
+}
+
+/** 메모리에 없으면 이 PC에 남긴 소리를 불러와요. 없으면 undefined예요. */
+export async function loadDesktopAudio(key: string | undefined): Promise<Uint8Array | undefined> {
+  const kept = desktopAudio(key);
+  if (kept || !key) return kept;
+  const pcm = await desktopAudioBridge()
+    ?.read(key)
+    .catch(() => null);
+  if (!pcm) return undefined;
+  setKept(key, pcm);
+  return pcm;
 }
 
 /** 메모리에 둔 소리를 재생할 주소(WAV blob URL). 없으면 null이에요. */

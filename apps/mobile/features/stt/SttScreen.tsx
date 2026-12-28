@@ -52,6 +52,7 @@ import {
   AutoSpeakersToggle,
   DenoiseToggle,
   DesktopImportAudio,
+  DesktopRecordings,
   FloatingOverlayToggle,
   ImportAudio,
   KeepAudioToggle,
@@ -1060,13 +1061,15 @@ function Recorder({
                 {aiAllowed ? (
                   <AutoPolishToggle on={autoPolish} onChange={toggleAutoPolish} />
                 ) : null}
-                {!desktopStt ? <KeepAudioToggle on={keepAudio} onChange={toggleKeepAudio} /> : null}
-                {!desktopStt ? (
+                <KeepAudioToggle on={keepAudio} onChange={toggleKeepAudio} />
+                {desktopStt ? (
+                  <DesktopRecordings refreshKey={`${state.phase}:${keepAudio}`} />
+                ) : (
                   <RecordingList
                     refreshKey={`${state.phase}:${keepAudio}`}
                     onAgain={(recording) => begin(() => void again(recording))}
                   />
-                ) : null}
+                )}
               </View>
               <MyWords auto={autoWords} prefs={wordPrefs} onChange={changeWords} />
               {models}
