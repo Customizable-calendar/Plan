@@ -12,6 +12,12 @@ import {
 } from 'electron';
 
 import {
+  deleteDesktopAudio,
+  listDesktopAudio,
+  readDesktopAudio,
+  saveDesktopAudio,
+} from './audio.js';
+import {
   APP_ORIGIN,
   APP_SCHEME,
   isSafeExternalUrl,
@@ -168,6 +174,12 @@ function setupMediaAndStt(): void {
       pcm: input.pcm instanceof Uint8Array ? input.pcm : new Uint8Array(input.pcm),
     }),
   );
+  ipcMain.handle('audio:save', (_event, id: string, pcm: Uint8Array) =>
+    saveDesktopAudio(userData, id, pcm instanceof Uint8Array ? pcm : new Uint8Array(pcm)),
+  );
+  ipcMain.handle('audio:read', (_event, id: string) => readDesktopAudio(userData, id));
+  ipcMain.handle('audio:list', () => listDesktopAudio(userData));
+  ipcMain.handle('audio:delete', (_event, id?: string) => deleteDesktopAudio(userData, id));
   ipcMain.handle('stt:release', () => {
     releaseDesktopStt();
   });

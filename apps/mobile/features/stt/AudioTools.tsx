@@ -19,7 +19,7 @@ import { Platform, Pressable, View } from 'react-native';
 import { hasDecoder } from '@/modules/stt-native';
 
 import { SPEECH_LEVEL } from './chunker';
-import { isDesktopSttAvailable, pickDesktopAudio } from './desktop';
+import { desktopAudioBridge, isDesktopSttAvailable, pickDesktopAudio } from './desktop';
 import { testMicrophone } from './engine';
 import {
   importAudioFile,
@@ -407,6 +407,44 @@ function IconButton({
  * 남겨 둔 녹음 원본 목록. 지금 고른 모델로 다시 받아쓰거나, 내보내거나, 지워요.
  * refreshKey가 바뀌면 다시 읽어요(받아쓰기가 끝났을 때 등).
  */
+/** 데스크톱에 남긴 소리(userData/stt/recordings) 크기와 모두 지우기 */
+export function DesktopRecordings({ refreshKey }: { refreshKey: string }) {
+  const [info, setInfo] = useState<{ count: number; bytes: number } | null>(null);
+  const [version, setVersion] = useState(0);
+  useEffect(() => {
+    let alive = true;
+    void desktopAudioBridge()
+      ?.list()
+      .then((list) => {
+        if (alive) setInfo({ count: list.length, bytes: list.reduce((n, e) => n + e.bytes, 0) });
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [refreshKey, version]);
+
+  const bridge = desktopAudioBridge();
+  if (!bridge || !info || info.count === 0) return null;
+  return (
+    <View className="min-h-14 flex-row items-center gap-1 border-t border-border py-1.5">
+      <Text className="flex-1 text-[13px] text-muted-foreground">
+        이 PC에 남긴 녹음 {info.count}개, {sizeLabel(info.bytes)}
+      </Text>
+      <IconButton
+        icon={Trash2Icon}
+        label="남긴 녹음 모두 지우기"
+        onPress={() =>
+          void bridge.delete().then(
+            () => setVersion((v) => v + 1),
+            () => {},
+          )
+        }
+      />
+    </View>
+  );
+}
+
 export function RecordingList({
   refreshKey,
   onAgain,
