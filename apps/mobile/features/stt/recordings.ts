@@ -202,6 +202,25 @@ export async function setTwoPass(on: boolean): Promise<void> {
   }
 }
 
+const MIXED_ENGLISH_KEY = 'stt.mixedEnglish';
+
+/** 한국어에 영어를 섞어 말하는지(기기 설정, english.ts). 기본값 꺼짐 */
+export async function mixedEnglishEnabled(): Promise<boolean> {
+  try {
+    return (await AsyncStorage.getItem(MIXED_ENGLISH_KEY)) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export async function setMixedEnglishPref(on: boolean): Promise<void> {
+  try {
+    await AsyncStorage.setItem(MIXED_ENGLISH_KEY, on ? '1' : '0');
+  } catch {
+    // 기억 못 하면 다음에 다시 바꾸면 돼요.
+  }
+}
+
 const SYSTEM_AUDIO_KEY = 'stt.systemAudio';
 
 /** 폰에서 나는 소리도 같이 녹음할지(기기 설정, Android 10+). 기본값 꺼짐 */

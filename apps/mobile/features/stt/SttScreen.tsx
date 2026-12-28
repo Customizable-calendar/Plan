@@ -48,6 +48,7 @@ import {
   KeepAudioToggle,
   LevelBar,
   MicCheck,
+  MixedEnglishToggle,
   SystemAudioToggle,
   RecordingList,
   TwoPassToggle,
@@ -58,6 +59,7 @@ import {
   leftoverSeconds,
   MAX_SECONDS,
   prewarmStt,
+  setMixedEnglish,
   type SttResult,
   type SttSegment,
 } from './engine';
@@ -83,6 +85,8 @@ import {
   setKeepAudio,
   setTwoPass,
   twoPassEnabled,
+  mixedEnglishEnabled,
+  setMixedEnglishPref,
   setSystemAudioPref,
   systemAudioEnabled,
 } from './recordings';
@@ -547,6 +551,16 @@ function Recorder({
       .catch(() => setContextReady(true));
   }, []);
 
+  // 영어 섞어 말하기(이 기기 설정). 모델을 열 때 언어가 정해져서 미리 띄우기보다 먼저 읽어요.
+  const [mixedEnglish, setMixedEnglishState] = useState<boolean | null>(null);
+  useEffect(() => {
+    mixedEnglishEnabled().then(setMixedEnglishState, () => setMixedEnglishState(false));
+  }, []);
+  const toggleMixedEnglish = (on: boolean) => {
+    setMixedEnglishState(on);
+    void setMixedEnglishPref(on);
+  };
+
   // 폰 소리도 같이 녹음(이 기기 설정, 새 APK의 Android 10+). 기본은 꺼져 있어요.
   const systemAudioSupported = hasSystemAudio();
   const [systemAudio, setSystemAudioState] = useState(false);
@@ -560,8 +574,10 @@ function Recorder({
 
   // 고른 모델을 미리 띄워 둬요. 녹음 버튼을 누르면 바로 받아써요(안 쓰면 몇 분 뒤 닫아요).
   useEffect(() => {
+    if (mixedEnglish === null) return;
+    setMixedEnglish(mixedEnglish);
     prewarmStt(model);
-  }, [model]);
+  }, [model, mixedEnglish]);
 
   // 녹음 원본 남기기(이 기기 설정). 기본은 꺼져 있어요.
   const [keepAudio, setKeepAudioState] = useState(false);
@@ -929,11 +945,12 @@ function Recorder({
               }${denoiserSupported && denoise ? ', 잡음 제거 켜짐' : ''}${
                 speakersSupported && autoSpeakers ? ', 자동 화자 나누기 켜짐' : ''
               }${aiAllowed && autoPolish ? ', 자동 문맥 교정 켜짐' : ''}${
-                systemAudioSupported && systemAudio ? ', 폰 소리 녹음 켜짐' : ''
-              }`}
+                mixedEnglish ? ', 영어 섞기 켜짐' : ''
+              }${systemAudioSupported && systemAudio ? ', 폰 소리 녹음 켜짐' : ''}`}
             >
               <View>
                 <MicCheck />
+                <MixedEnglishToggle on={mixedEnglish === true} onChange={toggleMixedEnglish} />
                 {systemAudioSupported ? (
                   <SystemAudioToggle on={systemAudio} onChange={toggleSystemAudio} />
                 ) : null}

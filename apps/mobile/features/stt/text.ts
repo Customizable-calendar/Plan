@@ -1,5 +1,7 @@
 import { cleanSpokenKorean, dedupeBoundaryOverlap } from '@noteapp/extractor';
 
+import { MIXED_EXAMPLE, spellingOf } from './english';
+
 // whisper·SenseVoice가 받아쓴 글을 다듬는 순수 함수들이에요. (담당: B)
 // 네이티브 모듈 없이 돌아서 따로 시험해 볼 수 있어요.
 
@@ -27,7 +29,7 @@ export function wordsLine(words: string[]): string {
   const picked: string[] = [];
   let length = 0;
   for (const raw of words) {
-    const word = raw.replace(/^#/, '').replace(/[_-]+/g, ' ').trim();
+    const word = spellingOf(raw).replace(/^#/, '').replace(/[_-]+/g, ' ').trim();
     if (word.length < 2 || word.length > 15 || picked.includes(word)) continue;
     if (length + word.length + 2 > WORDS_CHARS) break;
     picked.push(word);
@@ -40,11 +42,12 @@ export function wordsLine(words: string[]): string {
  * 다음 조각을 받아쓸 때 줄 예시 문장. 앞에서 받아쓴 글 끝을 같이 주면
  * 조각이 바뀌어도 말투·이름·주제가 이어져요. words: 사용자가 자주 쓰는 말(wordsLine)
  */
-export function promptFor(previous: string[], words: string[] = []): string {
+export function promptFor(previous: string[], words: string[] = [], mixedEnglish = false): string {
   const line = wordsLine(words);
   const joined = previous.slice(-4).join(' ').trim();
   // 예시가 너무 길면 whisper가 앞부분부터 버려요. 그래서 꼭 남길 말을 뒤에 둬요.
-  if (!joined) return [PROMPT, line].filter(Boolean).join(' ');
+  // 영어 섞어 말하면 영어 낱말을 영어로 적은 예시를 하나 더 줘요.
+  if (!joined) return [PROMPT, mixedEnglish ? MIXED_EXAMPLE : '', line].filter(Boolean).join(' ');
   let tail = joined.slice(-TAIL_CHARS);
   if (tail.length < joined.length) {
     // 낱말 중간에서 시작하지 않게 첫 띄어쓰기 뒤부터 써요.
