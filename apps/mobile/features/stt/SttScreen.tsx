@@ -351,6 +351,7 @@ function FocusedNote({ focus }: { focus: { noteId: string; ms: number } }) {
   return (
     <NoteView
       title={shown.title}
+      createdAt={shown.createdAt}
       onTitleChange={(title) => update((prev) => ({ ...prev, title }))}
       result={resultOfNote(shown)}
       segments={shown.segments}
@@ -855,6 +856,7 @@ function Recorder({
       <NoteView
         key={shownOpened.id}
         title={shownOpened.title}
+        createdAt={shownOpened.createdAt}
         onTitleChange={(title) => updateOpened((prev) => ({ ...prev, title }))}
         result={resultOfNote(shownOpened)}
         segments={shownOpened.segments}
@@ -907,6 +909,7 @@ function Recorder({
         <NoteView
           key={resultKey}
           title={session?.title}
+          createdAt={session?.createdAt}
           onTitleChange={(title) => setSession((prev) => (prev ? { ...prev, title } : prev))}
           result={state.result}
           segments={labeled?.key === segmentVersion ? labeled.segments : state.result.segments}

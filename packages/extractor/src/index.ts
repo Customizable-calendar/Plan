@@ -72,6 +72,16 @@ export {
   type TranscriptMark,
   transcriptDocBody,
 } from './transcript-doc';
+export { crc32, minutesDocx, storedZip } from './docx';
+export {
+  type MeetingSummary,
+  minutesBlocks,
+  type MinutesBlock,
+  minutesDate,
+  type MinutesInput,
+  minutesLength,
+  toMinutesMarkdown,
+} from './minutes';
 
 export interface ExtractOptions {
   /** "내일", "다음 주" 같은 표현을 계산할 기준 시각 */
