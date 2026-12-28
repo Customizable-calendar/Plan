@@ -63,22 +63,48 @@ export function isDesktopModelDownloaded(modelId: string): boolean {
 
 const TARGET_SAMPLE_RATE = 16_000;
 
-/** 임의 샘플레이트(예: 48kHz)의 Float32 모노 오디오를 16kHz Int16LE PCM 바이트로 바꿔요. */
-function downsampleToPcm16(input: Float32Array, inputRate: number): Uint8Array {
-  const ratio = inputRate / TARGET_SAMPLE_RATE;
-  const outLength = Math.max(1, Math.floor(input.length / ratio));
-  const buf = new ArrayBuffer(outLength * 2);
-  const view = new DataView(buf);
-  for (let i = 0; i < outLength; i += 1) {
-    const pos = i * ratio;
-    const lo = Math.floor(pos);
-    const hi = Math.min(input.length - 1, lo + 1);
-    const frac = pos - lo;
-    const sample = input[lo]! * (1 - frac) + input[hi]! * frac;
-    const clamped = Math.max(-1, Math.min(1, sample));
-    view.setInt16(i * 2, clamped < 0 ? clamped * 32768 : clamped * 32767, true);
-  }
-  return new Uint8Array(buf);
+/**
+ * 연속 위상 + 저역통과(안티앨리어싱) 리샘플러.
+ * Windows PC 마이크(48kHz)를 16kHz로 줄일 때 이웃 샘플을 평균 내 고주파 자음 뭉개짐과 버퍼 경계 잡음을 없애요.
+ */
+function createPcm16Resampler(inputRate: number) {
+  const step = inputRate / TARGET_SAMPLE_RATE;
+  const smooth = Math.max(1, Math.min(8, Math.floor(step)));
+  const win = new Float32Array(smooth);
+  let winIdx = 0;
+  let winCount = 0;
+  let winSum = 0;
+  let phase = 0;
+  let lastSample = 0;
+  let hasLast = false;
+
+  return (input: Float32Array): Uint8Array => {
+    const out: number[] = [];
+    for (let i = 0; i < input.length; i += 1) {
+      const raw = input[i]!;
+      winSum += raw - win[winIdx]!;
+      win[winIdx] = raw;
+      winIdx = (winIdx + 1) % smooth;
+      if (winCount < smooth) winCount += 1;
+      const filtered = winSum / winCount;
+
+      while (phase <= 0) {
+        const sample = hasLast ? lastSample + (filtered - lastSample) * (1 + phase) : filtered;
+        const clamped = Math.max(-1, Math.min(1, sample));
+        out.push(clamped < 0 ? Math.round(clamped * 32768) : Math.round(clamped * 32767));
+        phase += step;
+      }
+      phase -= 1;
+      lastSample = filtered;
+      hasLast = true;
+    }
+    const buf = new ArrayBuffer(out.length * 2);
+    const view = new DataView(buf);
+    for (let i = 0; i < out.length; i += 1) {
+      view.setInt16(i * 2, out[i]!, true);
+    }
+    return new Uint8Array(buf);
+  };
 }
 
 /**
@@ -183,11 +209,13 @@ export async function openDesktopMic(
   const mute = ctx.createGain();
   mute.gain.value = 0;
 
+  const resample = createPcm16Resampler(ctx.sampleRate);
   let open = true;
   processor.onaudioprocess = (event) => {
     if (!open) return;
     const mono = event.inputBuffer.getChannelData(0);
-    onBytes(downsampleToPcm16(mono, ctx.sampleRate));
+    const pcm = resample(mono);
+    if (pcm.byteLength > 0) onBytes(pcm);
   };
 
   mixer.connect(processor);

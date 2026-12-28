@@ -65,4 +65,22 @@ describe('stt-terms', () => {
     expect(terms).toContain('EBITDA');
     expect(new Set(terms).size).toBe(terms.length);
   });
+
+  it('한글 자모 발음이 비슷한 뭉개진 전문용어와 띄어쓰기 쪼개짐을 보정해요', () => {
+    const spellings = buildTermSpellings(['오르카짱'], {
+      includeCommon: true,
+      domains: ['dev'],
+    });
+    expect(
+      applyTermSpellings(
+        '리엑트로 수파 베이스랑 구버네티스에서 타이프스크립트 쓰고 오르카 짱 정리했어요.',
+        spellings,
+      ),
+    ).toBe('React로 Supabase랑 Kubernetes에서 TypeScript 쓰고 오르카짱 정리했어요.');
+
+    // 일반 한국어 단어는 오교정하지 않아요.
+    expect(
+      applyTermSpellings('오늘 회의에서 자료를 깔끔하게 정리하고 공유했어요.', spellings),
+    ).toBe('오늘 회의에서 자료를 깔끔하게 정리하고 공유했어요.');
+  });
 });

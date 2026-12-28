@@ -40,6 +40,7 @@ export {
   DOMAIN_GLOSSARIES,
   type DomainGlossary,
   type DomainGlossaryId,
+  koreanPhoneticSimilarity,
   parseTermSpelling,
   promptTermsForDomains,
   type TermSpellings,
