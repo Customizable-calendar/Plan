@@ -2,11 +2,15 @@ import {
   extractCorrectedWords,
   mergeSpeakerIds,
   mergeSpeakerNames,
+  minutesBlocks,
+  minutesDocx,
+  type MinutesInput,
   type SpeakerNames,
   speakerLabel,
   timedLines,
   toSpeakerText,
   toSrt,
+  toMinutesMarkdown,
   toTimedText,
 } from '@noteapp/extractor';
 import type { Card, SttMark } from '@noteapp/shared';
@@ -33,6 +37,7 @@ import {
   ListTodoIcon,
   CopyIcon,
   FileTextIcon,
+  FileTypeIcon,
   HighlighterIcon,
   NotebookPenIcon,
   PencilIcon,
@@ -66,7 +71,7 @@ import { canUseAi, polishSegments, type TranscriptContext } from './ai';
 import { saveTranscriptDocument } from './doc';
 import type { SttResult, SttSegment } from './engine';
 import { listRecordings } from './recordings';
-import { shareTextFile, stamp } from './share';
+import { shareBytesFile, shareTextFile, stamp } from './share';
 import { SmallButton } from './SmallButton';
 import { desktopAudio, desktopAudioUrl, loadDesktopAudio } from './desktop';
 import {
@@ -115,6 +120,7 @@ export function NoteView({
   onCancelRefine,
   onNew,
   noteId,
+  createdAt,
   focusMs,
   onMarks,
   speakerNames = {},
@@ -151,6 +157,8 @@ export function NoteView({
   onNew: () => void;
   /** 받아쓰기 기록(stt_notes) id. 문장으로 카드를 만들 때 이 녹음에 이어요. */
   noteId?: string;
+  /** 녹음한 때(ISO). 회의록의 일시에 써요. 없으면 지금이에요. */
+  createdAt?: string;
   /** 처음 열 때 이 시각(ms)의 문장으로 가서 들려줘요(카드에서 "들어 보기"). */
   focusMs?: number;
   /** 하이라이트, 메모를 더하거나 지웠을 때. 없으면 문장을 길게 눌러도 카드 만들기만 보여요. */
@@ -560,6 +568,14 @@ export function NoteView({
   };
 
   const displayTitle = title?.trim() || '받아쓰기';
+  // 회의록(일시·길이·참석자·대화). 화자 이름을 붙였으면 그 이름으로 적어요.
+  const minutes = (): MinutesInput => ({
+    title: displayTitle,
+    startedAt: createdAt ? new Date(createdAt) : new Date(),
+    durationMs: result.durationMs,
+    lines,
+    names: speakerNames,
+  });
 
   // 받아쓰기 기록을 편집기 문서로 옮겨서 열어요. 같은 녹음이면 이미 만든 문서를 열어요.
   const [toDoc, setToDoc] = useState(false);
@@ -906,6 +922,30 @@ export function NoteView({
                 icon={CopyIcon}
                 label="글로 공유"
                 onPress={() => void Share.share({ message: text })}
+              />
+              <Action
+                icon={FileTypeIcon}
+                label="회의록으로 내보내기"
+                hint=".docx (Word·한글)"
+                onPress={() =>
+                  void shareBytesFile(
+                    `${displayTitle} 회의록 ${stamp()}.docx`,
+                    minutesDocx(minutesBlocks(minutes())),
+                    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                  ).catch(() => {})
+                }
+              />
+              <Action
+                icon={FileTextIcon}
+                label="회의록 Markdown"
+                hint=".md (Notion·Obsidian)"
+                onPress={() =>
+                  void shareTextFile(
+                    `${displayTitle} 회의록 ${stamp()}.md`,
+                    toMinutesMarkdown(minutes()),
+                    'text/markdown',
+                  ).catch(() => {})
+                }
               />
               <Action
                 icon={ClockIcon}
