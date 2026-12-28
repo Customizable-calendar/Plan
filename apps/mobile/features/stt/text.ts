@@ -1,4 +1,10 @@
-import { cleanSpokenKorean, dedupeBoundaryOverlap } from '@noteapp/extractor';
+import {
+  cleanSpokenKorean,
+  dedupeBoundaryOverlap,
+  type DomainGlossaryId,
+  normalizeSpokenNumbers,
+  promptTermsForDomains,
+} from '@noteapp/extractor';
 
 import { MIXED_EXAMPLE, spellingOf } from './english';
 
@@ -7,31 +13,35 @@ import { MIXED_EXAMPLE, spellingOf } from './english';
 
 /**
  * whisper에 먼저 들려주는 중립 한국어 예시 문장.
- * 특정 가짜 이름 대신 자연스러운 구두점과 회의·메모 말투만 보여 줘서 오인식 환각을 줄여요.
+ * 특정 가짜 이름 대신 자연스러운 구두점, 숫자·단위 표기(오후 2시, 30%), 회의·메모 말투를 보여 줘서
+ * 오인식 환각을 줄이고 숫자를 아라비아 숫자로 적도록 이끌어요.
  */
 export const PROMPT =
   '안녕하세요. 오늘 회의를 시작하겠습니다. 다음 주 화요일 오후 2시에 디자인 리뷰를 진행해요. ' +
-  '금요일까지 발표 자료를 정리해서 공유해 주세요. 질문 있으신가요?';
+  '목표 달성률은 30%이고, 금요일까지 발표 자료를 정리해서 공유해 주세요. 질문 있으신가요?';
 
 /** 앞 조각 끝에서 이만큼(글자)을 다음 조각 예시로 넘겨요. */
 const TAIL_CHARS = 72;
 
 /** 내 단어 줄 앞말. 이 말로 시작하는 글은 받아쓴 말이 아니라 예시가 그대로 나온 거예요. */
 const WORDS_LEAD = '자주 쓰는 말:';
-/** 내 단어 줄 길이 한도(글자). whisper 224토큰 한도 안에서 사람 이름·태그를 넉넉히 넣어요. */
-const WORDS_CHARS = 96;
+/** 내 단어 줄 길이 한도(글자). whisper 224토큰 한도 안에서 사람 이름·전문용어·태그를 넉넉히 넣어요. */
+const WORDS_CHARS = 220;
 
 /**
- * 사용자가 자주 쓰는 말(사람 카드·해시태그·카테고리·문서 제목)을 예시 한 줄로 만들어요
+ * 사용자가 자주 쓰는 말(사람 카드·해시태그·카테고리·문서 제목·선택한 전문 분야 용어)을 예시 한 줄로 만들어요
  * (SimulStreaming의 static prompt 참고). 앞에 둔 말일수록 먼저 넣고, 한도를 넘으면 뒤는 빼요.
  */
-export function wordsLine(words: string[]): string {
+export function wordsLine(words: string[], domains: readonly DomainGlossaryId[] = []): string {
   const picked: string[] = [];
+  const seen = new Set<string>();
   let length = 0;
-  for (const raw of words) {
+  for (const raw of [...words, ...promptTermsForDomains(domains)]) {
     const word = spellingOf(raw).replace(/^#/, '').replace(/[_-]+/g, ' ').trim();
-    if (word.length < 2 || word.length > 15 || picked.includes(word)) continue;
+    const key = word.toLowerCase();
+    if (word.length < 2 || word.length > 20 || seen.has(key)) continue;
     if (length + word.length + 2 > WORDS_CHARS) break;
+    seen.add(key);
     picked.push(word);
     length += word.length + 2;
   }
@@ -42,12 +52,19 @@ export function wordsLine(words: string[]): string {
  * 다음 조각을 받아쓸 때 줄 예시 문장. 앞에서 받아쓴 글 끝을 같이 주면
  * 조각이 바뀌어도 말투·이름·주제가 이어져요. words: 사용자가 자주 쓰는 말(wordsLine)
  */
-export function promptFor(previous: string[], words: string[] = [], mixedEnglish = false): string {
-  const line = wordsLine(words);
+export function promptFor(
+  previous: string[],
+  words: string[] = [],
+  mixedEnglish = false,
+  domains: readonly DomainGlossaryId[] = [],
+): string {
+  const line = wordsLine(words, domains);
   const joined = previous.slice(-4).join(' ').trim();
   // 예시가 너무 길면 whisper가 앞부분부터 버려요. 그래서 꼭 남길 말을 뒤에 둬요.
-  // 영어 섞어 말하면 영어 낱말을 영어로 적은 예시를 하나 더 줘요.
-  if (!joined) return [PROMPT, mixedEnglish ? MIXED_EXAMPLE : '', line].filter(Boolean).join(' ');
+  // 영어 섞어 말하거나 전문 분야를 골랐으면 영어·숫자·단위 예시를 함께 줘요.
+  const useMixedExample = mixedEnglish || domains.length > 0;
+  if (!joined)
+    return [PROMPT, useMixedExample ? MIXED_EXAMPLE : '', line].filter(Boolean).join(' ');
   let tail = joined.slice(-TAIL_CHARS);
   if (tail.length < joined.length) {
     // 낱말 중간에서 시작하지 않게 첫 띄어쓰기 뒤부터 써요.
@@ -111,9 +128,9 @@ export const UNCLEAR = '(잘 안 들린 말)';
 /** 이보다 짧은 말("네", "좋아요")은 앞 문장과 같아도 남겨요. 실제로 두 번 말했을 때가 많아요. */
 const SAME_AS_PREVIOUS_MIN = 6;
 
-/** 받아쓴 조각 하나를 다듬어요. 경계 겹침과 음향 잡음 표기를 정리하고, 쓸 말이 없으면 빈 글이에요. */
+/** 받아쓴 조각 하나를 다듬어요. 경계 겹침, 음향 잡음, 숫자·단위 표기를 정리하고, 쓸 말이 없으면 빈 글이에요. */
 export function cleanSegment(text: string, previous?: string): string {
-  const cleaned = cleanSpokenKorean(squashRepeats(text.trim()));
+  const cleaned = normalizeSpokenNumbers(cleanSpokenKorean(squashRepeats(text.trim())));
   if (!cleaned || isMadeUp(cleaned)) return '';
   // 0.45초 경계 겹침으로 앞 조각 끝과 겹치는 단어는 깔끔하게 이어 붙여요.
   const stitched = previous ? dedupeBoundaryOverlap(previous, cleaned) : cleaned;

@@ -1,4 +1,4 @@
-import { enhanceSpeechPcm, punctuateSpoken } from '@noteapp/extractor';
+import { type DomainGlossaryId, enhanceSpeechPcm, punctuateSpoken } from '@noteapp/extractor';
 import { NativeModules, PermissionsAndroid, Platform, TurboModuleRegistry } from 'react-native';
 
 import { FileMode } from 'expo-file-system';
@@ -143,6 +143,8 @@ export interface SttResult {
 export interface DictationOptions {
   /** 사용자가 자주 쓰는 말(진행 중 일정·사람 카드·해시태그·문서 제목 등). 예시로 줘서 더 맞게 받아써요. */
   words?: string[];
+  /** 사용자가 고른 전문 분야 용어팩(개발, 비즈니스, 의료, 공학). 프롬프트와 철자 치환에 같이 써요. */
+  domains?: DomainGlossaryId[];
   /** 녹음 원본을 WAV로 이 기기에 남길지(recordings.ts) */
   keepAudio?: boolean;
   /**
@@ -446,10 +448,12 @@ function createTranscriber(
   concurrentPreview = false,
   /** 오프라인 정밀 보정/재전사 모드. Android에서도 beam search를 켜 정확도를 높여요. */
   highAccuracy = false,
+  /** 선택한 전문 분야 용어팩 */
+  domains: readonly DomainGlossaryId[] = [],
 ) {
   // 녹음을 시작할 때의 설정으로 정해요(중간에 바꿔도 이 녹음은 그대로).
   const mixed = mixedEnglish;
-  const spellings = spellingsFor(words, mixed);
+  const spellings = spellingsFor(words, mixed, domains);
   const spell = (text: string) => spellEnglish(text, spellings);
   const separatePreview = concurrentPreview && previewContext != null;
   let chain: Promise<void> = Promise.resolve();
@@ -485,6 +489,7 @@ function createTranscriber(
               segments.map((s) => s.text),
               words,
               mixed,
+              domains,
             ),
           }
         : {}),
@@ -590,7 +595,7 @@ function createTranscriber(
         const enhanced = enhanceSpeechPcm(pcm);
         const job = ctx.transcribeData(toArrayBuffer(enhanced), {
           language: 'ko',
-          prompt: promptFor(previous, words, mixed),
+          prompt: promptFor(previous, words, mixed, domains),
           // 미리보기는 후보 1개(greedy), 온도 재시도 없음으로 가장 빠르게 돌려요.
           bestOf: 1,
           temperatureInc: 0,
@@ -733,6 +738,8 @@ export async function startDictation(
     options.words,
     previewReady,
     model.engine !== PREVIEW_MODEL.engine,
+    false,
+    options.domains,
   );
   /** 여기(바이트)까지는 조각으로 받아써서 partial에 들어갔어요. */
   let confirmed = 0;
@@ -915,6 +922,7 @@ export async function startDictation(
           if (cancelled) return null;
           activeJob = transcribeRecordingJob(refineModel, rec, onProgress, {
             words: options.words,
+            domains: options.domains,
             denoise: options.denoise,
             highAccuracy: true,
           });
@@ -1006,7 +1014,15 @@ export async function resumeLeftover(
   const durationMs = (leftoverSeconds() ?? 0) * 1000;
   const release = hold();
   try {
-    const transcriber = createTranscriber(contextFor(model), left.segments, options.words);
+    const transcriber = createTranscriber(
+      contextFor(model),
+      left.segments,
+      options.words,
+      undefined,
+      false,
+      false,
+      options.domains,
+    );
     for (const chunk of left.chunks) transcriber.add(Promise.resolve(chunk));
     await transcriber.idle(onProgress);
     clearSession();
@@ -1058,6 +1074,7 @@ export function transcribeRecordingJob(
         undefined,
         false,
         highAccuracy,
+        options.domains,
       );
       const total = Math.max(0, sourceFile.size - WAV_HEADER_BYTES);
       const shortSinglePass =

@@ -28,6 +28,23 @@ export {
   type NearbyEventCandidate,
   type PersonalVocabularyInput,
 } from './stt-stitch';
+export {
+  normalizeSpokenNumbers,
+  parseNativeKoreanNumber,
+  parseSinoKoreanNumber,
+} from './stt-numbers';
+export {
+  applyTermSpellings,
+  buildTermSpellings,
+  COMMON_TERM_SPELLINGS,
+  DOMAIN_GLOSSARIES,
+  type DomainGlossary,
+  type DomainGlossaryId,
+  parseTermSpelling,
+  promptTermsForDomains,
+  type TermSpellings,
+  termSpellingOf,
+} from './stt-terms';
 // 받아쓴 글 → 시각 붙은 줄, 시각 붙은 글, 자막(SRT)
 export {
   assignSpeakers,

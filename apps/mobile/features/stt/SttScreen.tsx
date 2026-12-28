@@ -687,9 +687,12 @@ function Recorder({
   const precisionModel = refineRow?.downloaded ? refineRow.model : undefined;
   const refineModel = model.id === 'sensevoice' && twoPass ? precisionModel : undefined;
 
+  const domains = useMemo(() => wordPrefs.domains ?? [], [wordPrefs.domains]);
+
   const { state, start, finish, resume, again, refine, cancelRefine, togglePause, cancel, reset } =
     useDictation(model, findCards, {
       words,
+      domains,
       keepAudio,
       refineModel,
       denoise: denoiserSupported && denoise,
@@ -824,8 +827,8 @@ function Recorder({
       eventTitle && !nearbyEvents.includes(eventTitle)
         ? [eventTitle, ...nearbyEvents]
         : nearbyEvents;
-    return { events, words };
-  }, [eventTitle, nearbyEvents, words]);
+    return { events, words, domains };
+  }, [eventTitle, nearbyEvents, words, domains]);
 
   if (shownOpened) {
     const updateOpened = (patch: (prev: SttNote) => SttNote) => {

@@ -1,10 +1,11 @@
+import { DOMAIN_GLOSSARIES } from '@noteapp/extractor';
 import { cn, Icon, Input, Text } from '@noteapp/ui';
-import { PlusIcon, XIcon } from 'lucide-react-native';
+import { CheckIcon, PlusIcon, XIcon } from 'lucide-react-native';
 import { useState } from 'react';
 import { Pressable, View } from 'react-native';
 
 import { SmallButton } from './SmallButton';
-import { addWordToPrefs, type WordPrefs } from './words';
+import { addWordToPrefs, toggleDomainInPrefs, type WordPrefs } from './words';
 
 // 내 단어 칸(설정과 모델 안). 받아쓰기가 이름이나 줄임말을 잘 알아듣게 미리 알려 줘요. (담당: B)
 // 자동으로 모은 단어는 x로 빼고, 빠진 단어는 다시 넣을 수 있어요. 직접 더한 단어는 x로 지워요.
@@ -57,13 +58,50 @@ export function MyWords({
     if (next !== prefs) onChange(next);
   };
 
+  const activeDomains = prefs.domains ?? [];
+
   return (
     <View className="gap-3 border-t border-border pt-3">
-      <View className="gap-0.5">
+      <View className="gap-1.5">
+        <Text className="text-[15px] font-semibold text-foreground">전문 분야 용어</Text>
+        <Text className="text-[13px] leading-5 text-muted-foreground">
+          자주 쓰는 분야를 골라 두면 해당 분야의 영어 약어와 전문용어를 더 정확하게 알아들어요.
+        </Text>
+        <View className="flex-row flex-wrap gap-2 pt-0.5">
+          {DOMAIN_GLOSSARIES.map((g) => {
+            const active = activeDomains.includes(g.id);
+            return (
+              <Pressable
+                key={g.id}
+                onPress={() => onChange(toggleDomainInPrefs(prefs, g.id))}
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
+                accessibilityLabel={`${g.label} 전문용어 ${active ? '끄기' : '켜기'}`}
+                className={cn(
+                  'h-8 flex-row items-center gap-1.5 rounded-full border px-3',
+                  active ? 'border-primary bg-primary-soft' : 'border-border bg-background',
+                )}
+              >
+                {active ? <Icon as={CheckIcon} size={13} className="text-primary" /> : null}
+                <Text
+                  className={cn(
+                    'text-[13px] font-medium',
+                    active ? 'text-primary-soft-foreground' : 'text-foreground',
+                  )}
+                >
+                  {g.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      </View>
+
+      <View className="gap-0.5 pt-1">
         <Text className="text-[15px] font-semibold text-foreground">내 단어</Text>
         <Text className="text-[13px] leading-5 text-muted-foreground">
-          사람 이름이나 줄임말을 알려 두면 더 잘 알아들어요. 사람 카드, 해시태그, 문서 제목에서도
-          자동으로 모아요.
+          사람 이름이나 전문용어를 알려 두면 더 잘 알아들어요. 쿠버=Kubernetes처럼 적으면 한글
+          발음을 영어 철자로 바로 바꿔 줘요.
         </Text>
       </View>
       <View className="flex-row items-center gap-2">
@@ -71,7 +109,7 @@ export function MyWords({
           className="flex-1"
           value={input}
           onChangeText={setInput}
-          placeholder="예: 오르카짱, 서현"
+          placeholder="예: 오르카짱, 쿠버=Kubernetes"
           returnKeyType="done"
           onSubmitEditing={add}
           accessibilityLabel="내 단어 더하기"
