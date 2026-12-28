@@ -55,10 +55,16 @@ const PREVIEW_EVERY_MS = 2000;
 const FAST_PREVIEW_EVERY_MS = 800;
 
 /** SenseVoice는 30초 패딩 없이 들어온 만큼만 계산해서 더 짧은 조각으로 바로 확정해요. */
-const chunkerOptionsFor = (model: SttModel): ChunkerOptions | undefined =>
-  model.engine === 'sensevoice'
-    ? { minSeconds: 8, earlyMinSeconds: 3, longPauseSeconds: 0.8 }
-    : undefined;
+const chunkerOptionsFor = (model: SttModel): ChunkerOptions | undefined => {
+  if (model.engine === 'sensevoice') {
+    return { minSeconds: 8, earlyMinSeconds: 3, longPauseSeconds: 0.8 };
+  }
+  // 데스크탑 Whisper(GPU 가속)는 문맥을 충분히 주면서도 5~10초 단위로 빠르게 결과를 보여 줘요.
+  if (isDesktopSttAvailable()) {
+    return { minSeconds: 10, earlyMinSeconds: 5, longPauseSeconds: 0.9 };
+  }
+  return undefined;
+};
 
 /**
  * 저장된 녹음을 오프라인으로 다시 받아쓸 때의 조각 설정이에요.

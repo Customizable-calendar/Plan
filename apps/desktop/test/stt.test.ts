@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   listDesktopModels,
+  parseWhisperSegments,
   pcm16ToFloat32,
   splitPcmBytes,
   stripSenseVoiceTags,
@@ -39,13 +40,34 @@ describe('desktop stt helpers', () => {
     expect(parts[0]!.length + parts[1]!.length).toBe(fortySeconds.length);
   });
 
-  it('모델 파일이 없으면 downloaded=false, partial=null을 돌려줘요', () => {
+  it('모델 파일이 없으면 모든 데스크탑 모델이 downloaded=false예요', () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'noteapp-stt-test-'));
     try {
       const list = listDesktopModels(tmp);
-      expect(list).toEqual([{ id: 'sensevoice', downloaded: false, partial: null }]);
+      expect(list.map((m) => m.id)).toEqual([
+        'large-v3-turbo',
+        'large-v3',
+        'turbo-ko',
+        'sensevoice',
+      ]);
+      expect(list.every((m) => !m.downloaded && m.partial === null)).toBe(true);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  it('whisper-node-addon 출력 타임스탬프를 10ms 단위 세그먼트로 변환해요', () => {
+    const segs = parseWhisperSegments(
+      [
+        ['00:00:00.500', '00:00:03.200', ' Kubernetes 배포가 완료됐어요. '],
+        ['00:00:03.500', '00:00:05.000', '30% 빨라졌습니다.'],
+      ],
+      320_000, // 10초 오프셋 (1000 * 10ms)
+      160_000,
+    );
+    expect(segs).toEqual([
+      { text: 'Kubernetes 배포가 완료됐어요.', t0: 1050, t1: 1320 },
+      { text: '30% 빨라졌습니다.', t0: 1350, t1: 1500 },
+    ]);
   });
 });

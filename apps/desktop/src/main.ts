@@ -148,7 +148,13 @@ function setupMediaAndStt(): void {
     'stt:transcribePcm',
     (
       _event,
-      input: { modelId: string; pcm: Uint8Array; sampleRate?: number; language?: 'ko' | 'auto' },
+      input: {
+        modelId: string;
+        pcm: Uint8Array;
+        sampleRate?: number;
+        language?: 'ko' | 'auto';
+        prompt?: string;
+      },
     ) =>
       transcribeDesktopPcm(userData, {
         ...input,

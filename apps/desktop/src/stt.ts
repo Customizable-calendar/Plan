@@ -13,7 +13,8 @@ export interface DesktopModelFile {
 }
 
 export interface DesktopModelSpec {
-  id: 'sensevoice';
+  id: 'large-v3-turbo' | 'large-v3' | 'turbo-ko' | 'sensevoice';
+  engine: 'whisper' | 'sensevoice';
   dir: string;
   files: readonly DesktopModelFile[];
 }
@@ -29,6 +30,7 @@ export interface DesktopTranscribeInput {
   pcm: Uint8Array;
   sampleRate?: number;
   language?: 'ko' | 'auto';
+  prompt?: string;
 }
 
 export interface DesktopTranscribeResult {
@@ -38,10 +40,50 @@ export interface DesktopTranscribeResult {
 
 const SENSE_VOICE_URL =
   'https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/';
+const WHISPER_URL = 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/';
+const WHISPER_TURBO_KO_URL =
+  'https://huggingface.co/JoaoZaokk/whisper-large-v3-turbo-korean-ggml/resolve/c4f74b15c9d4e7889871c5450327b5fd1f13f059/';
 
 export const DESKTOP_MODELS: readonly DesktopModelSpec[] = [
   {
+    id: 'large-v3-turbo',
+    engine: 'whisper',
+    dir: 'whisper',
+    files: [
+      {
+        name: 'ggml-large-v3-turbo-q8_0.bin',
+        url: `${WHISPER_URL}ggml-large-v3-turbo-q8_0.bin`,
+        bytes: 874_188_075,
+      },
+    ],
+  },
+  {
+    id: 'large-v3',
+    engine: 'whisper',
+    dir: 'whisper',
+    files: [
+      {
+        name: 'ggml-large-v3-q5_0.bin',
+        url: `${WHISPER_URL}ggml-large-v3-q5_0.bin`,
+        bytes: 1_081_140_203,
+      },
+    ],
+  },
+  {
+    id: 'turbo-ko',
+    engine: 'whisper',
+    dir: 'whisper',
+    files: [
+      {
+        name: 'ggml-whisper-large-v3-turbo-korean-q5_0.bin',
+        url: `${WHISPER_TURBO_KO_URL}ggml-whisper-large-v3-turbo-korean-q5_0.bin`,
+        bytes: 574_041_195,
+      },
+    ],
+  },
+  {
     id: 'sensevoice',
+    engine: 'sensevoice',
     dir: 'sense-voice-int8',
     files: [
       { name: 'model.int8.onnx', url: `${SENSE_VOICE_URL}model.int8.onnx`, bytes: 239_233_841 },
@@ -231,13 +273,116 @@ interface SherpaModule {
   };
 }
 
+interface WhisperAddonModule {
+  transcribe(options: Record<string, unknown>): Promise<{
+    transcription?: (string[] | string)[];
+  }>;
+}
+
 let cached: { key: string; recognizer: Promise<SherpaRecognizer> } | null = null;
+let whisperUseGpu = true;
 let decodeQueue: Promise<unknown> = Promise.resolve();
 
 function loadSherpa(): SherpaModule {
   // 네이티브 애드온은 실제 받아쓰기를 돌릴 때 불러와요.
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   return require('sherpa-onnx-node') as SherpaModule;
+}
+
+function loadWhisperAddon(): WhisperAddonModule {
+  // Vulkan GPU / OpenBLAS CPU 가속 whisper.cpp 애드온
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  return require('@kutalia/whisper-node-addon') as WhisperAddonModule;
+}
+
+/** "00:01:02.340" 또는 "00:01:02,340" 시각 문자열을 10ms 단위로 바꿔요. */
+function parseTimestamp10ms(raw: string): number | null {
+  const m = /(\d{2}):(\d{2}):(\d{2})[.,](\d{3})/.exec(raw);
+  if (!m) return null;
+  const ms = Number(m[1]) * 3_600_000 + Number(m[2]) * 60_000 + Number(m[3]) * 1000 + Number(m[4]);
+  return Math.round(ms / 10);
+}
+
+/** whisper-node-addon 출력([start, end, text][] 또는 string[])을 engine.ts 세그먼트 모양으로 변환해요. */
+export function parseWhisperSegments(
+  rows: readonly (readonly string[] | string)[] | undefined,
+  offsetBytes: number,
+  partBytes: number,
+): DesktopTranscribeResult['segments'] {
+  const base10ms = Math.round(offsetBytes / 32 / 10);
+  const end10ms = Math.round((offsetBytes + partBytes) / 32 / 10);
+  const out: DesktopTranscribeResult['segments'] = [];
+
+  for (const row of rows ?? []) {
+    if (typeof row === 'string') {
+      const text = row.trim();
+      if (text) out.push({ text, t0: base10ms, t1: end10ms });
+      continue;
+    }
+    if (row.length >= 3) {
+      const text = String(row[2] ?? '').trim();
+      if (!text) continue;
+      const startRel = parseTimestamp10ms(String(row[0] ?? ''));
+      const endRel = parseTimestamp10ms(String(row[1] ?? ''));
+      const t0 = startRel !== null ? base10ms + startRel : base10ms;
+      const t1 = endRel !== null ? Math.max(t0, base10ms + endRel) : end10ms;
+      out.push({ text, t0, t1 });
+    } else if (row.length > 0) {
+      const text = String(row[row.length - 1] ?? '').trim();
+      if (text) out.push({ text, t0: base10ms, t1: end10ms });
+    }
+  }
+  return out;
+}
+
+async function decodeWithWhisper(
+  modelPath: string,
+  pcm: Uint8Array,
+  language: 'ko' | 'auto',
+  prompt?: string,
+): Promise<DesktopTranscribeResult> {
+  if (!fs.existsSync(modelPath)) {
+    throw new Error('먼저 데스크탑 음성 인식 모델을 받아 주세요.');
+  }
+  const addon = loadWhisperAddon();
+  const nThreads = Math.min(8, Math.max(2, os.cpus().length - 1));
+  const segments: DesktopTranscribeResult['segments'] = [];
+  let at = 0;
+
+  for (const part of splitPcmBytes(pcm, MAX_CHUNK_SECONDS)) {
+    const samples = pcm16ToFloat32(part);
+    const runAttempt = (useGpu: boolean) =>
+      addon.transcribe({
+        model: modelPath,
+        pcmf32: samples,
+        language: language === 'auto' ? 'auto' : 'ko',
+        translate: false,
+        use_gpu: useGpu,
+        flash_attn: useGpu,
+        no_prints: true,
+        no_timestamps: false,
+        n_threads: nThreads,
+        ...(prompt?.trim() ? { prompt: prompt.trim() } : {}),
+      });
+
+    let res: { transcription?: (string[] | string)[] };
+    try {
+      res = await runAttempt(whisperUseGpu);
+    } catch (err) {
+      if (!whisperUseGpu) throw err;
+      // Vulkan GPU가 없는 PC에서는 자동으로 CPU(OpenBLAS) 모드로 내려가 이어서 처리해요.
+      whisperUseGpu = false;
+      res = await runAttempt(false);
+    }
+
+    segments.push(...parseWhisperSegments(res.transcription, at, part.byteLength));
+    at += part.byteLength;
+  }
+
+  return {
+    result: segments.map((s) => s.text).join(' '),
+    segments,
+  };
 }
 
 function getRecognizer(
@@ -304,6 +449,10 @@ export function transcribeDesktopPcm(
 
   const run = decodeQueue.then(async (): Promise<DesktopTranscribeResult> => {
     if (input.pcm.byteLength < 2) return { result: '', segments: [] };
+    if (spec.engine === 'whisper') {
+      const modelPath = path.join(modelDir(baseDir, spec), spec.files[0]!.name);
+      return decodeWithWhisper(modelPath, input.pcm, language, input.prompt);
+    }
     const recognizer = await getRecognizer(baseDir, spec, language);
     const segments: DesktopTranscribeResult['segments'] = [];
     let at = 0;

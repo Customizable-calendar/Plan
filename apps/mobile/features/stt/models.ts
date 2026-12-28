@@ -11,7 +11,7 @@ import { SttError } from './errors';
 // - whisper-large-v3-turbo 한국어 파인튜닝(whisper.cpp ggml q5_0, Apache-2.0): 한국어 정확도 우선.
 // - whisper base(whisper.cpp ggml, MIT): 가벼워요. 오래된 폰에서 빠르게 받아쓸 때 써요.
 // 예전에 있던 whisper small, Qwen3-ASR, BuzzASR 파일은 RETIRED로 지워서 공간을 돌려줘요.
-export type SttModelId = 'sensevoice' | 'turbo-ko' | 'base';
+export type SttModelId = 'sensevoice' | 'turbo-ko' | 'base' | 'large-v3-turbo' | 'large-v3';
 
 /** 받을 파일 하나 */
 export interface ModelFile {
@@ -31,6 +31,8 @@ export interface ModelPack {
 export interface SttModel extends ModelPack {
   id: SttModelId;
   engine: 'whisper' | 'sensevoice';
+  /** 데스크탑(PC) 전용 대용량 고성능 모델 */
+  desktopOnly?: boolean;
 }
 
 const WHISPER_URL = 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/';
@@ -41,6 +43,36 @@ const SENSE_VOICE_URL =
   'https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/';
 
 export const MODELS: SttModel[] = [
+  {
+    id: 'large-v3-turbo',
+    engine: 'whisper',
+    desktopOnly: true,
+    label: '고성능 추천 (Whisper Large v3 Turbo Q8, PC)',
+    note: '한영 혼용, 전문용어, 숫자 정확도 우수, GPU 가속, 874MB',
+    dir: 'whisper',
+    files: [
+      {
+        name: 'ggml-large-v3-turbo-q8_0.bin',
+        url: `${WHISPER_URL}ggml-large-v3-turbo-q8_0.bin`,
+        bytes: 874_188_075,
+      },
+    ],
+  },
+  {
+    id: 'large-v3',
+    engine: 'whisper',
+    desktopOnly: true,
+    label: '최고 정밀 (Whisper Large v3, PC)',
+    note: '15억 파라미터 풀모델, 전문용어, 긴 회의 최상 정확도, GPU 가속, 1.08GB',
+    dir: 'whisper',
+    files: [
+      {
+        name: 'ggml-large-v3-q5_0.bin',
+        url: `${WHISPER_URL}ggml-large-v3-q5_0.bin`,
+        bytes: 1_081_140_203,
+      },
+    ],
+  },
   {
     id: 'sensevoice',
     engine: 'sensevoice',

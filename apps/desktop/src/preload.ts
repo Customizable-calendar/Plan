@@ -15,6 +15,7 @@ contextBridge.exposeInMainWorld('noteappDesktop', {
       pcm: Uint8Array;
       sampleRate?: number;
       language?: 'ko' | 'auto';
+      prompt?: string;
     }) => ipcRenderer.invoke('stt:transcribePcm', input),
     release: () => ipcRenderer.invoke('stt:release'),
     onDownloadProgress: (listener: (event: { modelId: string; ratio: number }) => void) => {

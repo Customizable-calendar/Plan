@@ -24,11 +24,22 @@ export interface ModelRow {
   partial: number | null;
 }
 
+const DESKTOP_MODEL_ORDER: readonly SttModelId[] = [
+  'large-v3-turbo',
+  'large-v3',
+  'turbo-ko',
+  'sensevoice',
+];
+
 // Expo Go에서도 파일은 볼 수 있지만, 받아도 못 쓰니 목록만 보여 줘요.
-// SenseVoice는 sherpa-onnx가 든 APK나 Electron 데스크탑에서 보여요.
+// 데스크탑은 GPU 가속 고성능 Whisper(Large v3 Turbo Q8, Large v3, Turbo 한국어)와 SenseVoice를 모두 지원해요.
 const usable = () => {
-  if (isDesktopSttAvailable()) return MODELS.filter((m) => m.id === 'sensevoice');
-  return MODELS.filter((m) => m.engine === 'whisper' || hasSherpa());
+  if (isDesktopSttAvailable()) {
+    return DESKTOP_MODEL_ORDER.map((id) => MODELS.find((m) => m.id === id)).filter(
+      (m): m is SttModel => Boolean(m),
+    );
+  }
+  return MODELS.filter((m) => !m.desktopOnly && (m.engine === 'whisper' || hasSherpa()));
 };
 
 const scan = (): ModelRow[] =>

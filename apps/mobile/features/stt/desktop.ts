@@ -23,6 +23,7 @@ export interface DesktopSttBridge {
     pcm: Uint8Array;
     sampleRate?: number;
     language?: 'ko' | 'auto';
+    prompt?: string;
   }): Promise<{
     result: string;
     segments: { text: string; t0: number; t1: number }[];
@@ -250,7 +251,7 @@ export function openDesktopContext(modelId: string, language: 'ko' | 'auto') {
   const bridge = desktopSttBridge();
   if (!bridge) throw new SttError('데스크탑 음성 인식 모듈을 찾지 못했어요.');
   return {
-    transcribeData(pcm: ArrayBuffer) {
+    transcribeData(pcm: ArrayBuffer, options?: { prompt?: string }) {
       let aborted = false;
       const promise = bridge
         .transcribePcm({
@@ -258,6 +259,7 @@ export function openDesktopContext(modelId: string, language: 'ko' | 'auto') {
           pcm: new Uint8Array(pcm),
           sampleRate: TARGET_SAMPLE_RATE,
           language,
+          ...(options?.prompt ? { prompt: options.prompt } : {}),
         })
         .then((res) =>
           aborted
