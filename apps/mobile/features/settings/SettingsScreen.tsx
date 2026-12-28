@@ -8,6 +8,7 @@ import { setDevDummyMode, setDevModeEnabled, useDevDummyMode, useDevMode } from 
 import { useThemeColors } from '@/lib/theme';
 
 import { AccountSection } from './AccountSection';
+import { QuickLaunchSection } from './QuickLaunchSection';
 
 const DEV_SHORTCUTS: {
   label: string;
@@ -122,6 +123,7 @@ export function SettingsScreen() {
       contentContainerStyle={{ paddingBottom: insets.bottom + 20 }}
     >
       <AccountSection />
+      <QuickLaunchSection />
       <DeveloperModeSection />
       <ComingSoon
         variant="section"

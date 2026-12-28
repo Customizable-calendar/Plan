@@ -21,11 +21,20 @@ interface SttNativeModule {
   requestSystemAudio?(): Promise<boolean>;
   startSystemAudio?(withMic: boolean): void;
   stopSystemAudio?(): void;
+  // 아래는 플로팅 녹음 아이콘·측면 버튼 빠른 실행을 넣은 APK부터 있어요.
+  canDrawOverlay?(): boolean;
+  requestOverlayPermission?(): void;
+  setKeepAliveOverlay?(enabled: boolean): void;
+  isQuickLauncherEnabled?(target: QuickLaunchTarget): boolean;
+  setQuickLauncherEnabled?(target: QuickLaunchTarget, enabled: boolean): boolean;
+  openSideButtonSettings?(): void;
   addListener?(
     event: 'onKeepAliveAction' | 'onSystemAudio' | 'onSystemAudioError',
     listener: (e: { action?: KeepAliveAction; data?: string; message?: string }) => void,
   ): Subscription;
 }
+
+export type QuickLaunchTarget = 'memo' | 'record';
 
 const native = requireOptionalNativeModule<SttNativeModule>('SttNative');
 
@@ -121,6 +130,66 @@ export function stopKeepAlive(): void {
     native?.stopKeepAlive();
   } catch {
     // 이미 꺼졌어요.
+  }
+}
+
+/** 녹음 중 다른 앱 위 플로팅 아이콘 기능을 지원하는 APK인지(Android) */
+export const hasOverlaySupport = () => typeof native?.canDrawOverlay === 'function';
+
+/** "다른 앱 위에 표시" 권한이 허용되어 있는지 */
+export function canDrawOverlay(): boolean {
+  try {
+    return native?.canDrawOverlay?.() === true;
+  } catch {
+    return false;
+  }
+}
+
+/** Android "다른 앱 위에 표시" 권한 설정 화면을 열어요. */
+export function requestOverlayPermission(): void {
+  try {
+    native?.requestOverlayPermission?.();
+  } catch {
+    // 열 수 없는 환경이면 무시해요.
+  }
+}
+
+/** 녹음 중 플로팅 아이콘 표시 여부를 네이티브 서비스에 전달해요. */
+export function setKeepAliveOverlay(enabled: boolean): void {
+  try {
+    native?.setKeepAliveOverlay?.(enabled);
+  } catch {
+    // 예전 APK면 무시해요.
+  }
+}
+
+/** 갤럭시 측면 버튼 두 번 누르기용 전용 아이콘 기능을 지원하는 APK인지(Android) */
+export const hasQuickLaunchSupport = () => typeof native?.isQuickLauncherEnabled === 'function';
+
+/** 막쓰기 / 바로 녹음 전용 런처 아이콘이 켜져 있는지 */
+export function isQuickLauncherEnabled(target: QuickLaunchTarget): boolean {
+  try {
+    return native?.isQuickLauncherEnabled?.(target) === true;
+  } catch {
+    return false;
+  }
+}
+
+/** 막쓰기 / 바로 녹음 전용 런처 아이콘을 켜거나 꺼요. */
+export function setQuickLauncherEnabled(target: QuickLaunchTarget, enabled: boolean): boolean {
+  try {
+    return native?.setQuickLauncherEnabled?.(target, enabled) === true;
+  } catch {
+    return false;
+  }
+}
+
+/** 기기 측면 버튼 또는 어시스턴트 설정 화면을 열어요. */
+export function openSideButtonSettings(): void {
+  try {
+    native?.openSideButtonSettings?.();
+  } catch {
+    // 열 수 없는 환경이면 무시해요.
   }
 }
 
