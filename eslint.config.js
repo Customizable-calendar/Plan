@@ -9,6 +9,7 @@ module.exports = defineConfig([
       '**/node_modules/**',
       '**/.expo/**',
       '**/dist/**',
+      '**/release/**',
       '**/expo-env.d.ts',
       // Edge Functions는 Deno로 돌아가서 따로 검사해요.
       'supabase/functions/**',

@@ -1,0 +1,19 @@
+appId: com.customizablecalendar.noteapp
+productName: noteApp
+directories:
+  output: release
+files:
+  - dist/**/*
+  - package.json
+extraResources:
+  - from: ../mobile/dist
+    to: web-dist
+win:
+  icon: ../mobile/assets/images/icon.png
+  target:
+    - nsis
+    - portable
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true

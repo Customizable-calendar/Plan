@@ -2,5 +2,6 @@ node_modules
 pnpm-lock.yaml
 .expo
 dist
+apps/desktop/release
 supabase/.temp
 packages/shared/src/db/database.types.ts
