@@ -24,7 +24,7 @@ const WAYS: { way: NewSessionWay; label: string; icon: SymbolViewProps['name'] }
   },
   {
     way: 'markdown',
-    label: '.md 불러오기',
+    label: '.md, .txt 불러오기',
     icon: { ios: 'square.and.arrow.down', android: 'upload_file', web: 'upload_file' },
   },
 ];

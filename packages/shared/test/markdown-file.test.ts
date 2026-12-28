@@ -6,8 +6,11 @@ import {
   isSupportedMarkdownFile,
   MAX_DOCUMENT_TITLE_LENGTH,
   parseMarkdownFile,
+  sanitizeExportFilename,
   sanitizeMarkdownFilename,
   serializeMarkdownDocument,
+  serializePlainTextDocument,
+  uniqueExportFilename,
   uniqueMarkdownFilename,
 } from '../src';
 
@@ -152,5 +155,53 @@ describe('serializeMarkdownDocument & parseMarkdownFile', () => {
     const parsedEmpty = parseMarkdownFile(emptyFm);
     expect(parsedEmpty.title).toBe('제목만');
     expect(parsedEmpty.body).toBe('내용');
+  });
+});
+
+describe('sanitizeExportFilename & uniqueExportFilename', () => {
+  it('확장자별(.md, .txt, .srt)로 안전한 파일 이름과 중복 번호를 만든다', () => {
+    expect(sanitizeExportFilename('회의록: 12/28.txt', 'txt')).toBe('회의록 12 28.txt');
+    expect(sanitizeExportFilename('녹음 정리.srt', 'srt')).toBe('녹음 정리.srt');
+    expect(sanitizeExportFilename('CON', 'txt')).toBe('_CON.txt');
+
+    const used = new Set<string>();
+    expect(uniqueExportFilename('메모', 'txt', used)).toBe('메모.txt');
+    expect(uniqueExportFilename('메모', 'txt', used)).toBe('메모 (2).txt');
+  });
+});
+
+describe('serializePlainTextDocument', () => {
+  it('마크다운 기호를 걷어내고 제목과 읽기 편한 본문만 .txt로 만든다', () => {
+    const txt = serializePlainTextDocument({
+      title: '주간 회의',
+      body: [
+        '# 주간 회의',
+        '',
+        '## 안건',
+        '- [ ] **일정** 확인',
+        '- [x] `초안` 공유',
+        '> 참고: [공식 문서](https://example.com)',
+        '![현장 사진](file:1234)',
+      ].join('\n'),
+    });
+    expect(txt).toBe(
+      [
+        '주간 회의',
+        '',
+        '안건',
+        '[ ] 일정 확인',
+        '[x] 초안 공유',
+        '참고: 공식 문서 (https://example.com)',
+        '[사진: 현장 사진]',
+        '',
+      ].join('\n'),
+    );
+  });
+
+  it('내보낸 .txt를 다시 가져와도 제목과 본문이 유지된다', () => {
+    const txt = serializePlainTextDocument({ title: '짧은 메모', body: '오늘 할 일 정리' });
+    const parsed = parseMarkdownFile(txt, '짧은 메모.txt');
+    expect(parsed.title).toBe('짧은 메모');
+    expect(parsed.body).toBe('짧은 메모\n\n오늘 할 일 정리');
   });
 });
