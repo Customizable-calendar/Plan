@@ -248,3 +248,67 @@ jobs:
             echo "### 📦 고정 stage APK 링크가 갱신됐어요"
             echo "https://github.com/$REPO/releases/download/stage-latest/noteapp-stage.apk"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # Windows PC 배포판(설치형 Setup + 무설치 Portable .exe)을 빌드해 고정 링크(stage-latest)에 올려요.
+  # 모바일·웹 배포와 병렬로 돌아서 서로 영향을 주지 않아요.
+  publish-desktop-win:
+    needs: [ready, supabase]
+    if: always() && needs.supabase.result != 'failure'
+    continue-on-error: true
+    runs-on: windows-latest
+    environment: stage
+    permissions:
+      contents: write
+    env:
+      EXPO_PUBLIC_SUPABASE_URL: ${{ vars.EXPO_PUBLIC_SUPABASE_URL }}
+      EXPO_PUBLIC_SUPABASE_KEY: ${{ vars.EXPO_PUBLIC_SUPABASE_KEY }}
+      EXPO_PUBLIC_STORAGE_PROVIDER: supabase
+      EXPO_PUBLIC_DATA_SOURCE: ${{ vars.EXPO_PUBLIC_DATA_SOURCE || 'fixtures' }}
+      EXPO_PUBLIC_SUPABASE_FEATURES: ${{ vars.EXPO_PUBLIC_SUPABASE_FEATURES }}
+      EXPO_PUBLIC_TEST_BUILD: 'true'
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Windows PC 설치·포터블 실행 파일 빌드
+        run: pnpm --filter desktop dist:win
+      - name: Windows PC 배포판을 GitHub Release(stage-latest)에 올리기
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = Get-ChildItem 'apps/desktop/release/noteApp-setup-*.exe' | Select-Object -First 1
+          $portable = Get-ChildItem 'apps/desktop/release/noteApp-portable-*.exe' | Select-Object -First 1
+          if (-not $setup -or -not $portable) {
+            throw 'Windows 배포 .exe 파일을 찾지 못했어요.'
+          }
+
+          Copy-Item $setup.FullName 'apps/desktop/release/noteApp-stage-setup.exe' -Force
+          Copy-Item $portable.FullName 'apps/desktop/release/noteApp-stage-portable.exe' -Force
+
+          gh release view stage-latest -R $env:REPO *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create stage-latest -R $env:REPO `
+              --title 'Stage 최신 배포판' `
+              --notes '항상 최신 stage Android APK와 Windows PC 배포판을 바로 받을 수 있는 고정 릴리스예요.' `
+              --prerelease `
+              apps/desktop/release/noteApp-stage-setup.exe `
+              apps/desktop/release/noteApp-stage-portable.exe
+          } else {
+            gh release upload stage-latest -R $env:REPO --clobber `
+              apps/desktop/release/noteApp-stage-setup.exe `
+              apps/desktop/release/noteApp-stage-portable.exe
+          }
+
+          @(
+            '### 💻 Windows PC 배포판이 갱신됐어요'
+            "- 설치형 (Setup): https://github.com/$($env:REPO)/releases/download/stage-latest/noteApp-stage-setup.exe"
+            "- 무설치형 (Portable): https://github.com/$($env:REPO)/releases/download/stage-latest/noteApp-stage-portable.exe"
+          ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8

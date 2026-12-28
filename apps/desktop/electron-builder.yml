@@ -20,3 +20,7 @@ nsis:
   oneClick: false
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
+  createStartMenuShortcut: true
+  artifactName: noteApp-setup-${version}.${ext}
+portable:
+  artifactName: noteApp-portable-${version}.${ext}
