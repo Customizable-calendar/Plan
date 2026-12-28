@@ -15,6 +15,7 @@ import {
   APP_ORIGIN,
   APP_SCHEME,
   isSafeExternalUrl,
+  isSameAppOrigin,
   mimeTypeFor,
   resolveStaticAsset,
 } from './paths.js';
@@ -97,18 +98,22 @@ function setupMediaAndStt(): void {
   const origin = allowedOrigin();
   const userData = app.getPath('userData');
 
-  // 앱 자체 출처의 마이크·시스템 소리 캡처 요청을 허용해요.
+  // 앱 자체 출처의 마이크·시스템 소리 권한 확인과 요청을 모두 허용해요.
+  // (커스텀 스킴 app://noteapp은 URL.origin이 "null"이라 isSameAppOrigin으로 비교해요.)
+  session.defaultSession.setPermissionCheckHandler((webContents, permission, requestingOrigin) => {
+    const allowed = permission === 'media' || permission === 'display-capture';
+    if (!allowed) return false;
+    const url = webContents?.getURL() || requestingOrigin;
+    return isSameAppOrigin(url, origin) || isSameAppOrigin(requestingOrigin, origin);
+  });
+
   session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
     const allowed = permission === 'media' || permission === 'display-capture';
     if (!allowed) {
       callback(false);
       return;
     }
-    try {
-      callback(new URL(webContents.getURL()).origin === origin);
-    } catch {
-      callback(false);
-    }
+    callback(isSameAppOrigin(webContents.getURL(), origin));
   });
 
   // Windows 시스템 사운드(WASAPI loopback) 캡처를 getDisplayMedia()로 바로 연결해요.
@@ -239,11 +244,7 @@ function createWindow(webRoot: string): BrowserWindow {
   });
 
   win.webContents.on('will-navigate', (event, url) => {
-    try {
-      if (new URL(url).origin === origin) return;
-    } catch {
-      // 잘못된 URL은 아래에서 차단해요.
-    }
+    if (isSameAppOrigin(url, origin)) return;
     event.preventDefault();
     if (isSafeExternalUrl(url)) {
       void shell.openExternal(url);

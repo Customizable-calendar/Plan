@@ -93,7 +93,8 @@ export async function openDesktopMic(
     throw new SttError('이 환경에서는 마이크를 열 수 없어요.');
   }
 
-  let micStream: MediaStream;
+  let micStream: MediaStream | null = null;
+  let micError: unknown = null;
   try {
     micStream = await navigator.mediaDevices.getUserMedia({
       audio: {
@@ -104,8 +105,13 @@ export async function openDesktopMic(
       },
       video: false,
     });
-  } catch (e) {
-    throw new SttError('마이크 권한을 허용해 주세요. PC에 연결된 마이크도 확인해 주세요.', e);
+  } catch {
+    // 일부 Windows 마이크 드라이버는 세부 제약(channelCount 등)을 거부해 기본 오디오로 한 번 더 시도해요.
+    try {
+      micStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+    } catch (e) {
+      micError = e;
+    }
   }
 
   let systemStream: MediaStream | null = null;
@@ -126,11 +132,32 @@ export async function openDesktopMic(
     }
   }
 
+  // 마이크도 없고 시스템 소리도 못 잡았을 때만 오류를 알려요(마이크 없는 PC에서도 시스템 소리 단독 녹음 가능).
+  if (!micStream && !systemStream) {
+    const name = micError instanceof Error ? micError.name : '';
+    if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+      throw new SttError(
+        'PC에 연결된 마이크를 찾지 못했어요. 마이크를 연결하거나 PC 소리도 같이 녹음을 켜 보세요.',
+        micError,
+      );
+    }
+    if (name === 'NotReadableError' || name === 'TrackStartError') {
+      throw new SttError(
+        '다른 앱이 마이크를 사용 중이어서 열지 못했어요. 다른 녹음·회의 앱을 확인해 주세요.',
+        micError,
+      );
+    }
+    throw new SttError(
+      '마이크 권한을 허용해 주세요. PC에 연결된 마이크도 확인해 주세요.',
+      micError,
+    );
+  }
+
   const AudioCtx =
     window.AudioContext ||
     (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
   if (!AudioCtx) {
-    for (const t of micStream.getTracks()) t.stop();
+    for (const t of micStream?.getTracks() ?? []) t.stop();
     for (const t of systemStream?.getTracks() ?? []) t.stop();
     throw new SttError('오디오 처리기를 열지 못했어요.');
   }
@@ -139,8 +166,11 @@ export async function openDesktopMic(
   const mixer = ctx.createGain();
   mixer.gain.value = 1;
 
-  const micSource = ctx.createMediaStreamSource(micStream);
-  micSource.connect(mixer);
+  let micSource: MediaStreamAudioSourceNode | null = null;
+  if (micStream) {
+    micSource = ctx.createMediaStreamSource(micStream);
+    micSource.connect(mixer);
+  }
 
   let sysSource: MediaStreamAudioSourceNode | null = null;
   if (systemStream) {
@@ -173,7 +203,7 @@ export async function openDesktopMic(
     open = false;
     processor.onaudioprocess = null;
     try {
-      micSource.disconnect();
+      micSource?.disconnect();
       sysSource?.disconnect();
       mixer.disconnect();
       processor.disconnect();
@@ -181,7 +211,7 @@ export async function openDesktopMic(
     } catch {
       // 이미 끊겼어요.
     }
-    for (const t of micStream.getTracks()) t.stop();
+    for (const t of micStream?.getTracks() ?? []) t.stop();
     for (const t of systemStream?.getTracks() ?? []) t.stop();
     await ctx.close().catch(() => {});
   };
