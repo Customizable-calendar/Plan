@@ -90,6 +90,7 @@ import { SmallButton } from './SmallButton';
 import { canFindSpeakers, speakerModelReady } from './speakers';
 import type { Found } from './TranscriptAi';
 import { useDictation } from './useDictation';
+import { confirmDiscard, useLeaveGuard } from './useLeaveGuard';
 import { type ModelRow, useModels } from './useModels';
 import {
   addWordToPrefs,
@@ -614,6 +615,7 @@ function Recorder({
       refineModel,
       denoise: denoiserSupported && denoise,
     });
+  useLeaveGuard(state.phase, { finish: () => void finish(), cancel });
 
   // 녹음 중 북마크와 메모(녹음 시작부터 ms). 새로 녹음하면 비워요.
   const [marks, setMarks] = useState<Mark[]>([]);
@@ -960,7 +962,7 @@ function Recorder({
           onPause={togglePause}
           onBookmark={() => setMarks((m) => [...m, { ms: state.seconds * 1000 }])}
           onMemo={(text) => setMarks((m) => [...m, { ms: state.seconds * 1000, text }])}
-          onCancel={() => void cancel()}
+          onCancel={() => confirmDiscard(state.seconds, () => void cancel())}
           onFinish={() => void finish()}
         />
       ) : null}
