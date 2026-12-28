@@ -1,3 +1,4 @@
+import { isWrongLanguage } from '@noteapp/extractor';
 import { Platform } from 'react-native';
 
 import { SttError } from './errors';
@@ -253,14 +254,19 @@ export function openDesktopContext(modelId: string, language: 'ko' | 'auto') {
   return {
     transcribeData(pcm: ArrayBuffer, options?: { prompt?: string }) {
       let aborted = false;
-      const promise = bridge
-        .transcribePcm({
+      const run = (lang: 'ko' | 'auto') =>
+        bridge.transcribePcm({
           modelId,
           pcm: new Uint8Array(pcm),
           sampleRate: TARGET_SAMPLE_RATE,
-          language,
+          language: lang,
           ...(options?.prompt ? { prompt: options.prompt } : {}),
-        })
+        });
+      const promise = run(language)
+        // 언어 자동(영어 섞어 말하기)에서 한국어를 중국어·일본어 등으로 잘못 알아들으면 한국어로 다시 받아써요.
+        .then((res) =>
+          language === 'auto' && !aborted && isWrongLanguage(res.result) ? run('ko') : res,
+        )
         .then((res) =>
           aborted
             ? { result: '', segments: [], isAborted: true }

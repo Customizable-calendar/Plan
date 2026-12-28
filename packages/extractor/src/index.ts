@@ -10,6 +10,7 @@ export type { Assumption, ParsedEvent, ParseOptions, Recurrence, Span, Segment }
 export { cardHints, splitPieces } from './extract';
 export { markSpokenBreaks, punctuateSpoken, tidySpokenTitle } from './spoken';
 export { realTimeFactor, scoreTranscript, scoringChars, type TranscriptScore } from './stt-score';
+export { foreignScriptRatio, isWrongLanguage, stripUnreadable } from './stt-script';
 export {
   quickEventFromSpeech,
   tidyQuickSpeech,

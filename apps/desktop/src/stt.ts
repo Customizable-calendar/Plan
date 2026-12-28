@@ -279,7 +279,8 @@ interface WhisperAddonModule {
   }>;
 }
 
-let cached: { key: string; recognizer: Promise<SherpaRecognizer> } | null = null;
+// 언어(ko, auto)마다 따로 열어 둬요. 언어 자동에서 잘못 알아들은 조각을 한국어로 다시 받아쓸 때 다시 열지 않아요.
+const cached = new Map<string, Promise<SherpaRecognizer>>();
 let whisperUseGpu = true;
 let decodeQueue: Promise<unknown> = Promise.resolve();
 
@@ -391,7 +392,8 @@ function getRecognizer(
   language: 'ko' | 'auto',
 ): Promise<SherpaRecognizer> {
   const key = `${spec.id}:${language}`;
-  if (cached?.key === key) return cached.recognizer;
+  const open = cached.get(key);
+  if (open) return open;
 
   const dir = modelDir(baseDir, spec);
   const modelPath = path.join(dir, spec.files[0]!.name);
@@ -416,22 +418,21 @@ function getRecognizer(
     },
   });
 
-  const entry = { key, recognizer };
-  cached = entry;
+  cached.set(key, recognizer);
   recognizer.catch(() => {
-    if (cached === entry) cached = null;
+    if (cached.get(key) === recognizer) cached.delete(key);
   });
   return recognizer;
 }
 
 export function releaseDesktopStt(): void {
-  cached = null;
+  cached.clear();
 }
 
 export function deleteDesktopModel(baseDir: string, modelId: string): void {
   const spec = specFor(modelId);
   cancelDesktopDownload(spec.id);
-  if (cached?.key.startsWith(`${spec.id}:`)) cached = null;
+  for (const key of [...cached.keys()]) if (key.startsWith(`${spec.id}:`)) cached.delete(key);
   const dir = modelDir(baseDir, spec);
   for (const f of spec.files) {
     fs.rmSync(path.join(dir, f.name), { force: true });

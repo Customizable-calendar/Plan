@@ -1,22 +1,28 @@
 // 온디바이스 받아쓰기 조각 이어 붙이기·한국어 후처리·개인 단어 사전 추출. (담당: B)
 // 네이티브 모듈 없이 순수 문자열로 동작해 Vitest로 바로 검증할 수 있어요.
 import { wordsFromEventTitles } from './quick-event';
+import { stripUnreadable } from './stt-script';
 
 /** 자막/음향 표시 잡음([음악], (박수), ♪ 등) */
 const SOUND_TAGS =
   /(?:\[[^\]]{1,16}\]|\((?:음악|박수|웃음|환호|한숨|기침|소음|배경음악)\)|[♪♬♩♫]+)/gu;
 
+/** 한글·영문·숫자가 하나라도 있는지. 다 지우고 부호만 남으면 쓸 말이 없어요. */
+const HAS_WORD = /[0-9A-Za-z가-힣ㄱ-ㆎ]/;
+
 /**
  * SenseVoice·Whisper가 낸 한국어 문장의 사소한 기호·공백 어긋남을 정리해요.
- * 실제 단어와 숫자는 바꾸지 않고, 부호 앞 불필요한 공백과 음향 꼬리표만 깔끔하게 다듬어요.
+ * 실제 단어와 숫자는 바꾸지 않고, 깨진 글자(�)·이모지·다른 언어 글자, 부호 앞 불필요한 공백과
+ * 음향 꼬리표만 다듬어요. 다듬고 나서 쓸 말이 없으면 빈 글이에요.
  */
 export function cleanSpokenKorean(text: string): string {
-  return text
+  const cleaned = stripUnreadable(text)
     .replace(SOUND_TAGS, ' ')
     .replace(/\s+([.,?!%])/g, '$1')
     .replace(/([.,?!])\1{2,}/g, '$1')
     .replace(/\s+/g, ' ')
     .trim();
+  return HAS_WORD.test(cleaned) ? cleaned : '';
 }
 
 const STRIP_PUNCT = /[.,?!~…'"()[\]{}:;·-]/g;
