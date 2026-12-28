@@ -19,6 +19,7 @@ import { Platform, Pressable, View } from 'react-native';
 import { hasDecoder } from '@/modules/stt-native';
 
 import { SPEECH_LEVEL } from './chunker';
+import { isDesktopSttAvailable, pickDesktopAudio } from './desktop';
 import { testMicrophone } from './engine';
 import {
   importAudioFile,
@@ -459,6 +460,40 @@ export function RecordingList({
         </View>
       ))}
     </View>
+  );
+}
+
+/** PC에 있는 음성·동영상 파일을 가져와서 받아써요(데스크톱 앱). 파일은 기기에 따로 남기지 않아요. */
+export function DesktopImportAudio({
+  onImported,
+}: {
+  onImported: (file: { name: string; pcm: Uint8Array }) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  if (!isDesktopSttAvailable()) return null;
+
+  const pick = async () => {
+    setError(null);
+    setBusy(true);
+    try {
+      const file = await pickDesktopAudio();
+      if (file) onImported(file);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <ToolRow
+      icon={FileAudioIcon}
+      label={busy ? '파일을 푸는 중이에요' : '음성 파일 가져와서 받아쓰기'}
+      hint={error ?? '회의·강의 녹음(m4a, mp3, wav, mp4 등)을 골라요. 3시간까지 돼요.'}
+      disabled={busy}
+      onPress={() => void pick()}
+    />
   );
 }
 

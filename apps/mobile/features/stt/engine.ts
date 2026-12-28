@@ -1065,34 +1065,74 @@ const READ_BYTES = 4096;
 /** 밀린 조각이 이만큼이면 파일 읽기를 잠깐 쉬어요(메모리를 조각 몇 개만큼만 써요). */
 const READ_AHEAD = 2;
 
+/** 받아쓸 소리(16kHz 모노 16비트 PCM)를 차례로 읽는 곳. 남긴 녹음 파일이나 메모리예요. */
+interface PcmSource {
+  /** 소리 바이트 수(WAV 머리 빼고) */
+  total: number;
+  open(): { read(bytes: number): Uint8Array; close(): void };
+}
+
+function fileSource(file: Recording['file']): PcmSource {
+  return {
+    total: Math.max(0, file.size - WAV_HEADER_BYTES),
+    open() {
+      const handle = file.open(FileMode.ReadOnly);
+      handle.offset = WAV_HEADER_BYTES;
+      return { read: (bytes) => handle.readBytesSync(bytes), close: () => handle.close() };
+    },
+  };
+}
+
+function memorySource(pcm: Uint8Array): PcmSource {
+  return {
+    total: pcm.length - (pcm.length % 2),
+    open() {
+      let at = 0;
+      return {
+        read(bytes) {
+          const out = pcm.subarray(at, at + bytes);
+          at += out.length;
+          return out;
+        },
+        close() {},
+      };
+    },
+  };
+}
+
 /**
- * 남겨 둔 녹음 원본을 다시 받아쓰는 취소 가능한 작업이에요.
+ * 소리를 처음부터 끝까지 받아쓰는 취소 가능한 작업이에요. prepare가 읽을 곳을 줘요.
  * - Whisper 모델로 28초 이하 짧은 녹음을 처리할 때는 30초 창 하나에 바로 넣어 인코더를 1번만 돌리고
  *   중복 Silero VAD도 건너뛰어 지연 시간을 크게 줄여요.
  * - 긴 녹음은 Whisper 30초 창에 가깝게 묶어(20~24초) 인코더 호출 수를 줄여요.
  */
-export function transcribeRecordingJob(
+function sourceJob(
   model: SttModel,
-  recording: Recording,
-  onProgress?: (ratio: number) => void,
-  options: DictationOptions = {},
+  prepare: (
+    isCancelled: () => boolean,
+  ) => Promise<{ source: PcmSource; cleanup?: () => void } | null>,
+  onProgress: ((ratio: number) => void) | undefined,
+  options: DictationOptions,
+  recordingId?: string,
 ): TranscribeJob {
   ensureAvailable();
   if (!isDownloaded(model)) throw new SttError('먼저 음성 인식 모델을 받아 주세요.');
   let cancelled = false;
   let transcriber: ReturnType<typeof createTranscriber> | null = null;
-  let denoised: DenoisedTemp | null = null;
+  let cleanup: (() => void) | undefined;
+  const runCleanup = () => {
+    cleanup?.();
+    cleanup = undefined;
+  };
 
   const promise = (async (): Promise<SttResult | null> => {
     const release = hold();
     try {
       clearSession();
-      // GTCRN 신경망 잡음 제거가 켜져 있으면 무거운 STT 모델을 띄우기 전에 먼저 돌려 메모리를 아껴요.
-      if (options.denoise) {
-        denoised = await denoiseRecordingToTempFile(recording);
-        if (cancelled) return null;
-      }
-      const sourceFile = denoised?.file ?? recording.file;
+      const prepared = await prepare(() => cancelled);
+      cleanup = prepared?.cleanup;
+      if (!prepared || cancelled) return null;
+      const { source } = prepared;
       const highAccuracy = options.highAccuracy ?? model.id === 'turbo-ko';
       const segments: SttSegment[] = [];
       transcriber = createTranscriber(
@@ -1104,20 +1144,19 @@ export function transcribeRecordingJob(
         highAccuracy,
         options.domains,
       );
-      const total = Math.max(0, sourceFile.size - WAV_HEADER_BYTES);
+      const total = source.total;
       const shortSinglePass =
         model.engine === 'whisper' &&
         total > 0 &&
         total <= SHORT_WHISPER_SECONDS * BYTES_PER_SECOND;
 
       if (shortSinglePass) {
-        const handle = sourceFile.open(FileMode.ReadOnly);
+        const reader = source.open();
         let pcm: Uint8Array;
         try {
-          handle.offset = WAV_HEADER_BYTES;
-          pcm = handle.readBytesSync(total);
+          pcm = reader.read(total);
         } finally {
-          handle.close();
+          reader.close();
         }
         if (cancelled) return null;
         if (rmsOf(pcm) >= SILENT_RMS) {
@@ -1150,22 +1189,21 @@ export function transcribeRecordingJob(
         const report = () => onProgress?.(total === 0 ? 1 : Math.min(0.99, confirmed / total));
         const timer = onProgress ? setInterval(report, 300) : null;
         try {
-          const handle = sourceFile.open(FileMode.ReadOnly);
+          const reader = source.open();
           try {
-            handle.offset = WAV_HEADER_BYTES;
             let read = 0;
             while (read < total && !cancelled) {
               while (transcriber.backlog() >= READ_AHEAD && !cancelled) {
                 await new Promise((r) => setTimeout(r, 200));
               }
               if (cancelled) break;
-              const bytes = handle.readBytesSync(Math.min(READ_BYTES, total - read));
+              const bytes = reader.read(Math.min(READ_BYTES, total - read));
               if (bytes.length === 0) break;
               read += bytes.length;
               chunker.push(bytes);
             }
           } finally {
-            handle.close();
+            reader.close();
           }
           if (!cancelled) {
             chunker.flush();
@@ -1185,7 +1223,7 @@ export function transcribeRecordingJob(
       onProgress?.(1);
       return {
         ...resultOf(segments, Math.round((total / BYTES_PER_SECOND) * 1000)),
-        recordingId: recording.id,
+        ...(recordingId ? { recordingId } : {}),
         modelId: model.id,
       };
     } catch (e) {
@@ -1193,8 +1231,7 @@ export function transcribeRecordingJob(
       if (e instanceof SttError) throw e;
       throw new SttError('녹음 원본을 다시 받아쓰지 못했어요.', e);
     } finally {
-      denoised?.cleanup();
-      denoised = null;
+      runCleanup();
       release();
     }
   })();
@@ -1204,11 +1241,36 @@ export function transcribeRecordingJob(
     async cancel() {
       cancelled = true;
       await transcriber?.cancel().catch(() => {});
-      denoised?.cleanup();
-      denoised = null;
+      runCleanup();
       clearSession();
     },
   };
+}
+
+/** 남겨 둔 녹음 원본을 다시 받아쓰는 취소 가능한 작업이에요. */
+export function transcribeRecordingJob(
+  model: SttModel,
+  recording: Recording,
+  onProgress?: (ratio: number) => void,
+  options: DictationOptions = {},
+): TranscribeJob {
+  return sourceJob(
+    model,
+    async (isCancelled) => {
+      // GTCRN 신경망 잡음 제거가 켜져 있으면 무거운 STT 모델을 띄우기 전에 먼저 돌려 메모리를 아껴요.
+      if (!options.denoise) return { source: fileSource(recording.file) };
+      const denoised: DenoisedTemp | null = await denoiseRecordingToTempFile(recording);
+      const cleanup = () => denoised?.cleanup();
+      if (isCancelled()) {
+        cleanup();
+        return null;
+      }
+      return { source: fileSource(denoised?.file ?? recording.file), cleanup };
+    },
+    onProgress,
+    options,
+    recording.id,
+  );
 }
 
 /**
@@ -1221,6 +1283,22 @@ export async function transcribeRecording(
   options: DictationOptions = {},
 ): Promise<SttResult> {
   const result = await transcribeRecordingJob(model, recording, onProgress, options).promise;
+  if (!result) throw new SttError('받아쓰기를 취소했어요.');
+  return result;
+}
+
+/**
+ * 메모리에 있는 소리(16kHz 모노 16비트 PCM)를 받아써요. 데스크톱에서 가져온 음성 파일처럼
+ * 기기에 녹음 파일로 남기지 않는 소리에 써요. 녹음 원본이 없어서 결과에 recordingId가 없어요.
+ */
+export async function transcribePcm(
+  model: SttModel,
+  pcm: Uint8Array,
+  onProgress?: (ratio: number) => void,
+  options: DictationOptions = {},
+): Promise<SttResult> {
+  const job = sourceJob(model, async () => ({ source: memorySource(pcm) }), onProgress, options);
+  const result = await job.promise;
   if (!result) throw new SttError('받아쓰기를 취소했어요.');
   return result;
 }

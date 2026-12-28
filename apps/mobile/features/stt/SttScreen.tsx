@@ -51,6 +51,7 @@ import {
   AutoPolishToggle,
   AutoSpeakersToggle,
   DenoiseToggle,
+  DesktopImportAudio,
   FloatingOverlayToggle,
   ImportAudio,
   KeepAudioToggle,
@@ -692,15 +693,26 @@ function Recorder({
 
   const domains = useMemo(() => wordPrefs.domains ?? [], [wordPrefs.domains]);
 
-  const { state, start, finish, resume, again, refine, cancelRefine, togglePause, cancel, reset } =
-    useDictation(model, findCards, {
-      words,
-      domains,
-      keepAudio,
-      refineModel,
-      denoise: denoiserSupported && denoise,
-      systemAudio: systemAudioSupported && systemAudio,
-    });
+  const {
+    state,
+    start,
+    finish,
+    resume,
+    again,
+    transcribeFile,
+    refine,
+    cancelRefine,
+    togglePause,
+    cancel,
+    reset,
+  } = useDictation(model, findCards, {
+    words,
+    domains,
+    keepAudio,
+    refineModel,
+    denoise: denoiserSupported && denoise,
+    systemAudio: systemAudioSupported && systemAudio,
+  });
   useLeaveGuard(state.phase, { finish: () => void finish(), cancel });
 
   // 녹음 중 북마크와 메모(녹음 시작부터 ms). 새로 녹음하면 비워요.
@@ -991,6 +1003,17 @@ function Recorder({
             ) : null}
             <View>
               <ImportAudio onImported={(recording) => begin(() => void again(recording))} />
+              <DesktopImportAudio
+                onImported={(file) =>
+                  begin(() => {
+                    // 파일 이름을 노트 제목으로 써요. 바꾸고 싶으면 결과 화면에서 고쳐요.
+                    setSession((prev) =>
+                      prev ? { ...prev, title: file.name || prev.title } : prev,
+                    );
+                    void transcribeFile(file.pcm);
+                  })
+                }
+              />
             </View>
             <NoteList refreshKey={state.phase} onOpen={setOpened} />
             <Fold
