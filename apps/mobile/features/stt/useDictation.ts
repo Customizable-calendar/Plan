@@ -13,6 +13,8 @@ import {
   transcribeRecording,
   transcribeRecordingJob,
 } from './engine';
+import { onKeepAliveAction } from '@/modules/stt-native';
+
 import { SttError } from './errors';
 import type { SttModel } from './models';
 import type { Recording } from './recordings';
@@ -276,6 +278,20 @@ export function useDictation(
     }, 250);
     return () => clearInterval(timer);
   }, [recording, finish]);
+
+  // 녹음 알림의 버튼(잠시 멈춤/이어서, 끝내기, 취소). 앱을 나가 있어도 알림에서 바로 다뤄요.
+  useEffect(() => {
+    if (!recording) return;
+    const sub = onKeepAliveAction((action) => {
+      const d = current.current;
+      if (!d) return;
+      if (action === 'pause') d.pause();
+      else if (action === 'resume') d.resume();
+      else if (action === 'finish') void finish();
+      else if (action === 'cancel') void cancel();
+    });
+    return () => sub.remove();
+  }, [recording, finish, cancel]);
 
   // 녹음하고 받아쓰거나 뒤에서 정밀 보정하는 동안 화면이 꺼지지 않게 해요.
   const busy =

@@ -29,7 +29,13 @@ import { cleanSegment, type PreviewSegment, promptFor, settledCount, UNCLEAR } f
 import { denoiseRecordingToTempFile, type DenoisedTemp } from './denoiser';
 import { openSenseVoice } from './sensevoice';
 import { prepareVad, releaseVad, speechIn } from './vad';
-import { startKeepAlive, stopKeepAlive, updateKeepAlive } from '@/modules/stt-native';
+import {
+  requestSystemAudio,
+  setKeepAliveMode,
+  startKeepAlive,
+  startSystemAudio,
+  stopKeepAlive,
+} from '@/modules/stt-native';
 
 // 기기 안에서 받아써요(whisper.rn = whisper.cpp). 소리는 기기 밖으로 나가지 않아요.
 // 네이티브 모듈이라 Expo Go에는 없어요. 개발 빌드(EAS)에서만 돌아요.
@@ -147,6 +153,8 @@ export interface DictationOptions {
   denoise?: boolean;
   /** 오프라인 정밀 보정 시 Android에서도 beam search를 켤지 */
   highAccuracy?: boolean;
+  /** 폰에서 나는 소리도 같이 녹음할지(마이크와 섞어요, Android 10+, 화면 공유 허락 필요) */
+  systemAudio?: boolean;
 }
 
 export interface TranscribeJob {
@@ -636,6 +644,32 @@ function openMic(onBytes: (bytes: Uint8Array) => void): () => Promise<void> {
 }
 
 /**
+ * 폰 소리와 마이크를 섞어서 넘겨요(modules/stt-native). 중간에 멈추면 마이크만으로 이어 가요.
+ * 녹음 알림이 떠 있고 화면 공유 허락을 받은 뒤에 불러요.
+ */
+function openSystemAudio(onBytes: (bytes: Uint8Array) => void): () => Promise<void> {
+  let closeFallback: (() => Promise<void>) | null = null;
+  let open = true;
+  const stopSystem = startSystemAudio(
+    true,
+    (base64) => {
+      if (open && !closeFallback) onBytes(decodeBase64(base64));
+    },
+    () => {
+      if (!open || closeFallback) return;
+      stopSystem();
+      closeFallback = openMic(onBytes);
+    },
+  );
+  return async () => {
+    if (!open) return;
+    open = false;
+    stopSystem();
+    await closeFallback?.();
+  };
+}
+
+/**
  * 마이크 확인: 녹음하지 않고 소리 크기만 onLevel(0~1)로 계속 알려 줘요. 돌려준 함수로 멈춰요.
  * 받아쓰는 중에는 쓰지 마세요(마이크를 같이 써요).
  */
@@ -658,6 +692,9 @@ export async function startDictation(
   try {
     await askMicrophone();
     await askNotifications();
+    // 폰 소리는 녹음마다 화면 공유 허락을 받아요(Android 규칙).
+    if (options.systemAudio && !(await requestSystemAudio()))
+      throw new SttError('화면 공유를 허락해야 폰 소리를 같이 녹음할 수 있어요.');
   } catch (e) {
     release();
     throw e;
@@ -724,8 +761,11 @@ export async function startDictation(
   }
 
   // 화면이 꺼지거나 앱을 나가도 녹음을 이어 가게 알림을 띄워요(Android 포그라운드 서비스, 새 APK부터).
-  startKeepAlive('받아쓰는 중', '화면이 꺼져도 녹음을 이어 가요. 눌러서 앱으로 돌아가요.');
-  const closeMic = openMic((bytes) => {
+  const recordingText = options.systemAudio
+    ? '폰 소리와 내 목소리를 같이 녹음하고 있어요.'
+    : '화면이 꺼져도 녹음을 이어 가요. 눌러서 앱으로 돌아가요.';
+  startKeepAlive('받아쓰는 중', recordingText);
+  const onBytes = (bytes: Uint8Array) => {
     if (stopped || paused || total >= MAX_SECONDS * BYTES_PER_SECOND) return;
     total += bytes.length;
     level = levelOf(rmsOf(bytes));
@@ -736,14 +776,15 @@ export async function startDictation(
       original = null;
     }
     chunker.push(bytes);
-  });
+  };
+  const closeMic = options.systemAudio ? openSystemAudio(onBytes) : openMic(onBytes);
 
   const stop = async () => {
     if (stopped) return;
     stopped = true;
     level = 0;
     // 녹음은 끝났지만 남은 부분을 받아쓰는 동안에도 앱이 멈추지 않게 알림은 남겨 둬요.
-    updateKeepAlive('받아쓰는 중', '녹음을 끝냈어요. 남은 부분을 받아쓰고 있어요.');
+    setKeepAliveMode('받아쓰는 중', '녹음을 끝냈어요. 남은 부분을 받아쓰고 있어요.', 'busy');
     await closeMic();
   };
 
@@ -793,12 +834,12 @@ export async function startDictation(
     pause() {
       if (stopped || paused) return;
       paused = true;
-      updateKeepAlive('받아쓰기 잠시 멈춤', '앱으로 돌아가서 이어서를 누르면 다시 녹음해요.');
+      setKeepAliveMode('받아쓰기 잠시 멈춤', '이어서를 누르면 다시 녹음해요.', 'paused');
     },
     resume() {
       if (stopped || !paused) return;
       paused = false;
-      updateKeepAlive('받아쓰는 중', '화면이 꺼져도 녹음을 이어 가요. 눌러서 앱으로 돌아가요.');
+      setKeepAliveMode('받아쓰는 중', recordingText, 'recording');
     },
     paused: () => paused,
     async cancel() {

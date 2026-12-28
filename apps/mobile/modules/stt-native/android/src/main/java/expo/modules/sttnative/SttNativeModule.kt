@@ -1,16 +1,21 @@
 package expo.modules.sttnative
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
+import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
+import android.util.Base64
 import androidx.core.content.ContextCompat
+import expo.modules.kotlin.Promise
 import expo.modules.kotlin.exception.CodedException
 import expo.modules.kotlin.exception.Exceptions
+import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import java.io.BufferedOutputStream
@@ -24,13 +29,34 @@ import java.nio.ByteOrder
  * 받아쓰기(B) 네이티브 도우미 (Android).
  * - startKeepAlive / updateKeepAlive / stopKeepAlive: 녹음하는 동안 포그라운드 서비스(SttRecordingService)
  * - decodeToWav: 음성·동영상 파일(m4a, mp3, aac, ogg, mp4 등)을 16kHz 모노 16비트 WAV로 바꿔요(OS 디코더)
+ * - 알림 버튼: onKeepAliveAction 이벤트("pause" | "resume" | "finish" | "cancel")
+ * - 폰 소리 녹음: requestSystemAudio(화면 공유 허락) → startSystemAudio → onSystemAudio 이벤트(base64 PCM)
  */
 class SttNativeModule : Module() {
   private val context: Context
     get() = appContext.reactContext ?: throw Exceptions.ReactContextLost()
 
+  /** 화면 공유 허락 창을 띄우고 답을 기다리는 중 */
+  private var projectionPromise: Promise? = null
+
   override fun definition() = ModuleDefinition {
     Name("SttNative")
+
+    Events("onKeepAliveAction", "onSystemAudio", "onSystemAudioError")
+
+    OnCreate {
+      SttRecordingService.onAction = { sendEvent("onKeepAliveAction", mapOf("action" to it)) }
+      SttRecordingService.onPcm = {
+        sendEvent("onSystemAudio", mapOf("data" to Base64.encodeToString(it, Base64.NO_WRAP)))
+      }
+      SttRecordingService.onCaptureError = { sendEvent("onSystemAudioError", mapOf("message" to it)) }
+    }
+
+    OnDestroy {
+      SttRecordingService.onAction = null
+      SttRecordingService.onPcm = null
+      SttRecordingService.onCaptureError = null
+    }
 
     Function("startKeepAlive") { title: String, text: String ->
       val intent = Intent(context, SttRecordingService::class.java)
@@ -43,6 +69,46 @@ class SttNativeModule : Module() {
       SttRecordingService.update(context, title, text)
     }
 
+    /** mode: "recording" | "paused" | "busy". 녹음 중일 때만 알림에 버튼이 보여요. */
+    Function("setKeepAliveMode") { title: String, text: String, mode: String ->
+      SttRecordingService.update(context, title, text, mode)
+    }
+
+    Function("hasSystemAudio") { Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q }
+
+    // 화면 공유 허락 창을 띄워요. 허락하면 true. 허락은 녹음 한 번에만 쓸 수 있어요.
+    AsyncFunction("requestSystemAudio") { promise: Promise ->
+      val activity = appContext.currentActivity
+      if (activity == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+        promise.resolve(false)
+        return@AsyncFunction
+      }
+      projectionPromise?.resolve(false)
+      projectionPromise = promise
+      val manager = activity.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+      activity.startActivityForResult(manager.createScreenCaptureIntent(), PROJECTION_REQUEST)
+    }.runOnQueue(Queues.MAIN)
+
+    OnActivityResult { _, payload ->
+      if (payload.requestCode != PROJECTION_REQUEST) return@OnActivityResult
+      val granted = payload.resultCode == Activity.RESULT_OK && payload.data != null
+      SttRecordingService.projectionData = if (granted) payload.data else null
+      projectionPromise?.resolve(granted)
+      projectionPromise = null
+    }
+
+    // 녹음 알림(startKeepAlive)이 떠 있는 상태에서 불러요. 소리는 onSystemAudio로 와요.
+    Function("startSystemAudio") { withMic: Boolean ->
+      val intent = Intent(context, SttRecordingService::class.java)
+        .setAction(SttRecordingService.ACTION_CAPTURE)
+        .putExtra(SttRecordingService.EXTRA_WITH_MIC, withMic)
+      ContextCompat.startForegroundService(context, intent)
+    }
+
+    Function("stopSystemAudio") {
+      SttRecordingService.stopCapture()
+    }
+
     Function("stopKeepAlive") {
       context.stopService(Intent(context, SttRecordingService::class.java))
     }
@@ -53,6 +119,8 @@ class SttNativeModule : Module() {
     }
   }
 }
+
+private const val PROJECTION_REQUEST = 4108
 
 private class DecodeException(message: String, cause: Throwable? = null) :
   CodedException("ERR_STT_DECODE", message, cause)

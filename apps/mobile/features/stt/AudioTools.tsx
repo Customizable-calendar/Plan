@@ -5,6 +5,7 @@ import {
   MicIcon,
   RefreshCwIcon,
   Share2Icon,
+  SmartphoneIcon,
   SparklesIcon,
   Trash2Icon,
   UsersIcon,
@@ -168,6 +169,27 @@ export function KeepAudioToggle({
       onPress={() => onChange(!on)}
       right={
         <Switch checked={on} onCheckedChange={onChange} accessibilityLabel="녹음 원본 남기기" />
+      }
+    />
+  );
+}
+
+/** 폰에서 나는 소리(영상, 온라인 회의 등)를 내 목소리와 같이 녹음해요(Android 10+). */
+export function SystemAudioToggle({
+  on,
+  onChange,
+}: {
+  on: boolean;
+  onChange: (on: boolean) => void;
+}) {
+  return (
+    <ToolRow
+      icon={SmartphoneIcon}
+      label="폰 소리도 같이 녹음"
+      hint="영상이나 온라인 회의 소리를 내 목소리와 같이 받아써요. 녹음할 때마다 화면 공유를 허락해야 해요. 통화 소리나 녹음을 막아 둔 앱 소리는 안 들어가요."
+      onPress={() => onChange(!on)}
+      right={
+        <Switch checked={on} onCheckedChange={onChange} accessibilityLabel="폰 소리도 같이 녹음" />
       }
     />
   );
