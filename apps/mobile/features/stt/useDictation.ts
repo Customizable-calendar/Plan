@@ -10,6 +10,7 @@ import {
   type SttResult,
   startDictation,
   type TranscribeJob,
+  transcribePcm,
   transcribeRecording,
   transcribeRecordingJob,
 } from './engine';
@@ -190,6 +191,13 @@ export function useDictation(
     [model, transcribe],
   );
 
+  /** 데스크톱에서 가져온 음성 파일 소리(16kHz 모노 PCM)를 지금 모델로 받아써요. */
+  const transcribeFile = useCallback(
+    (pcm: Uint8Array) =>
+      transcribe((onProgress) => transcribePcm(model, pcm, onProgress, latest.current), false),
+    [model, transcribe],
+  );
+
   /**
    * 이미 보고 있는 받아쓰기 결과 화면을 그대로 둔 채 뒤에서 정밀 모델로 다시 받아써요.
    * baseResult를 넘기면 지난 기록을 연 상태에서도 곧바로 결과 화면 + 상단 보정 배너로 전환해요.
@@ -313,5 +321,17 @@ export function useDictation(
     [],
   );
 
-  return { state, start, finish, resume, again, refine, cancelRefine, togglePause, cancel, reset };
+  return {
+    state,
+    start,
+    finish,
+    resume,
+    again,
+    transcribeFile,
+    refine,
+    cancelRefine,
+    togglePause,
+    cancel,
+    reset,
+  };
 }

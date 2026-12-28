@@ -1,4 +1,5 @@
 import { isWrongLanguage } from '@noteapp/extractor';
+import * as DocumentPicker from 'expo-document-picker';
 import { Platform } from 'react-native';
 
 import { SttError } from './errors';
@@ -283,4 +284,49 @@ export function openDesktopContext(modelId: string, language: 'ko' | 'auto') {
       await bridge.release().catch(() => {});
     },
   };
+}
+
+/** 데스크톱에서 가져올 수 있는 파일 길이 한도(초). 녹음 한도(engine.ts MAX_SECONDS)와 같아요. */
+const MAX_IMPORT_SECONDS = 3 * 60 * 60;
+
+/** 여러 채널 소리를 하나로 섞어 16비트 리틀엔디안 PCM으로 바꿔요. */
+export function toMonoPcm16(channels: readonly Float32Array[]): Uint8Array {
+  const length = channels[0]?.length ?? 0;
+  const out = new Uint8Array(length * 2);
+  const view = new DataView(out.buffer);
+  for (let i = 0; i < length; i++) {
+    let sum = 0;
+    for (const ch of channels) sum += ch[i] ?? 0;
+    const v = Math.max(-1, Math.min(1, sum / channels.length));
+    view.setInt16(i * 2, v < 0 ? v * 0x8000 : v * 0x7fff, true);
+  }
+  return out;
+}
+
+/**
+ * 데스크톱에서 음성·동영상 파일(m4a, mp3, wav, mp4 등)을 골라 16kHz 모노 16비트 PCM으로 풀어요.
+ * 고르지 않으면 null이에요. Chromium 디코더가 16kHz로 바로 풀어서 긴 파일도 메모리를 덜 써요.
+ */
+export async function pickDesktopAudio(): Promise<{ name: string; pcm: Uint8Array } | null> {
+  const picked = await DocumentPicker.getDocumentAsync({
+    type: ['audio/*', 'video/*'],
+    multiple: false,
+  });
+  const asset = picked.canceled ? undefined : picked.assets[0];
+  if (!asset) return null;
+  const data = await (await fetch(asset.uri)).arrayBuffer();
+  let decoded: AudioBuffer;
+  try {
+    // OfflineAudioContext의 decodeAudioData는 소리를 이 컨텍스트의 샘플레이트(16kHz)로 바꿔서 풀어요.
+    decoded = await new OfflineAudioContext(1, 1, TARGET_SAMPLE_RATE).decodeAudioData(data);
+  } catch (e) {
+    throw new SttError('이 파일은 소리를 풀지 못했어요. m4a, mp3, wav, mp4 파일을 골라 주세요.', e);
+  }
+  if (decoded.duration > MAX_IMPORT_SECONDS) {
+    throw new SttError('3시간이 넘는 파일은 아직 받아쓰지 못해요.');
+  }
+  const channels = Array.from({ length: decoded.numberOfChannels }, (_, i) =>
+    decoded.getChannelData(i),
+  );
+  return { name: asset.name.replace(/\.[^.]+$/, ''), pcm: toMonoPcm16(channels) };
 }
