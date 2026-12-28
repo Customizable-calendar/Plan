@@ -74,6 +74,13 @@ export {
 } from './transcript-doc';
 export { crc32, minutesDocx, storedZip } from './docx';
 export {
+  MEETING_PROMPT_MAX_CHARS,
+  MEETING_SUMMARY_SCHEMA,
+  MEETING_SUMMARY_SYSTEM,
+  meetingTranscript,
+  parseMeetingSummary,
+} from './meeting-summary';
+export {
   type MeetingSummary,
   minutesBlocks,
   type MinutesBlock,
