@@ -7,6 +7,7 @@ import { useThemeColors } from '@/lib/theme';
 
 import { splitMemoPhotos } from './photos';
 import { QuickNoteInput } from './QuickNoteInput';
+import { useQuickMemoSync } from './quickMemoSync';
 import { useChecklists } from './useNotes';
 
 interface Props {
@@ -22,6 +23,9 @@ interface Props {
 export function QuickNoteSection({ onSaved, autoFocus }: Props) {
   // 카드 찾기에는 사진 줄을 뺀 글만 넘겨요.
   const handleSaved = (note: Note) => onSaved?.(splitMemoPhotos(note.text).text);
+
+  // Android 전원 버튼 오버레이에서 저장한 빠른 메모를 자동으로 가져와 카드 추출까지 이어 줘요.
+  useQuickMemoSync({ onSaved: handleSaved });
 
   return (
     <View className="gap-2">

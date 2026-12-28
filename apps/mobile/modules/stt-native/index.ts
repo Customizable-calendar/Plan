@@ -1,5 +1,25 @@
 import { requireOptionalNativeModule } from 'expo';
 
+import {
+  ASSIST_ACTION_OPTIONS,
+  type AssistAction,
+  type AssistActionOption,
+  normalizeAssistAction,
+  parsePendingQuickMemos,
+  type PendingQuickMemo,
+  resolveAssistDeepLink,
+} from './quickAssist';
+
+export {
+  ASSIST_ACTION_OPTIONS,
+  normalizeAssistAction,
+  parsePendingQuickMemos,
+  resolveAssistDeepLink,
+  type AssistAction,
+  type AssistActionOption,
+  type PendingQuickMemo,
+};
+
 // 받아쓰기(B) 네이티브 도우미. Android만 있어요(android/…/SttNativeModule.kt).
 // 예전 APK·iOS·웹·Expo Go에는 없어서, 없으면 아무것도 안 하고 has*()가 false예요.
 
@@ -28,9 +48,24 @@ interface SttNativeModule {
   isQuickLauncherEnabled?(target: QuickLaunchTarget): boolean;
   setQuickLauncherEnabled?(target: QuickLaunchTarget, enabled: boolean): boolean;
   openSideButtonSettings?(): void;
+  // 아래는 전원 버튼 길게 누르기(디지털 어시스턴트 오버레이)를 넣은 APK부터 있어요.
+  isDefaultAssistant?(): boolean;
+  requestDefaultAssistant?(): Promise<boolean>;
+  openAssistantSettings?(): void;
+  getAssistAction?(): string;
+  setAssistAction?(action: string): boolean;
+  openAssistOverlayPreview?(): void;
+  drainPendingQuickMemos?(): string;
   addListener?(
-    event: 'onKeepAliveAction' | 'onSystemAudio' | 'onSystemAudioError',
-    listener: (e: { action?: KeepAliveAction; data?: string; message?: string }) => void,
+    event: 'onKeepAliveAction' | 'onSystemAudio' | 'onSystemAudioError' | 'onQuickMemoSaved',
+    listener: (e: {
+      action?: KeepAliveAction;
+      data?: string;
+      message?: string;
+      id?: string;
+      text?: string;
+      createdAt?: string;
+    }) => void,
   ): Subscription;
 }
 
@@ -191,6 +226,85 @@ export function openSideButtonSettings(): void {
   } catch {
     // 열 수 없는 환경이면 무시해요.
   }
+}
+
+/** 전원 버튼 길게 누르기(디지털 어시스턴트 오버레이)를 지원하는 APK인지(Android) */
+export const hasAssistOverlaySupport = () => typeof native?.getAssistAction === 'function';
+
+/** 현재 noteApp이 기기의 기본 디지털 어시스턴트 앱으로 설정되어 있는지 */
+export function isDefaultAssistant(): boolean {
+  try {
+    return native?.isDefaultAssistant?.() === true;
+  } catch {
+    return false;
+  }
+}
+
+/** 시스템 기본 디지털 어시스턴트 선택 창(또는 어시스턴트 설정)을 열어요. */
+export async function requestDefaultAssistant(): Promise<boolean> {
+  try {
+    if (native?.requestDefaultAssistant) return await native.requestDefaultAssistant();
+    native?.openAssistantSettings?.();
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+/** Android 기본 디지털 어시스턴트 설정 화면을 열어요. */
+export function openAssistantSettings(): void {
+  try {
+    native?.openAssistantSettings?.();
+  } catch {
+    // 열 수 없는 환경이면 무시해요.
+  }
+}
+
+/** 전원 버튼 길게 누르기 시 실행할 동작('overlay' | 'record' | 'memo')을 가져와요. */
+export function getAssistAction(): AssistAction {
+  try {
+    return normalizeAssistAction(native?.getAssistAction?.());
+  } catch {
+    return 'overlay';
+  }
+}
+
+/** 전원 버튼 길게 누르기 시 실행할 동작을 저장해요. */
+export function setAssistAction(action: AssistAction): boolean {
+  try {
+    return native?.setAssistAction?.(normalizeAssistAction(action)) === true;
+  } catch {
+    return false;
+  }
+}
+
+/** Android 네이티브 빠른 기록 오버레이 시트를 즉시 미리보기로 띄워요. */
+export function openAssistOverlayPreview(): void {
+  try {
+    native?.openAssistOverlayPreview?.();
+  } catch {
+    // 열 수 없는 환경이면 무시해요.
+  }
+}
+
+/** 오버레이에서 미리 저장해 둔 빠른 메모 대기열을 꺼내고 비워요. */
+export function drainPendingQuickMemos(): PendingQuickMemo[] {
+  try {
+    return parsePendingQuickMemos(native?.drainPendingQuickMemos?.());
+  } catch {
+    return [];
+  }
+}
+
+/** 앱이 켜져 있을 때 오버레이에서 새 빠른 메모가 저장되면 즉시 알려 줘요. */
+export function onQuickMemoSaved(listener: (memo: PendingQuickMemo) => void): Subscription {
+  const sub = native?.addListener?.('onQuickMemoSaved', (e) => {
+    const id = e.id?.trim();
+    const text = e.text?.trim();
+    if (!id || !text) return;
+    listener({ id, text, createdAt: e.createdAt ?? new Date().toISOString() });
+  });
+  return sub ?? { remove() {} };
 }
 
 /**

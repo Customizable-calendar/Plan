@@ -2,6 +2,7 @@ package expo.modules.sttnative
 
 import android.app.Activity
 import android.app.KeyguardManager
+import android.app.role.RoleManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -10,45 +11,17 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.view.WindowManager
 
 /**
  * 빠른 실행 전용 투명 액티비티(Android).
  * - 갤럭시 측면(전원) 버튼 두 번 누르기 → "앱 열기" 목록에 '막쓰기' / '바로 녹음'을 올릴 수 있어요.
- * - 기본 디지털 어시스턴트(ACTION_ASSIST)로 등록하면 측면 버튼 길게 누르기로도 막쓰기를 열 수 있어요.
  * 열리자마자 딥링크(noteapp://...)로 본 앱을 띄우고 바로 닫혀서 최근 앱 목록에도 남지 않아요.
  */
 abstract class QuickLaunchActivity(private val link: String) : Activity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
-    val open = {
-      val intent = Intent(Intent.ACTION_VIEW, Uri.parse(link))
-        .setPackage(packageName)
-        .addFlags(
-          Intent.FLAG_ACTIVITY_NEW_TASK or
-            Intent.FLAG_ACTIVITY_SINGLE_TOP or
-            Intent.FLAG_ACTIVITY_CLEAR_TOP,
-        )
-      try {
-        startActivity(intent)
-      } catch (_: Exception) {
-        packageManager.getLaunchIntentForPackage(packageName)?.let { startActivity(it) }
-      }
-      finish()
-    }
-
-    val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && km?.isKeyguardLocked == true) {
-      km.requestDismissKeyguard(
-        this,
-        object : KeyguardManager.KeyguardDismissCallback() {
-          override fun onDismissSucceeded() = open()
-          override fun onDismissCancelled() = finish()
-          override fun onDismissError() = finish()
-        },
-      )
-    } else {
-      open()
-    }
+    QuickLaunchHelper.openLinkAfterUnlock(this, link) { finish() }
   }
 }
 
@@ -58,8 +31,53 @@ class QuickMemoLauncherActivity : QuickLaunchActivity("noteapp://cards?focus=mem
 /** 갤럭시 측면 버튼 두 번 누르기용 '바로 녹음' 전용 진입점(기본 비활성, 설정에서 켜면 활성화). */
 class QuickRecordLauncherActivity : QuickLaunchActivity("noteapp://stt?start=1")
 
-/** Android 기본 어시스턴트(전원·측면 버튼 길게 누르기)로 막쓰기를 여는 진입점. */
-class QuickMemoAssistActivity : QuickLaunchActivity("noteapp://cards?focus=memo")
+/** 디지털 어시스턴트 설정 화면(시스템 설정의 톱니바퀴)에서 noteApp 설정으로 이동해요. */
+class QuickAssistSettingsActivity : QuickLaunchActivity("noteapp://settings")
+
+/**
+ * Android ACTION_ASSIST 진입점 및 설정 화면의 오버레이 미리보기 액티비티예요.
+ * 기본 동작이 'overlay'면 홈 화면·다른 앱 위에 반투명 빠른 기록 시트를 띄워요.
+ */
+class QuickMemoAssistActivity : Activity() {
+  private var overlayView: QuickAssistOverlayView? = null
+
+  override fun onCreate(savedInstanceState: Bundle?) {
+    super.onCreate(savedInstanceState)
+    val forceOverlay = intent?.getBooleanExtra(EXTRA_FORCE_OVERLAY, false) == true
+    val action =
+      if (forceOverlay) QuickAssistPrefs.ACTION_OVERLAY
+      else QuickAssistPrefs.getAssistAction(this)
+
+    if (action != QuickAssistPrefs.ACTION_OVERLAY) {
+      QuickLaunchHelper.openLinkAfterUnlock(this, QuickAssistPrefs.linkForAction(action)) {
+        finish()
+      }
+      return
+    }
+
+    window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+    val view = QuickAssistOverlayView(
+      context = this,
+      onOpenLink = { uri ->
+        QuickLaunchHelper.openLinkAfterUnlock(this, uri) { finish() }
+      },
+      onDismiss = { finish() },
+    )
+    overlayView = view
+    setContentView(view)
+    view.resetAndAnimateIn()
+  }
+
+  override fun onDestroy() {
+    overlayView?.hideKeyboard()
+    overlayView = null
+    super.onDestroy()
+  }
+
+  companion object {
+    const val EXTRA_FORCE_OVERLAY = "force_overlay"
+  }
+}
 
 object QuickLaunchHelper {
   private fun componentFor(context: Context, target: String): ComponentName {
@@ -68,6 +86,40 @@ object QuickLaunchHelper {
       else -> QuickMemoLauncherActivity::class.java
     }
     return ComponentName(context, cls)
+  }
+
+  fun openLinkAfterUnlock(activity: Activity, link: String, onDone: () -> Unit) {
+    val open = {
+      val intent = Intent(Intent.ACTION_VIEW, Uri.parse(link))
+        .setPackage(activity.packageName)
+        .addFlags(
+          Intent.FLAG_ACTIVITY_NEW_TASK or
+            Intent.FLAG_ACTIVITY_SINGLE_TOP or
+            Intent.FLAG_ACTIVITY_CLEAR_TOP,
+        )
+      try {
+        activity.startActivity(intent)
+      } catch (_: Exception) {
+        activity.packageManager.getLaunchIntentForPackage(activity.packageName)?.let {
+          activity.startActivity(it)
+        }
+      }
+      onDone()
+    }
+
+    val km = activity.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && km?.isKeyguardLocked == true) {
+      km.requestDismissKeyguard(
+        activity,
+        object : KeyguardManager.KeyguardDismissCallback() {
+          override fun onDismissSucceeded() = open()
+          override fun onDismissCancelled() = onDone()
+          override fun onDismissError() = onDone()
+        },
+      )
+    } else {
+      open()
+    }
   }
 
   fun isEnabled(context: Context, target: String): Boolean {
@@ -88,6 +140,60 @@ object QuickLaunchHelper {
       true
     } catch (_: Exception) {
       false
+    }
+  }
+
+  /** noteApp이 현재 기기의 기본 디지털 어시스턴트(ROLE_ASSISTANT)인지 확인해요. */
+  fun isDefaultAssistant(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      val roleManager = context.getSystemService(RoleManager::class.java)
+      if (roleManager != null && roleManager.isRoleHeld(RoleManager.ROLE_ASSISTANT)) {
+        return true
+      }
+    }
+    return try {
+      val assistant = Settings.Secure.getString(context.contentResolver, "assistant")
+      assistant != null && assistant.contains(context.packageName)
+    } catch (_: Exception) {
+      false
+    }
+  }
+
+  /** Android 10+ 시스템 기본 디지털 어시스턴트 선택 팝업 인텐트를 만들어요. */
+  fun createRequestAssistantIntent(context: Context): Intent? {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+    val roleManager = context.getSystemService(RoleManager::class.java) ?: return null
+    if (!roleManager.isRoleAvailable(RoleManager.ROLE_ASSISTANT)) return null
+    return roleManager.createRequestRoleIntent(RoleManager.ROLE_ASSISTANT)
+  }
+
+  /** Android 기본 디지털 어시스턴트 설정 화면을 열어요. */
+  fun openAssistantSettings(context: Context) {
+    val candidates = listOf(
+      Intent(Settings.ACTION_VOICE_INPUT_SETTINGS),
+      Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS),
+      Intent(Settings.ACTION_SETTINGS),
+    )
+    for (intent in candidates) {
+      intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      try {
+        context.startActivity(intent)
+        return
+      } catch (_: Exception) {
+        // 다음 후보 화면을 시도해요.
+      }
+    }
+  }
+
+  /** 설정 화면에서 전원 버튼 길게 누르기 오버레이를 즉시 시험해 볼 수 있게 띄워요. */
+  fun openAssistOverlayPreview(context: Context) {
+    val intent = Intent(context, QuickMemoAssistActivity::class.java)
+      .putExtra(QuickMemoAssistActivity.EXTRA_FORCE_OVERLAY, true)
+      .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    try {
+      context.startActivity(intent)
+    } catch (_: Exception) {
+      // 열 수 없는 환경이면 조용히 무시해요.
     }
   }
 

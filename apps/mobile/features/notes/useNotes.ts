@@ -22,6 +22,7 @@ import {
   type NoteChecklist,
   type TrashedNote,
 } from './data';
+import { useQuickMemoSync } from './quickMemoSync';
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -44,6 +45,8 @@ export function useNotes() {
   useEffect(() => {
     if (dataVersion > 0) reload();
   }, [dataVersion, reload]);
+  // 오버레이 빠른 메모가 동기화되면 메모 목록을 즉시 새로 고쳐요.
+  useQuickMemoSync({ onSynced: reload });
 
   const without = (id: string) => setNotes((prev) => prev.filter((n) => n.id !== id));
 
