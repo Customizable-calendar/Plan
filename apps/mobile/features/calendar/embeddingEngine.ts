@@ -355,6 +355,7 @@ export function useCalendarTagSimilarity(
     timestamp?: string;
   }[],
   categoryVersion = 0,
+  options?: { includeSimilarityFn?: boolean },
 ): {
   tagSimilarity: (tagA: string, tagB: string) => number;
   modelVectors: Map<string, Float32Array> | null;
@@ -419,14 +420,18 @@ export function useCalendarTagSimilarity(
   const activeVectors =
     embeddingModel.downloaded && tagContextInputs.length > 0 ? modelVectors : null;
 
+  const includeSimilarityFn = options?.includeSimilarityFn ?? true;
+
   const tagSimilarity = useMemo(
     () =>
-      createHybridTagSimilarity({
-        vectors: activeVectors,
-        categories,
-        items,
-      }),
-    [activeVectors, categories, items],
+      includeSimilarityFn
+        ? createHybridTagSimilarity({
+            vectors: activeVectors,
+            categories,
+            items,
+          })
+        : () => 0,
+    [activeVectors, categories, includeSimilarityFn, items],
   );
 
   return {
