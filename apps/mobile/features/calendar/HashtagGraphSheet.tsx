@@ -10,13 +10,9 @@ import {
   ChevronRightIcon,
   FileTextIcon,
   HashIcon,
-  MapIcon,
-  Maximize2Icon,
-  MinusIcon,
-  OrbitIcon,
-  PlusIcon,
   RotateCcwIcon,
   SearchIcon,
+  SparklesIcon,
   XIcon,
 } from 'lucide-react-native';
 import {
@@ -43,7 +39,6 @@ import {
   ScrollView,
   View,
 } from 'react-native';
-import { useReducedMotion } from 'react-native-reanimated';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import Svg, { Circle, G, Path } from 'react-native-svg';
 
@@ -63,50 +58,34 @@ import { DocumentClusterView } from './DocumentClusterView';
 import { useCalendarTagSimilarity } from './embeddingEngine';
 import { computeSemanticLinks } from './embeddingMath';
 import {
+  aggregateTopicPlanets,
+  type AmbientNebulaWash,
   applyNodePositionOverrides,
   buildHashtagGraph,
-  buildOrganicClusterHullPath,
   buildSvgArcPath,
-  CANVAS_PAN_SLOP,
-  clampCameraWithSafeInsets,
+  clampNodePosition,
   computeActiveEdgeTransform,
   computeDomainArcBreakdown,
-  computeHopDistances,
-  computeKickMapWorldSize,
-  computeOverviewCamera,
-  GRAPH_MAX_SCALE,
-  GRAPH_MIN_SCALE,
-  type GraphCameraSafeInsets,
-  type GraphCameraState,
-  layoutEgoOrbit,
-  layoutHashtagGraph,
+  type GoldenConstellationNode,
+  layoutGoldenConstellation,
+  layoutTopicPlanets,
   type PositionedTagEdge,
-  type PositionedTagNode,
-  resolveClusterHullVisibility,
-  resolveEdgeFocusDepth,
+  type PositionedTopicPlanet,
   resolveNodeDragUpdate,
-  selectClusterBalancedNodes,
-  separateDonutNodeCollisions,
   type TagGraphItem,
   type TagNode,
-  toCenterOriginTranslate,
+  type TopicPlanet,
 } from './hashtags';
-import {
-  HashtagGraphSvgLayer,
-  type SvgClusterHullEntry,
-  type SvgOrbitRings,
-} from './HashtagGraphSvgLayer';
+import { HashtagGraphSvgLayer, type KickStageMode } from './HashtagGraphSvgLayer';
 import { dayKey, formatTimeRangeLabel } from './model';
 import { useResolvedCalendarTags } from './tagStore';
 
-const CANVAS_HEIGHT = 444;
-const DOUBLE_TAP_MS = 320;
+const STAGE_HEIGHT = 336;
 const USE_NATIVE_GESTURE_DRIVER = Platform.OS !== 'web';
-const MAX_CANVAS_NODES = 20;
-const MAX_CANVAS_EDGES = 42;
 const MAX_ACTIVE_DRAG_EDGES = 12;
 const ACTIVE_EDGE_BASE_LENGTH = 100;
-const DEFAULT_DISCOVERY_TAG_LIMIT = 12;
+const MAX_STAGE_SATELLITES = 6;
+const MAX_TOPIC_PLANETS = 6;
 
 const EMPTY_NODE_OFFSETS: Record<string, { x: number; y: number }> = {};
 const TEMPLATE_BY_ID = new Map(sharedTemplates.map((template) => [template.id, template]));
@@ -165,11 +144,10 @@ const CLUSTER_STYLES = [
 export type HashtagGraphSource = 'all' | 'calendar' | 'sessions';
 export type HashtagGraphViewMode = 'tags' | 'documents';
 
-type CanvasLens = 'map' | 'orbit';
 type InspectedItemFilter = 'all' | 'event' | 'task' | 'document';
 
 type IncidentPeer = {
-  tag: string;
+  id: string;
   x: number;
   y: number;
   isSemantic: boolean;
@@ -183,10 +161,6 @@ type ActiveEdgePoolHandle = {
 
 type EdgeLayerHostHandle = {
   setHiddenTag: (tag: string | null) => void;
-};
-
-type ZoomDockHandle = {
-  setZoomPercent: (percent: number) => void;
 };
 
 type NodeVisualHandle = {
@@ -203,6 +177,10 @@ function evenCeil(value: number): number {
 function getActiveTouchCount(e: GestureResponderEvent, g: PanResponderGestureState): number {
   const nativeTouches = e.nativeEvent.touches?.length ?? 0;
   return Math.max(nativeTouches, g.numberActiveTouches || 0);
+}
+
+function planetNodeKey(clusterId: number): string {
+  return `planet:${clusterId}`;
 }
 
 /** 드래그 중 스크롤 잠금 상태만 국소 리렌더해 상위 HashtagGraphSheet 전체 리렌더를 막아요. */
@@ -258,392 +236,13 @@ function resolveSessionDocumentTags(
   }).extractedTags;
 }
 
-/** 1손 팬 + 2손 핀치 줌 + 웹 휠/트랙패드 핀치 + 더블탭 줌을 0-리렌더 네이티브 드라이버로 처리해요. */
-function createGestureGraphController() {
-  const animX = new Animated.Value(0, { useNativeDriver: USE_NATIVE_GESTURE_DRIVER });
-  const animY = new Animated.Value(0, { useNativeDriver: USE_NATIVE_GESTURE_DRIVER });
-  const animScale = new Animated.Value(1, { useNativeDriver: USE_NATIVE_GESTURE_DRIVER });
-  // 축소 시에도 Dual-Arc 도넛과 `#태그` 필이 11.5~12px / >= 46dp로 유지되면서 인접 도넛에 닿지 않는 완만한 역스케일
-  const nodeInvScale = animScale.interpolate({
-    inputRange: [0.5, 0.62, 0.82, 1.0, 1.45, 2.2],
-    outputRange: [1.38, 1.28, 1.04, 1.0, 0.88, 0.78],
-    extrapolate: 'clamp',
-  });
-
-  let camera: GraphCameraState = { tx: 0, ty: 0, scale: 1 };
-  let lastZoomPercent = 100;
-  let initialized = false;
-  let safeInsets: GraphCameraSafeInsets = { top: 14, bottom: 56, left: 10, right: 10 };
-
-  let metrics = {
-    worldWidth: 0,
-    worldHeight: 0,
-    viewportWidth: 0,
-    viewportHeight: CANVAS_HEIGHT,
-    pageX: 0,
-    pageY: 0,
-  };
-  let callbacks: {
-    onPanActive?: (active: boolean) => void;
-    onZoomPercentChange?: (percent: number) => void;
-    onBackgroundTap?: () => void;
-    isNodeTouchActive?: () => boolean;
-    isReducedMotion?: () => boolean;
-  } = {};
-
-  let mode: 'idle' | 'pan' | 'pinch' = 'idle';
-  let panStartTx = 0;
-  let panStartTy = 0;
-  let panOriginDx = 0;
-  let panOriginDy = 0;
-  let pinchStartDist = 1;
-  let pinchStartScale = 1;
-  let pinchWorldX = 0;
-  let pinchWorldY = 0;
-  let lastTapAt = 0;
-  let lastTapX = 0;
-  let lastTapY = 0;
-
-  const notifyScale = (scale: number) => {
-    const nextPercent = Math.max(50, Math.min(220, Math.round((scale * 100) / 5) * 5));
-    if (nextPercent !== lastZoomPercent) {
-      lastZoomPercent = nextPercent;
-      callbacks.onZoomPercentChange?.(nextPercent);
-    }
-  };
-
-  const getSafeCenter = () => {
-    const left = safeInsets.left ?? 0;
-    const right = Math.max(left + 1, metrics.viewportWidth - (safeInsets.right ?? 0));
-    const top = safeInsets.top ?? 0;
-    const bottom = Math.max(top + 1, metrics.viewportHeight - (safeInsets.bottom ?? 0));
-    return {
-      x: (left + right) / 2,
-      y: (top + bottom) / 2,
-      w: right - left,
-      h: bottom - top,
-    };
-  };
-
-  const getEffectiveMinScale = () => {
-    if (metrics.viewportWidth <= 0 || metrics.worldWidth <= 0) return GRAPH_MIN_SCALE;
-    const safe = getSafeCenter();
-    const fit = Math.min(safe.w / metrics.worldWidth, safe.h / metrics.worldHeight);
-    return Math.max(0.48, Math.min(GRAPH_MIN_SCALE, fit));
-  };
-
-  const clampSafe = (tx: number, ty: number, scale: number, minScale = getEffectiveMinScale()) =>
-    clampCameraWithSafeInsets(
-      tx,
-      ty,
-      scale,
-      metrics.worldWidth,
-      metrics.worldHeight,
-      metrics.viewportWidth,
-      metrics.viewportHeight,
-      safeInsets,
-      minScale,
-      GRAPH_MAX_SCALE,
-    );
-
-  const applyImmediate = (next: GraphCameraState) => {
-    camera = next;
-    const tr = toCenterOriginTranslate(next, metrics.worldWidth, metrics.worldHeight);
-    animX.setValue(tr.x);
-    animY.setValue(tr.y);
-    animScale.setValue(tr.scale);
-    notifyScale(next.scale);
-  };
-
-  const animateTo = (target: GraphCameraState, animated: boolean) => {
-    const clamped = clampSafe(target.tx, target.ty, target.scale);
-    camera = clamped;
-    notifyScale(clamped.scale);
-    const tr = toCenterOriginTranslate(clamped, metrics.worldWidth, metrics.worldHeight);
-    const shouldAnimate = animated && !callbacks.isReducedMotion?.();
-    if (!shouldAnimate) {
-      animX.stopAnimation();
-      animY.stopAnimation();
-      animScale.stopAnimation();
-      animX.setValue(tr.x);
-      animY.setValue(tr.y);
-      animScale.setValue(tr.scale);
-      return;
-    }
-    Animated.parallel([
-      Animated.spring(animX, {
-        toValue: tr.x,
-        useNativeDriver: USE_NATIVE_GESTURE_DRIVER,
-        speed: 18,
-        bounciness: 2,
-      }),
-      Animated.spring(animY, {
-        toValue: tr.y,
-        useNativeDriver: USE_NATIVE_GESTURE_DRIVER,
-        speed: 18,
-        bounciness: 2,
-      }),
-      Animated.spring(animScale, {
-        toValue: tr.scale,
-        useNativeDriver: USE_NATIVE_GESTURE_DRIVER,
-        speed: 18,
-        bounciness: 2,
-      }),
-    ]).start();
-  };
-
-  const zoomSafeAtPoint = (focalX: number, focalY: number, nextScale: number) => {
-    const minScale = getEffectiveMinScale();
-    const targetScale = Math.max(minScale, Math.min(GRAPH_MAX_SCALE, nextScale));
-    const curScale = Math.max(0.01, camera.scale);
-    const worldX = (focalX - camera.tx) / curScale;
-    const worldY = (focalY - camera.ty) / curScale;
-    return clampSafe(
-      focalX - worldX * targetScale,
-      focalY - worldY * targetScale,
-      targetScale,
-      minScale,
-    );
-  };
-
-  const resetOverview = (animated: boolean) => {
-    if (metrics.viewportWidth <= 0 || metrics.worldWidth <= 0) return;
-    const target = computeOverviewCamera(
-      metrics.worldWidth,
-      metrics.worldHeight,
-      metrics.viewportWidth,
-      metrics.viewportHeight,
-      safeInsets,
-      getEffectiveMinScale(),
-    );
-    animateTo(target, animated);
-  };
-
-  const beginPinch = (e: GestureResponderEvent) => {
-    const touches = e.nativeEvent.touches;
-    if (touches.length < 2) return;
-    const [t1, t2] = [touches[0], touches[1]];
-    mode = 'pinch';
-    pinchStartDist = Math.max(12, Math.hypot(t1.pageX - t2.pageX, t1.pageY - t2.pageY));
-    pinchStartScale = camera.scale;
-    const midX = Math.max(
-      0,
-      Math.min(metrics.viewportWidth, (t1.pageX + t2.pageX) / 2 - metrics.pageX),
-    );
-    const midY = Math.max(
-      0,
-      Math.min(metrics.viewportHeight, (t1.pageY + t2.pageY) / 2 - metrics.pageY),
-    );
-    pinchWorldX = (midX - camera.tx) / Math.max(0.01, camera.scale);
-    pinchWorldY = (midY - camera.ty) / Math.max(0.01, camera.scale);
-  };
-
-  const beginPan = (g: PanResponderGestureState) => {
-    mode = 'pan';
-    panStartTx = camera.tx;
-    panStartTy = camera.ty;
-    panOriginDx = g.dx;
-    panOriginDy = g.dy;
-  };
-
-  const endGesture = (e: GestureResponderEvent, g: PanResponderGestureState) => {
-    callbacks.onPanActive?.(false);
-    const wasTinyTap = mode !== 'pinch' && Math.hypot(g.dx, g.dy) < CANVAS_PAN_SLOP;
-    mode = 'idle';
-    if (wasTinyTap) {
-      const now = Date.now();
-      const tapX = Math.max(
-        0,
-        Math.min(metrics.viewportWidth, e.nativeEvent.pageX - metrics.pageX),
-      );
-      const tapY = Math.max(
-        0,
-        Math.min(metrics.viewportHeight, e.nativeEvent.pageY - metrics.pageY),
-      );
-      if (now - lastTapAt < DOUBLE_TAP_MS && Math.hypot(tapX - lastTapX, tapY - lastTapY) < 36) {
-        lastTapAt = 0;
-        if (camera.scale >= 1.32) {
-          resetOverview(true);
-        } else {
-          animateTo(zoomSafeAtPoint(tapX, tapY, 1.48), true);
-        }
-        return;
-      }
-      lastTapAt = now;
-      lastTapX = tapX;
-      lastTapY = tapY;
-      callbacks.onBackgroundTap?.();
-      return;
-    }
-    animateTo(camera, true);
-  };
-
-  const panResponder = PanResponder.create({
-    onStartShouldSetPanResponder: (e) => {
-      const touches = e.nativeEvent.touches?.length ?? 0;
-      if (touches < 2 && callbacks.isNodeTouchActive?.()) return false;
-      return true;
-    },
-    onStartShouldSetPanResponderCapture: (e) => (e.nativeEvent.touches?.length ?? 0) >= 2,
-    onMoveShouldSetPanResponder: (e, g) => {
-      const touches = getActiveTouchCount(e, g);
-      if (touches < 2 && callbacks.isNodeTouchActive?.()) return false;
-      return touches >= 2 || Math.hypot(g.dx, g.dy) >= CANVAS_PAN_SLOP;
-    },
-    onMoveShouldSetPanResponderCapture: (e, g) => getActiveTouchCount(e, g) >= 2,
-    onPanResponderTerminationRequest: () => false,
-    onShouldBlockNativeResponder: () => true,
-    onPanResponderGrant: (e, g) => {
-      animX.stopAnimation();
-      animY.stopAnimation();
-      animScale.stopAnimation();
-      callbacks.onPanActive?.(true);
-      if ((e.nativeEvent.touches?.length ?? 0) >= 2) {
-        beginPinch(e);
-      } else {
-        mode = 'idle';
-        panStartTx = camera.tx;
-        panStartTy = camera.ty;
-        panOriginDx = g.dx;
-        panOriginDy = g.dy;
-      }
-    },
-    onPanResponderMove: (e, g) => {
-      const touches = e.nativeEvent.touches;
-      if (touches.length >= 2) {
-        if (mode !== 'pinch') {
-          beginPinch(e);
-          return;
-        }
-        const [t1, t2] = [touches[0], touches[1]];
-        const dist = Math.max(12, Math.hypot(t1.pageX - t2.pageX, t1.pageY - t2.pageY));
-        const minScale = getEffectiveMinScale();
-        const nextScale = Math.max(
-          minScale,
-          Math.min(GRAPH_MAX_SCALE, pinchStartScale * (dist / pinchStartDist)),
-        );
-        const midX = Math.max(
-          0,
-          Math.min(metrics.viewportWidth, (t1.pageX + t2.pageX) / 2 - metrics.pageX),
-        );
-        const midY = Math.max(
-          0,
-          Math.min(metrics.viewportHeight, (t1.pageY + t2.pageY) / 2 - metrics.pageY),
-        );
-        applyImmediate(
-          clampSafe(
-            midX - pinchWorldX * nextScale,
-            midY - pinchWorldY * nextScale,
-            nextScale,
-            minScale,
-          ),
-        );
-        return;
-      }
-      if (mode === 'idle') {
-        if (Math.hypot(g.dx, g.dy) < CANVAS_PAN_SLOP) return;
-        mode = 'pan';
-      } else if (mode !== 'pan') {
-        beginPan(g);
-      }
-      const rawTx = panStartTx + (g.dx - panOriginDx);
-      const rawTy = panStartTy + (g.dy - panOriginDy);
-      const clamped = clampSafe(rawTx, rawTy, camera.scale);
-      applyImmediate({
-        tx: clamped.tx + (rawTx - clamped.tx) * 0.25,
-        ty: clamped.ty + (rawTy - clamped.ty) * 0.25,
-        scale: camera.scale,
-      });
-    },
-    onPanResponderRelease: endGesture,
-    onPanResponderTerminate: (e, g) => {
-      callbacks.onPanActive?.(false);
-      const wasActive = mode !== 'idle';
-      mode = 'idle';
-      if (
-        wasActive ||
-        Math.hypot(g.dx, g.dy) >= CANVAS_PAN_SLOP ||
-        e.nativeEvent.touches.length >= 2
-      ) {
-        animateTo(camera, true);
-      }
-    },
-  });
-
-  return {
-    animX,
-    animY,
-    animScale,
-    nodeInvScale,
-    panHandlers: panResponder.panHandlers,
-    syncMetrics(
-      next: {
-        worldWidth: number;
-        worldHeight: number;
-        viewportWidth: number;
-        viewportHeight: number;
-        insets: GraphCameraSafeInsets;
-      },
-      nextCallbacks: typeof callbacks,
-    ) {
-      metrics = {
-        ...metrics,
-        worldWidth: next.worldWidth,
-        worldHeight: next.worldHeight,
-        viewportWidth: next.viewportWidth,
-        viewportHeight: next.viewportHeight,
-      };
-      safeInsets = next.insets;
-      callbacks = nextCallbacks;
-    },
-    setPageOrigin(pageX: number, pageY: number) {
-      metrics = { ...metrics, pageX, pageY };
-    },
-    zoomAtPoint(focalX: number, focalY: number, scaleFactor: number) {
-      if (metrics.viewportWidth <= 0 || metrics.worldWidth <= 0) return;
-      applyImmediate(zoomSafeAtPoint(focalX, focalY, camera.scale * scaleFactor));
-    },
-    zoomStep(scaleFactor: number) {
-      if (metrics.viewportWidth <= 0 || metrics.worldWidth <= 0) return;
-      const safe = getSafeCenter();
-      animateTo(zoomSafeAtPoint(safe.x, safe.y, camera.scale * scaleFactor), true);
-    },
-    centerOn(node: { x: number; y: number } | undefined, preferredScale?: number, force?: boolean) {
-      if (!node || metrics.viewportWidth <= 0 || metrics.worldWidth <= 0) return;
-      const minScale = getEffectiveMinScale();
-      const targetScale = Math.max(
-        minScale,
-        Math.min(GRAPH_MAX_SCALE, preferredScale ?? Math.max(camera.scale, 1)),
-      );
-      const safe = getSafeCenter();
-      const shouldAnimate = force ?? initialized;
-      initialized = true;
-      animateTo(
-        clampSafe(
-          safe.x - node.x * targetScale,
-          safe.y - node.y * targetScale,
-          targetScale,
-          minScale,
-        ),
-        shouldAnimate,
-      );
-    },
-    fitOverview(forceAnimated?: boolean) {
-      const shouldAnimate = forceAnimated ?? initialized;
-      initialized = true;
-      resetOverview(shouldAnimate);
-    },
-    getScale() {
-      return camera.scale;
-    },
-  };
-}
-
 /**
- * Noteapp KICK 시그니처 해시태그 연결망 화면이에요.
- * - 유기적 수채화 군집 섬, 곡선 베지어 별자리, Dual-Arc 도넛 노드, 오빗 집중 뷰를 모두 살리면서
- *   모델 선택(142MB)·카테고리 관리·ML 수치·과한 상단 텔레메트리 같은 불필요한 기능만 제거했어요.
- * - 드래그 이동 프레임 동안 React 리렌더 0회 · 전체 `<Svg>` 비트맵 재할당 0회를 유지해요.
+ * Noteapp KICK 2.0 ("Kinetic Nebula") 해시태그 연결망 화면이에요.
+ * - 1:1 리빙 별자리 스테이지(중앙 히어로 태양 1개 + 일체형 주얼 캡슐 최대 6개 + 경계 없는 3단계 수채화 성운)와
+ *   '전체' 주제 행성 은하 뷰를 엄지 영역 주제 레일 하나로 전환해요.
+ * - 하단 범례·줌 독·지도/오빗 전환·모델 선택·ML 수치를 모두 없애고, 히어로 링 바로 아래 3색 필터 칩으로
+ *   일정/할 일/세션 색상을 2초 안에 직관적으로 익힐 수 있어요.
+ * - 드래그 이동 프레임 동안 React 리렌더 0회 · SVG 비트맵 재할당 0회를 유지해요.
  */
 export function HashtagGraphSheet({
   events,
@@ -671,15 +270,13 @@ export function HashtagGraphSheet({
   const calendar = useCalendar();
   const [viewMode, setViewMode] = useState<HashtagGraphViewMode>(initialView);
   const [loadedDocuments, setLoadedDocuments] = useState<Document[]>([]);
-  const [focusedTag, setFocusedTag] = useState<string | undefined>(initialTag);
-  const [canvasLens, setCanvasLens] = useState<CanvasLens>(initialTag ? 'orbit' : 'map');
-  const [activeCluster, setActiveCluster] = useState<number | undefined>(undefined);
+  const [stageView, setStageView] = useState<KickStageMode>('constellation');
+  const [selectedTag, setSelectedTag] = useState<string | undefined>(initialTag);
+  const [previousHeroTag, setPreviousHeroTag] = useState<string | undefined>(undefined);
   const [query, setQuery] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
   const [itemFilter, setItemFilter] = useState<InspectedItemFilter>('all');
-  const [showAllDiscoveryTags, setShowAllDiscoveryTags] = useState(false);
   const scrollLockRef = useRef<LockableScrollHandle>(null);
-  const reducedMotion = useReducedMotion();
   const dataContextVersion = useDataContextVersion();
 
   useEffect(() => {
@@ -815,69 +412,47 @@ export function HashtagGraphSheet({
     [items, semanticLinks, categories],
   );
 
-  // 군집 필터 칩(수채화 섬 색감과 1:1 매칭 — 연결된 다중 태그 군집 위주)
-  const clusterLegend = useMemo(() => {
-    const clusters = new Map<
-      number,
-      { rep: TagNode; count: number; totalItems: number; categoryName?: string }
-    >();
-    const isBetterRep = (cand: TagNode, current: TagNode) => {
-      const candBad = isUnnaturalHashtagToken(cand.tag);
-      const curBad = isUnnaturalHashtagToken(current.tag);
-      if (candBad !== curBad) return !candBad;
-      return cand.items.length > current.items.length || cand.weight > current.weight;
-    };
-    for (const node of graph) {
-      const existing = clusters.get(node.cluster);
-      if (!existing) {
-        clusters.set(node.cluster, {
-          rep: node,
-          count: 1,
-          totalItems: node.items.length,
-          categoryName: node.categoryName,
-        });
-      } else {
-        existing.count += 1;
-        existing.totalItems += node.items.length;
-        if (isBetterRep(node, existing.rep)) existing.rep = node;
-        if (!existing.categoryName && node.categoryName) existing.categoryName = node.categoryName;
-      }
-    }
-    return [...clusters.entries()]
-      .filter(([, meta]) => meta.count >= 2)
-      .sort(
-        (a, b) =>
-          b[1].count - a[1].count || b[1].totalItems - a[1].totalItems || a[0] - b[0],
-      );
-  }, [graph]);
+  const topicPlanets = useMemo(
+    () =>
+      aggregateTopicPlanets(graph, {
+        maxPlanets: MAX_TOPIC_PLANETS,
+        minClusterSize: 2,
+        isBadLabel: isUnnaturalHashtagToken,
+      }),
+    [graph],
+  );
 
-  const effectiveCluster =
-    activeCluster !== undefined && clusterLegend.some(([id]) => id === activeCluster)
-      ? activeCluster
-      : undefined;
+  const hasMultipleTopics = topicPlanets.length >= 2;
 
   const sortedGraphTags = useMemo(
     () =>
-      [...graph]
-        .filter((n) => effectiveCluster === undefined || n.cluster === effectiveCluster)
-        .sort(
-          (a, b) =>
-            b.items.length - a.items.length ||
-            b.weight - a.weight ||
-            a.tag.localeCompare(b.tag, 'ko'),
-        ),
-    [effectiveCluster, graph],
+      [...graph].sort(
+        (a, b) =>
+          b.items.length - a.items.length ||
+          b.links.size + (b.semanticLinks?.size ?? 0) - (a.links.size + (a.semanticLinks?.size ?? 0)) ||
+          b.weight - a.weight ||
+          a.tag.localeCompare(b.tag, 'ko'),
+      ),
+    [graph],
   );
+
+  const defaultHeroTag = topicPlanets[0]?.hubTag ?? sortedGraphTags[0]?.tag;
+
+  const effectiveHeroTag = useMemo(() => {
+    if (selectedTag && graph.some((n) => n.tag === selectedTag)) return selectedTag;
+    return defaultHeroTag;
+  }, [defaultHeroTag, graph, selectedTag]);
+
+  const effectiveStageView: KickStageMode =
+    stageView === 'galaxy' && hasMultipleTopics ? 'galaxy' : 'constellation';
 
   const focusedNode = useMemo(
-    () => (focusedTag ? graph.find((n) => n.tag === focusedTag) : undefined),
-    [graph, focusedTag],
+    () => (effectiveHeroTag ? graph.find((n) => n.tag === effectiveHeroTag) : undefined),
+    [effectiveHeroTag, graph],
   );
 
-  const focusedNodeHasNeighbors = Boolean(
-    focusedNode &&
-      (focusedNode.links.size > 0 || (focusedNode.semanticLinks?.size ?? 0) > 0),
-  );
+  const activeTopicCluster =
+    effectiveStageView === 'constellation' ? focusedNode?.cluster : undefined;
 
   const normalizedQuery = query.trim().toLowerCase().replace(/^#+/, '');
   const matchedNodes = useMemo(
@@ -903,8 +478,20 @@ export function HashtagGraphSheet({
     [matchedNodes, normalizedQuery],
   );
 
-  // 직접 연결 + 비슷한 주제 태그를 1줄로 통합해요(ML 퍼센트·임베딩·문맥 용어 제거).
-  const unifiedNeighbors = useMemo(() => {
+  // 전체 그래프 고유 항목 요약 ('전체' 은하 뷰에서 3색 링을 범례 없이 자연스럽게 설명해요)
+  const galaxyDomainSummary = useMemo(() => {
+    const dedup = new Map<string, TagGraphItem>();
+    for (const node of graph) {
+      for (const item of node.items) {
+        const key = `${item.kind ?? 'event'}:${item.id}`;
+        if (!dedup.has(key)) dedup.set(key, item);
+      }
+    }
+    return computeDomainArcBreakdown([...dedup.values()]);
+  }, [graph]);
+
+  // 현재 히어로 태그의 전체 연결 이웃 목록(스테이지 6개 초과 시 하단 보조 탐색용)
+  const allHeroNeighbors = useMemo(() => {
     if (!focusedNode) return [];
     const seen = new Set<string>([focusedNode.tag]);
     const list: { tag: string; isSemantic: boolean }[] = [];
@@ -928,8 +515,18 @@ export function HashtagGraphSheet({
         }
       }
     }
-    return list.slice(0, 10);
+    return list;
   }, [focusedNode]);
+
+  const overflowNeighbors = useMemo(
+    () => allHeroNeighbors.slice(MAX_STAGE_SATELLITES, MAX_STAGE_SATELLITES + 12),
+    [allHeroNeighbors],
+  );
+
+  const fallbackExploreTags = useMemo(() => {
+    if (!focusedNode || allHeroNeighbors.length > 0) return [];
+    return sortedGraphTags.filter((n) => n.tag !== focusedNode.tag).slice(0, 8);
+  }, [allHeroNeighbors.length, focusedNode, sortedGraphTags]);
 
   const focusedBreakdown = useMemo(() => {
     if (!focusedNode) {
@@ -946,8 +543,20 @@ export function HashtagGraphSheet({
     };
   }, [focusedNode]);
 
-  const showItemKindFilters = focusedBreakdown.mixedKindCount >= 2 && focusedBreakdown.total > 4;
-  const effectiveItemFilter: InspectedItemFilter = showItemKindFilters ? itemFilter : 'all';
+  const canFilterByKind = focusedBreakdown.mixedKindCount >= 2;
+  const effectiveItemFilter: InspectedItemFilter = useMemo(() => {
+    if (!canFilterByKind) return 'all';
+    if (itemFilter === 'event' && focusedBreakdown.events === 0) return 'all';
+    if (itemFilter === 'task' && focusedBreakdown.tasks === 0) return 'all';
+    if (itemFilter === 'document' && focusedBreakdown.documents === 0) return 'all';
+    return itemFilter;
+  }, [
+    canFilterByKind,
+    focusedBreakdown.documents,
+    focusedBreakdown.events,
+    focusedBreakdown.tasks,
+    itemFilter,
+  ]);
 
   const sortedFocusedItems = useMemo(() => {
     if (!focusedNode) return [];
@@ -1007,40 +616,44 @@ export function HashtagGraphSheet({
     [eventById, onClose, onSelectEvent, onSelectTask, taskById],
   );
 
-  const handleSelectTag = useCallback(
-    (tag: string | undefined, preferredLens?: CanvasLens) => {
+  const handlePromoteTag = useCallback(
+    (tag: string) => {
+      if (effectiveHeroTag && effectiveHeroTag !== tag) {
+        setPreviousHeroTag(effectiveHeroTag);
+      }
+      setSelectedTag(tag);
+      setStageView('constellation');
       setItemFilter('all');
-      setFocusedTag(tag);
-      if (!tag) {
-        setCanvasLens('map');
-        return;
-      }
-      if (preferredLens) {
-        setCanvasLens(preferredLens);
-        return;
-      }
-      // 연결이 있는 태그를 고르면 시그니처 오빗 집중 뷰로 자연스럽게 전환하고, 고립 태그는 지도에서 강조해요.
-      const target = graph.find((n) => n.tag === tag);
-      const hasLinks = Boolean(
-        target && (target.links.size > 0 || (target.semanticLinks?.size ?? 0) > 0),
-      );
-      setCanvasLens(hasLinks ? 'orbit' : 'map');
     },
-    [graph],
+    [effectiveHeroTag],
   );
 
-  const handleSelectCluster = useCallback((clusterId: number | undefined) => {
-    setActiveCluster(clusterId);
-    setFocusedTag(undefined);
-    setCanvasLens('map');
+  const handleSelectTopicPlanet = useCallback(
+    (planet: TopicPlanet) => {
+      setPreviousHeroTag(undefined);
+      setSelectedTag(planet.hubTag);
+      setStageView('constellation');
+      setItemFilter('all');
+    },
+    [],
+  );
+
+  const handleSelectGalaxy = useCallback(() => {
+    setStageView('galaxy');
+    setItemFilter('all');
   }, []);
 
+  const handleToggleItemKind = useCallback(
+    (kind: 'event' | 'task' | 'document') => {
+      if (!canFilterByKind) return;
+      setItemFilter((prev) => (prev === kind ? 'all' : kind));
+    },
+    [canFilterByKind],
+  );
+
   const focusedStyle = focusedNode
-    ? CLUSTER_STYLES[focusedNode.cluster % CLUSTER_STYLES.length]
+    ? CLUSTER_STYLES[Math.abs(focusedNode.cluster) % CLUSTER_STYLES.length]
     : CLUSTER_STYLES[0];
-  const discoveryTags = showAllDiscoveryTags
-    ? sortedGraphTags
-    : sortedGraphTags.slice(0, DEFAULT_DISCOVERY_TAG_LIMIT);
 
   return (
     <Modal
@@ -1150,17 +763,26 @@ export function HashtagGraphSheet({
               matchedNodes.length > 0 ? (
                 <View className="flex-row flex-wrap gap-1.5">
                   {matchedNodes.slice(0, 6).map((node) => {
-                    const active = focusedTag === node.tag;
+                    const active =
+                      effectiveStageView === 'constellation' && effectiveHeroTag === node.tag;
+                    const style = CLUSTER_STYLES[Math.abs(node.cluster) % CLUSTER_STYLES.length];
                     return (
                       <Pressable
                         key={node.tag}
                         accessibilityRole="button"
                         accessibilityState={{ selected: active }}
-                        onPress={() => handleSelectTag(node.tag)}
-                        className={`min-h-[36px] flex-row items-center gap-1 rounded-full border px-3 py-1 ${
-                          active ? 'border-primary bg-primary' : 'border-border bg-card'
+                        onPress={() => {
+                          handlePromoteTag(node.tag);
+                          setSearchOpen(false);
+                          setQuery('');
+                        }}
+                        className={`min-h-[36px] flex-row items-center gap-1.5 rounded-full border px-3 py-1 ${
+                          active
+                            ? 'border-primary bg-primary'
+                            : 'border-border bg-card dark:bg-muted'
                         }`}
                       >
+                        {!active ? <View className={`h-2 w-2 rounded-full ${style.bg}`} /> : null}
                         <Text
                           className={`text-xs font-semibold ${
                             active ? 'text-primary-foreground' : 'text-foreground'
@@ -1189,7 +811,7 @@ export function HashtagGraphSheet({
         <LockableSheetScrollView
           ref={scrollLockRef}
           className="flex-1"
-          contentContainerClassName="mx-auto w-full max-w-[960px] gap-3.5 px-4 pb-8 pt-3"
+          contentContainerClassName="mx-auto w-full max-w-[960px] gap-3 px-4 pb-8 pt-2.5"
         >
           {viewMode === 'documents' ? (
             <DocumentClusterView
@@ -1197,7 +819,7 @@ export function HashtagGraphSheet({
               onOpenDocument={handleOpenDocument}
             />
           ) : graph.length === 0 ? (
-            <View className="items-center gap-3 rounded-xl border border-border bg-card px-5 py-10">
+            <View className="items-center gap-3 rounded-2xl border border-border bg-card px-5 py-10">
               <View className="h-12 w-12 items-center justify-center rounded-full bg-muted">
                 <Icon as={HashIcon} size={22} className="text-muted-foreground" />
               </View>
@@ -1212,61 +834,88 @@ export function HashtagGraphSheet({
             </View>
           ) : (
             <>
-              {/* 수채화 군집 색감과 1:1로 이어지는 1줄 군집 필터 칩 (군집 2개 이상일 때만) */}
-              {clusterLegend.length > 1 ? (
+              {/* KICK 2.0 1:1 리빙 스테이지 (줌 독·하단 범례·군집 테두리 없이 60fps 1손 드래그) */}
+              <KineticNebulaStage
+                source={effectiveSource}
+                mode={effectiveStageView}
+                graph={graph}
+                heroTag={effectiveHeroTag}
+                previousHeroTag={previousHeroTag}
+                topicPlanets={topicPlanets}
+                matchedTags={matchedTags}
+                onScrollLockChange={handleGraphInteractionLock}
+                onPromoteTag={handlePromoteTag}
+                onSelectPlanet={handleSelectTopicPlanet}
+              />
+
+              {/* 엄지 영역 주제 전환 레일: 스테이지 바로 아래에서 한 손으로 '전체' 은하와 각 주제를 전환해요 */}
+              {hasMultipleTopics ? (
                 <ScrollView
                   horizontal
+                  nestedScrollEnabled
                   showsHorizontalScrollIndicator={false}
-                  contentContainerClassName="flex-row items-center gap-1.5"
+                  contentContainerClassName="flex-row items-center gap-2 py-0.5"
                 >
                   <Pressable
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: effectiveCluster === undefined }}
-                    onPress={() => handleSelectCluster(undefined)}
-                    className={`min-h-[36px] justify-center rounded-full border px-3.5 py-1 ${
-                      effectiveCluster === undefined
+                    accessibilityRole="tab"
+                    accessibilityState={{ selected: effectiveStageView === 'galaxy' }}
+                    onPress={handleSelectGalaxy}
+                    className={`min-h-[38px] flex-row items-center gap-1.5 rounded-full border px-3.5 py-1.5 ${
+                      effectiveStageView === 'galaxy'
                         ? 'border-foreground bg-foreground'
                         : 'border-border bg-card dark:bg-muted'
                     }`}
                   >
+                    <Icon
+                      as={SparklesIcon}
+                      size={13}
+                      className={
+                        effectiveStageView === 'galaxy'
+                          ? 'text-background'
+                          : 'text-muted-foreground'
+                      }
+                    />
                     <Text
-                      className={`text-xs font-bold ${
-                        effectiveCluster === undefined ? 'text-background' : 'text-foreground'
+                      className={`text-xs ${
+                        effectiveStageView === 'galaxy'
+                          ? 'font-bold text-background'
+                          : 'font-semibold text-foreground'
                       }`}
                     >
                       전체
                     </Text>
                   </Pressable>
-                  {clusterLegend.slice(0, 8).map(([cid, meta]) => {
-                    const active = effectiveCluster === cid;
-                    const style = CLUSTER_STYLES[cid % CLUSTER_STYLES.length];
-                    const cleanLabel = meta.categoryName ?? meta.rep.tag.replace(/^#/, '');
+
+                  {topicPlanets.map((planet) => {
+                    const active =
+                      effectiveStageView === 'constellation' &&
+                      activeTopicCluster === planet.clusterId;
+                    const style =
+                      CLUSTER_STYLES[Math.abs(planet.clusterId) % CLUSTER_STYLES.length];
                     return (
                       <Pressable
-                        key={`cluster-chip-${cid}`}
-                        accessibilityRole="button"
+                        key={`topic-rail-${planet.clusterId}`}
+                        accessibilityRole="tab"
                         accessibilityState={{ selected: active }}
-                        onPress={() => handleSelectCluster(active ? undefined : cid)}
-                        className={`min-h-[36px] flex-row items-center gap-1.5 rounded-full border px-3 py-1 ${
+                        onPress={() => handleSelectTopicPlanet(planet)}
+                        className={`min-h-[38px] flex-row items-center gap-1.5 rounded-full border px-3.5 py-1.5 ${
                           active
-                            ? 'border-foreground bg-foreground'
+                            ? `${style.border} ${style.soft}`
                             : 'border-border bg-card dark:bg-muted'
                         }`}
                       >
                         <View className={`h-2 w-2 rounded-full ${style.bg}`} />
                         <Text
-                          className={`text-xs font-semibold ${
-                            active ? 'text-background' : 'text-foreground'
+                          className={`text-xs ${
+                            active
+                              ? 'font-bold text-foreground'
+                              : 'font-semibold text-foreground'
                           }`}
                         >
-                          {cleanLabel}
+                          {planet.label}
                         </Text>
-                        <Text
-                          className={`text-xs tabular-nums ${
-                            active ? 'text-background/75' : 'text-muted-foreground'
-                          }`}
-                        >
-                          {meta.count}
+                        <Text className="text-xs font-medium tabular-nums text-muted-foreground">
+                          {planet.tagCount}
                         </Text>
                       </Pressable>
                     );
@@ -1274,74 +923,95 @@ export function HashtagGraphSheet({
                 </ScrollView>
               ) : null}
 
-              {/* KICK 히어로 캔버스 (수채화 군집 + 곡선 베지어 + Dual-Arc 도넛 + 오빗 + 0-리렌더 드래그) */}
-              <InteractiveKickCanvas
-                source={effectiveSource}
-                graph={graph}
-                focusedTag={focusedTag}
-                focusedNodeHasNeighbors={focusedNodeHasNeighbors}
-                canvasLens={canvasLens}
-                activeCluster={effectiveCluster}
-                matchedTags={matchedTags}
-                reducedMotion={reducedMotion}
-                onChangeLens={setCanvasLens}
-                onPanActiveChange={handleGraphInteractionLock}
-                onSelect={handleSelectTag}
-              />
-
-              {/* 하단 영역: 미선택 시 '자주 쓴 태그', 선택 시 KICK 3색 비율 스트립 상세 카드 */}
-              {!focusedNode ? (
-                <View className="gap-3 rounded-xl border border-border bg-card p-4">
-                  <View className="gap-0.5">
-                    <View className="flex-row items-center justify-between gap-2">
-                      <Text className="text-sm font-bold text-foreground">자주 쓴 태그</Text>
-                      <Text className="text-xs font-medium tabular-nums text-muted-foreground">
-                        총 {sortedGraphTags.length}개
-                      </Text>
-                    </View>
-                    <Text className="text-xs text-muted-foreground">
-                      태그를 누르면 연결된 일정과 문서를 바로 볼 수 있어요.
+              {/* 하단 컨텍스트 패널: 별자리 뷰 = 즉시 항목 + 3색 디코더/필터 칩, '전체' 은하 뷰 = 1줄 요약 + 주제 프리뷰 */}
+              {effectiveStageView === 'galaxy' ? (
+                <View className="gap-2.5">
+                  {/* 1줄 라이브 도메인 요약 (범례 없이 주제 행성 Dual-Arc 3색을 즉시 이해시켜요) */}
+                  <View className="flex-row flex-wrap items-center justify-between gap-2 rounded-2xl border border-border bg-card px-4 py-3">
+                    <Text className="text-sm font-bold text-foreground">
+                      주제 {topicPlanets.length}개
                     </Text>
-                  </View>
-
-                  <View className="flex-row flex-wrap gap-2">
-                    {discoveryTags.map((node) => {
-                      const style = CLUSTER_STYLES[node.cluster % CLUSTER_STYLES.length];
-                      return (
-                        <Pressable
-                          key={node.tag}
-                          accessibilityRole="button"
-                          accessibilityLabel={`${node.tag}, ${node.items.length}건`}
-                          onPress={() => handleSelectTag(node.tag)}
-                          className="min-h-[38px] flex-row items-center gap-1.5 rounded-full border border-border bg-background px-3 py-1.5 active:bg-muted dark:bg-muted/70"
-                        >
-                          <View className={`h-2 w-2 rounded-full ${style.bg}`} />
-                          <Text className="text-xs font-semibold text-foreground">{node.tag}</Text>
-                          <Text className="text-xs font-medium tabular-nums text-muted-foreground">
-                            {node.items.length}
+                    <View className="flex-row flex-wrap items-center gap-x-3 gap-y-1">
+                      {galaxyDomainSummary.eventCount > 0 ? (
+                        <View className="flex-row items-center gap-1.5">
+                          <View className="h-2 w-2 rounded-full bg-event" />
+                          <Text className="text-xs font-semibold tabular-nums text-foreground">
+                            일정 {galaxyDomainSummary.eventCount}
                           </Text>
-                        </Pressable>
-                      );
-                    })}
+                        </View>
+                      ) : null}
+                      {galaxyDomainSummary.taskCount > 0 ? (
+                        <View className="flex-row items-center gap-1.5">
+                          <View className="h-2 w-2 rounded-full bg-task" />
+                          <Text className="text-xs font-semibold tabular-nums text-foreground">
+                            할 일 {galaxyDomainSummary.taskCount}
+                          </Text>
+                        </View>
+                      ) : null}
+                      {galaxyDomainSummary.docCount > 0 ? (
+                        <View className="flex-row items-center gap-1.5">
+                          <View className="h-2 w-2 rounded-full bg-idea" />
+                          <Text className="text-xs font-semibold tabular-nums text-foreground">
+                            세션 {galaxyDomainSummary.docCount}
+                          </Text>
+                        </View>
+                      ) : null}
+                    </View>
                   </View>
 
-                  {sortedGraphTags.length > DEFAULT_DISCOVERY_TAG_LIMIT ? (
-                    <Pressable
-                      accessibilityRole="button"
-                      onPress={() => setShowAllDiscoveryTags((prev) => !prev)}
-                      className="min-h-[40px] items-center justify-center rounded-lg border border-border bg-muted/40 active:bg-muted"
-                    >
-                      <Text className="text-xs font-semibold text-primary">
-                        {showAllDiscoveryTags
-                          ? '간단히 보기'
-                          : `전체 ${sortedGraphTags.length}개 태그 보기`}
-                      </Text>
-                    </Pressable>
-                  ) : null}
+                  {/* 주제별 컴팩트 프리뷰 카드 (행성 펼치기 또는 개별 태그 1탭 이동) */}
+                  {topicPlanets.map((planet) => {
+                    const style =
+                      CLUSTER_STYLES[Math.abs(planet.clusterId) % CLUSTER_STYLES.length];
+                    return (
+                      <View
+                        key={`planet-card-${planet.clusterId}`}
+                        className="gap-2.5 rounded-2xl border border-border bg-card p-3.5"
+                      >
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={`${planet.label} 주제 별자리 열기`}
+                          onPress={() => handleSelectTopicPlanet(planet)}
+                          className="min-h-[36px] flex-row items-center justify-between gap-2 active:opacity-75"
+                        >
+                          <View className="flex-1 flex-row items-center gap-2">
+                            <View className={`h-2.5 w-2.5 rounded-full ${style.bg}`} />
+                            <Text
+                              numberOfLines={1}
+                              className="text-sm font-bold text-foreground"
+                            >
+                              {planet.label}
+                            </Text>
+                            <Text className="text-xs font-medium tabular-nums text-muted-foreground">
+                              태그 {planet.tagCount}개, {planet.itemCount}건
+                            </Text>
+                          </View>
+                          <Icon
+                            as={ChevronRightIcon}
+                            size={16}
+                            className="text-muted-foreground"
+                          />
+                        </Pressable>
+
+                        <View className="flex-row flex-wrap gap-1.5">
+                          {planet.tags.slice(0, 4).map((tag) => (
+                            <Pressable
+                              key={`preview-${planet.clusterId}-${tag}`}
+                              accessibilityRole="button"
+                              onPress={() => handlePromoteTag(tag)}
+                              className="min-h-[34px] justify-center rounded-full border border-border bg-background px-3 py-1 active:bg-muted dark:bg-muted/80"
+                            >
+                              <Text className="text-xs font-semibold text-foreground">{tag}</Text>
+                            </Pressable>
+                          ))}
+                        </View>
+                      </View>
+                    );
+                  })}
                 </View>
-              ) : (
-                <View className="gap-3.5 rounded-xl border border-border bg-card p-4">
-                  {/* KICK 선택 태그 헤더 (군집 좌측 강조 바 + 함께 연결 배지 + 선택 해제) */}
+              ) : focusedNode ? (
+                <View className="gap-3 rounded-2xl border border-border bg-card p-4">
+                  {/* 히어로 태그 헤더 + 히어로 링과 1:1 대응하는 3색 디코더/필터 칩 */}
                   <View className={`gap-2.5 border-l-4 pl-3 ${focusedStyle.borderLeft}`}>
                     <View className="flex-row items-center justify-between gap-2">
                       <View className="flex-1 flex-row flex-wrap items-center gap-2">
@@ -1362,91 +1032,240 @@ export function HashtagGraphSheet({
                             </Text>
                           </View>
                         ) : null}
-                        <Text className="text-xs font-semibold tabular-nums text-muted-foreground">
-                          총 {focusedBreakdown.total}건
-                        </Text>
                       </View>
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel="태그 선택 해제"
-                        onPress={() => handleSelectTag(undefined)}
-                        className="min-h-[34px] justify-center rounded-full border border-border bg-background px-3 py-1 active:bg-muted dark:bg-muted"
-                      >
-                        <Text className="text-xs font-semibold text-muted-foreground">
-                          선택 해제
-                        </Text>
-                      </Pressable>
+                      <Text className="text-xs font-semibold tabular-nums text-muted-foreground">
+                        총 {focusedBreakdown.total}건
+                      </Text>
                     </View>
 
-                    {/* 시그니처 3색 도메인 비율 스트립 + WCAG 대비 안전 1줄 요약 */}
+                    {/* 별도 범례 없이 히어로 태양 3색 링을 즉시 해독하면서 목록 필터까지 겸하는 1줄 칩 */}
                     {focusedBreakdown.total > 0 ? (
-                      <View className="gap-1.5">
-                        <View className="h-2 w-full flex-row overflow-hidden rounded-full bg-muted">
-                          {focusedBreakdown.events > 0 ? (
-                            <View
-                              className="bg-event"
-                              style={{ flex: focusedBreakdown.events }}
-                            />
-                          ) : null}
-                          {focusedBreakdown.tasks > 0 ? (
-                            <View
-                              className="bg-task"
-                              style={{ flex: focusedBreakdown.tasks }}
-                            />
-                          ) : null}
-                          {focusedBreakdown.documents > 0 ? (
-                            <View
-                              className="bg-idea"
-                              style={{ flex: focusedBreakdown.documents }}
-                            />
-                          ) : null}
-                        </View>
-                        <View className="flex-row flex-wrap items-center gap-x-3 gap-y-1">
-                          {focusedBreakdown.events > 0 ? (
-                            <View className="flex-row items-center gap-1">
-                              <View className="h-2 w-2 rounded-full bg-event" />
-                              <Text className="text-xs font-medium text-foreground">
-                                일정 {focusedBreakdown.events}건
-                              </Text>
-                            </View>
-                          ) : null}
-                          {focusedBreakdown.tasks > 0 ? (
-                            <View className="flex-row items-center gap-1">
-                              <View className="h-2 w-2 rounded-full bg-task" />
-                              <Text className="text-xs font-medium text-foreground">
-                                할 일 {focusedBreakdown.tasks}건
-                              </Text>
-                            </View>
-                          ) : null}
-                          {focusedBreakdown.documents > 0 ? (
-                            <View className="flex-row items-center gap-1">
-                              <View className="h-2 w-2 rounded-full bg-idea" />
-                              <Text className="text-xs font-medium text-foreground">
-                                세션 문서 {focusedBreakdown.documents}건
-                              </Text>
-                            </View>
-                          ) : null}
-                        </View>
-                      </View>
+                      <ScrollView
+                        horizontal
+                        nestedScrollEnabled
+                        showsHorizontalScrollIndicator={false}
+                        contentContainerClassName="flex-row items-center gap-1.5"
+                      >
+                        {canFilterByKind ? (
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityState={{ selected: effectiveItemFilter === 'all' }}
+                            onPress={() => setItemFilter('all')}
+                            className={`min-h-[34px] justify-center rounded-full border px-3 py-1 ${
+                              effectiveItemFilter === 'all'
+                                ? 'border-foreground bg-foreground'
+                                : 'border-border bg-background dark:bg-muted'
+                            }`}
+                          >
+                            <Text
+                              className={`text-xs font-semibold tabular-nums ${
+                                effectiveItemFilter === 'all'
+                                  ? 'text-background'
+                                  : 'text-foreground'
+                              }`}
+                            >
+                              전체 {focusedBreakdown.total}
+                            </Text>
+                          </Pressable>
+                        ) : null}
+
+                        {focusedBreakdown.events > 0 ? (
+                          <Pressable
+                            accessibilityRole={canFilterByKind ? 'button' : 'text'}
+                            accessibilityState={
+                              canFilterByKind
+                                ? { selected: effectiveItemFilter === 'event' }
+                                : undefined
+                            }
+                            onPress={() => handleToggleItemKind('event')}
+                            className={`min-h-[34px] flex-row items-center gap-1.5 rounded-full border px-3 py-1 ${
+                              effectiveItemFilter === 'event'
+                                ? 'border-event bg-event-soft'
+                                : 'border-border bg-background dark:bg-muted'
+                            }`}
+                          >
+                            <View className="h-2 w-2 rounded-full bg-event" />
+                            <Text className="text-xs font-semibold tabular-nums text-foreground">
+                              일정 {focusedBreakdown.events}
+                            </Text>
+                          </Pressable>
+                        ) : null}
+
+                        {focusedBreakdown.tasks > 0 ? (
+                          <Pressable
+                            accessibilityRole={canFilterByKind ? 'button' : 'text'}
+                            accessibilityState={
+                              canFilterByKind
+                                ? { selected: effectiveItemFilter === 'task' }
+                                : undefined
+                            }
+                            onPress={() => handleToggleItemKind('task')}
+                            className={`min-h-[34px] flex-row items-center gap-1.5 rounded-full border px-3 py-1 ${
+                              effectiveItemFilter === 'task'
+                                ? 'border-task bg-task-soft'
+                                : 'border-border bg-background dark:bg-muted'
+                            }`}
+                          >
+                            <View className="h-2 w-2 rounded-full bg-task" />
+                            <Text className="text-xs font-semibold tabular-nums text-foreground">
+                              할 일 {focusedBreakdown.tasks}
+                            </Text>
+                          </Pressable>
+                        ) : null}
+
+                        {focusedBreakdown.documents > 0 ? (
+                          <Pressable
+                            accessibilityRole={canFilterByKind ? 'button' : 'text'}
+                            accessibilityState={
+                              canFilterByKind
+                                ? { selected: effectiveItemFilter === 'document' }
+                                : undefined
+                            }
+                            onPress={() => handleToggleItemKind('document')}
+                            className={`min-h-[34px] flex-row items-center gap-1.5 rounded-full border px-3 py-1 ${
+                              effectiveItemFilter === 'document'
+                                ? 'border-idea bg-idea-soft'
+                                : 'border-border bg-background dark:bg-muted'
+                            }`}
+                          >
+                            <View className="h-2 w-2 rounded-full bg-idea" />
+                            <Text className="text-xs font-semibold tabular-nums text-foreground">
+                              세션 {focusedBreakdown.documents}
+                            </Text>
+                          </Pressable>
+                        ) : null}
+                      </ScrollView>
                     ) : null}
                   </View>
 
-                  {/* 1줄 연결된 태그 칩 (직접 연결=실선, 비슷한 주제=은은한 점선, ML 수치 없음) */}
-                  <View className="gap-2">
-                    <Text className="text-xs font-bold text-muted-foreground">연결된 태그</Text>
-                    {unifiedNeighbors.length > 0 ? (
+                  {/* 첫 화면 스크롤 없이 바로 보이는 관련 일정·할 일·세션 목록 */}
+                  <View className="border-t border-border pt-2">
+                    {sortedFocusedItems.map((item, idx) => {
+                      if (item.kind === 'document') {
+                        const dateStr = item.updatedAt ? dayKey(item.updatedAt) : '';
+                        const metaText = dateStr
+                          ? `${item.subtitle ?? '세션 문서'}, ${dateStr}`
+                          : (item.subtitle ?? '세션 문서');
+                        return (
+                          <View key={`doc:${item.id}`}>
+                            {idx > 0 ? <View className="h-px bg-border" /> : null}
+                            <Pressable
+                              accessibilityRole="button"
+                              accessibilityLabel={`세션 문서 ${item.title} 열기`}
+                              onPress={() => handleOpenDocument(item.id)}
+                              className="min-h-[56px] flex-row items-center gap-3 py-2.5 active:opacity-75"
+                            >
+                              <View className="h-9 w-9 items-center justify-center rounded-lg bg-idea-soft">
+                                <Icon as={FileTextIcon} size={16} className="text-idea" />
+                              </View>
+                              <View className="flex-1 gap-0.5">
+                                <Text
+                                  numberOfLines={1}
+                                  className="text-sm font-semibold text-foreground"
+                                >
+                                  {item.title}
+                                </Text>
+                                <Text
+                                  numberOfLines={1}
+                                  className="text-xs text-muted-foreground"
+                                >
+                                  {metaText}
+                                </Text>
+                              </View>
+                              <View className="flex-row items-center gap-1.5">
+                                <View className="rounded-full border border-idea/35 bg-idea-soft px-2 py-0.5">
+                                  <Text className="text-xs font-semibold text-foreground">
+                                    세션
+                                  </Text>
+                                </View>
+                                <Icon
+                                  as={ChevronRightIcon}
+                                  size={15}
+                                  className="text-muted-foreground"
+                                />
+                              </View>
+                            </Pressable>
+                          </View>
+                        );
+                      }
+
+                      const cardType = item.kind === 'task' ? 'task' : 'event';
+                      const cardTypeLabel = item.kind === 'task' ? '할 일' : '일정';
+                      const dateStr = item.startAt ? dayKey(item.startAt) : '';
+                      const timeRange = formatTimeRangeLabel(item.startAt, item.endAt);
+                      const metaText = dateStr
+                        ? timeRange
+                          ? `${dateStr} (${timeRange})`
+                          : dateStr
+                        : '시간 미정';
+                      const canOpen =
+                        (item.kind === 'event' && Boolean(onSelectEvent)) ||
+                        (item.kind === 'task' && Boolean(onSelectTask));
+                      const actionLabel = item.kind === 'event' ? '수정' : '시간 잡기';
+
+                      const rowCard = (
+                        <RailCard
+                          type={cardType}
+                          title={item.title}
+                          meta={metaText}
+                          right={
+                            <View className="flex-row items-center gap-1.5">
+                              <TypeChip type={cardType} />
+                              {canOpen ? (
+                                <View className="flex-row items-center gap-0.5">
+                                  <Text className="text-xs font-semibold text-primary">
+                                    {actionLabel}
+                                  </Text>
+                                  <Icon
+                                    as={ChevronRightIcon}
+                                    size={15}
+                                    className="text-muted-foreground"
+                                  />
+                                </View>
+                              ) : null}
+                            </View>
+                          }
+                        />
+                      );
+
+                      return (
+                        <View key={`cal:${item.id}`}>
+                          {idx > 0 ? <View className="h-px bg-border" /> : null}
+                          {canOpen ? (
+                            <Pressable
+                              accessibilityRole="button"
+                              accessibilityLabel={`${cardTypeLabel} ${item.title} ${actionLabel}`}
+                              onPress={() => handleOpenCalendarItem(item)}
+                              className="active:opacity-80"
+                            >
+                              {rowCard}
+                            </Pressable>
+                          ) : (
+                            rowCard
+                          )}
+                        </View>
+                      );
+                    })}
+                  </View>
+
+                  {/* 스테이지 6개를 넘는 추가 연결 태그 또는 고립 태그일 때의 다른 태그 탐색 */}
+                  {overflowNeighbors.length > 0 ? (
+                    <View className="gap-2 border-t border-border pt-3">
+                      <Text className="text-xs font-bold text-muted-foreground">
+                        더 연결된 태그 {overflowNeighbors.length}개
+                      </Text>
                       <ScrollView
                         horizontal
+                        nestedScrollEnabled
                         showsHorizontalScrollIndicator={false}
                         contentContainerClassName="flex-row gap-1.5"
                       >
-                        {unifiedNeighbors.map((entry) => (
+                        {overflowNeighbors.map((entry) => (
                           <Pressable
-                            key={entry.tag}
+                            key={`overflow-${entry.tag}`}
                             accessibilityRole="button"
-                            accessibilityLabel={`${entry.tag} 태그로 이동`}
-                            onPress={() => handleSelectTag(entry.tag)}
-                            className={`min-h-[36px] justify-center rounded-full border px-3 py-1 active:opacity-80 ${
+                            onPress={() => handlePromoteTag(entry.tag)}
+                            className={`min-h-[34px] justify-center rounded-full border px-3 py-1 active:opacity-80 ${
                               entry.isSemantic
                                 ? 'border-dashed border-ai/55 bg-background dark:bg-muted'
                                 : 'border-primary/35 bg-primary-soft'
@@ -1464,176 +1283,33 @@ export function HashtagGraphSheet({
                           </Pressable>
                         ))}
                       </ScrollView>
-                    ) : (
-                      <Text className="text-xs text-muted-foreground">
-                        연결된 태그가 아직 없어요.
-                      </Text>
-                    )}
-                  </View>
-
-                  {/* 관련 항목 목록 */}
-                  <View className="gap-2 border-t border-border pt-3">
-                    <Text className="text-xs font-bold text-muted-foreground">
-                      관련 항목 {sortedFocusedItems.length}
-                    </Text>
-
-                    {showItemKindFilters ? (
-                      <ScrollView
-                        horizontal
-                        showsHorizontalScrollIndicator={false}
-                        contentContainerClassName="flex-row gap-1.5 pb-1"
-                      >
-                        {(
-                          [
-                            ['all', `전체 ${focusedBreakdown.total}`],
-                            ...(focusedBreakdown.events > 0
-                              ? [['event', `일정 ${focusedBreakdown.events}`] as const]
-                              : []),
-                            ...(focusedBreakdown.tasks > 0
-                              ? [['task', `할 일 ${focusedBreakdown.tasks}`] as const]
-                              : []),
-                            ...(focusedBreakdown.documents > 0
-                              ? [['document', `세션 ${focusedBreakdown.documents}`] as const]
-                              : []),
-                          ] as const
-                        ).map(([key, label]) => {
-                          const active = effectiveItemFilter === key;
+                    </View>
+                  ) : fallbackExploreTags.length > 0 ? (
+                    <View className="gap-2 border-t border-border pt-3">
+                      <Text className="text-xs font-bold text-muted-foreground">다른 태그</Text>
+                      <View className="flex-row flex-wrap gap-1.5">
+                        {fallbackExploreTags.map((node) => {
+                          const style =
+                            CLUSTER_STYLES[Math.abs(node.cluster) % CLUSTER_STYLES.length];
                           return (
                             <Pressable
-                              key={key}
+                              key={`explore-${node.tag}`}
                               accessibilityRole="button"
-                              accessibilityState={{ selected: active }}
-                              onPress={() => setItemFilter(key)}
-                              className={`min-h-[34px] justify-center rounded-full border px-3 py-1 ${
-                                active
-                                  ? 'border-foreground bg-foreground'
-                                  : 'border-border bg-background dark:bg-muted'
-                              }`}
+                              onPress={() => handlePromoteTag(node.tag)}
+                              className="min-h-[34px] flex-row items-center gap-1.5 rounded-full border border-border bg-background px-3 py-1 active:bg-muted dark:bg-muted"
                             >
-                              <Text
-                                className={`text-xs font-semibold ${
-                                  active ? 'text-background' : 'text-foreground'
-                                }`}
-                              >
-                                {label}
+                              <View className={`h-2 w-2 rounded-full ${style.bg}`} />
+                              <Text className="text-xs font-semibold text-foreground">
+                                {node.tag}
                               </Text>
                             </Pressable>
                           );
                         })}
-                      </ScrollView>
-                    ) : null}
-
-                    <View>
-                      {sortedFocusedItems.map((item, idx) => {
-                        if (item.kind === 'document') {
-                          const dateStr = item.updatedAt ? dayKey(item.updatedAt) : '';
-                          const metaText = dateStr
-                            ? `${item.subtitle ?? '세션 문서'}, ${dateStr}`
-                            : (item.subtitle ?? '세션 문서');
-                          return (
-                            <View key={`doc:${item.id}`}>
-                              {idx > 0 ? <View className="h-px bg-border" /> : null}
-                              <Pressable
-                                accessibilityRole="button"
-                                accessibilityLabel={`세션 문서 ${item.title} 열기`}
-                                onPress={() => handleOpenDocument(item.id)}
-                                className="min-h-[56px] flex-row items-center gap-3 py-2.5 active:opacity-75"
-                              >
-                                <View className="h-9 w-9 items-center justify-center rounded-lg bg-idea-soft">
-                                  <Icon as={FileTextIcon} size={16} className="text-idea" />
-                                </View>
-                                <View className="flex-1 gap-0.5">
-                                  <Text
-                                    numberOfLines={1}
-                                    className="text-sm font-semibold text-foreground"
-                                  >
-                                    {item.title}
-                                  </Text>
-                                  <Text
-                                    numberOfLines={1}
-                                    className="text-xs text-muted-foreground"
-                                  >
-                                    {metaText}
-                                  </Text>
-                                </View>
-                                <View className="flex-row items-center gap-1.5">
-                                  <View className="rounded-full border border-idea/35 bg-idea-soft px-2 py-0.5">
-                                    <Text className="text-xs font-semibold text-foreground">
-                                      세션
-                                    </Text>
-                                  </View>
-                                  <Icon
-                                    as={ChevronRightIcon}
-                                    size={15}
-                                    className="text-muted-foreground"
-                                  />
-                                </View>
-                              </Pressable>
-                            </View>
-                          );
-                        }
-
-                        const cardType = item.kind === 'task' ? 'task' : 'event';
-                        const cardTypeLabel = item.kind === 'task' ? '할 일' : '일정';
-                        const dateStr = item.startAt ? dayKey(item.startAt) : '';
-                        const timeRange = formatTimeRangeLabel(item.startAt, item.endAt);
-                        const metaText = dateStr
-                          ? timeRange
-                            ? `${dateStr} (${timeRange})`
-                            : dateStr
-                          : '시간 미정';
-                        const canOpen =
-                          (item.kind === 'event' && Boolean(onSelectEvent)) ||
-                          (item.kind === 'task' && Boolean(onSelectTask));
-                        const actionLabel = item.kind === 'event' ? '수정' : '시간 잡기';
-
-                        const rowCard = (
-                          <RailCard
-                            type={cardType}
-                            title={item.title}
-                            meta={metaText}
-                            right={
-                              <View className="flex-row items-center gap-1.5">
-                                <TypeChip type={cardType} />
-                                {canOpen ? (
-                                  <View className="flex-row items-center gap-0.5">
-                                    <Text className="text-xs font-semibold text-primary">
-                                      {actionLabel}
-                                    </Text>
-                                    <Icon
-                                      as={ChevronRightIcon}
-                                      size={15}
-                                      className="text-muted-foreground"
-                                    />
-                                  </View>
-                                ) : null}
-                              </View>
-                            }
-                          />
-                        );
-
-                        return (
-                          <View key={`cal:${item.id}`}>
-                            {idx > 0 ? <View className="h-px bg-border" /> : null}
-                            {canOpen ? (
-                              <Pressable
-                                accessibilityRole="button"
-                                accessibilityLabel={`${cardTypeLabel} ${item.title} ${actionLabel}`}
-                                onPress={() => handleOpenCalendarItem(item)}
-                                className="active:opacity-80"
-                              >
-                                {rowCard}
-                              </Pressable>
-                            ) : (
-                              rowCard
-                            )}
-                          </View>
-                        );
-                      })}
+                      </View>
                     </View>
-                  </View>
+                  ) : null}
                 </View>
-              )}
+              ) : null}
             </>
           )}
         </LockableSheetScrollView>
@@ -1642,34 +1318,18 @@ export function HashtagGraphSheet({
   );
 }
 
-/** 정적 KICK 배경 `<Svg>`(군집 블롭·오빗 레이더·곡선 간선)를 격리해 드래그 중 리렌더 0회로 동결해요. */
+/** 정적 KICK 2.0 배경 `<Svg>`(경계 없는 수채화 성운·별빛·곡선 리본)를 격리해 드래그 중 리렌더 0회로 동결해요. */
 const EdgeLayerHost = forwardRef<
   EdgeLayerHostHandle,
   {
     worldWidth: number;
     worldHeight: number;
-    mode: CanvasLens;
-    orbitRings?: SvgOrbitRings;
-    clusterHulls: readonly SvgClusterHullEntry[];
+    mode: KickStageMode;
+    washes: readonly AmbientNebulaWash[];
     edges: readonly PositionedTagEdge[];
-    nodes: readonly PositionedTagNode[];
-    focusedTag?: string;
-    focusedCluster?: number;
+    activeCluster?: number;
   }
->(function EdgeLayerHost(
-  {
-    worldWidth,
-    worldHeight,
-    mode,
-    orbitRings,
-    clusterHulls,
-    edges,
-    nodes,
-    focusedTag,
-    focusedCluster,
-  },
-  ref,
-) {
+>(function EdgeLayerHost({ worldWidth, worldHeight, mode, washes, edges, activeCluster }, ref) {
   const [hiddenTag, setHiddenTag] = useState<string | null>(null);
 
   useImperativeHandle(
@@ -1694,12 +1354,9 @@ const EdgeLayerHost = forwardRef<
         worldWidth={worldWidth}
         worldHeight={worldHeight}
         mode={mode}
-        orbitRings={orbitRings}
-        clusterHulls={clusterHulls}
+        washes={washes}
         edges={edges}
-        nodes={nodes}
-        focusedTag={focusedTag}
-        focusedCluster={focusedCluster}
+        activeCluster={activeCluster}
         hiddenTag={hiddenTag}
       />
     </View>
@@ -1730,7 +1387,7 @@ function createActiveEdgeSlot(): ActiveEdgeSlot {
 
 /**
  * 사전 마운트된 12슬롯 글로우 네이티브 `<Animated.View>` 연결선 풀이에요.
- * 드래그 이동 프레임 동안 `Animated.Value.setValue`만 호출해 KICK 글로우 연출을 0-리렌더 60fps로 그려요.
+ * 드래그 이동 프레임 동안 `Animated.Value.setValue`만 호출해 비트맵 재할당 0바이트 · 0-리렌더 60fps를 유지해요.
  */
 const ActiveDragEdgePool = memo(
   forwardRef<ActiveEdgePoolHandle>(function ActiveDragEdgePool(_props, ref) {
@@ -1834,7 +1491,7 @@ const ActiveDragEdgePool = memo(
                   height: 7,
                   borderRadius: 4,
                   backgroundColor: slotColor,
-                  opacity: 0.18,
+                  opacity: 0.2,
                 }}
               />
               <View
@@ -1856,124 +1513,40 @@ const ActiveDragEdgePool = memo(
   }),
 );
 
-/** 우하단 컴팩트 줌 캡슐(`- | 맞춤 | +`) + 조건부 위치 초기화 버튼 (독립 리프로 캔버스 리렌더 0회). */
-const ZoomDock = memo(
-  forwardRef<
-    ZoomDockHandle,
-    {
-      hasCustomOffsets: boolean;
-      onZoomOut: () => void;
-      onFitOverview: () => void;
-      onZoomIn: () => void;
-      onResetOffsets: () => void;
-    }
-  >(function ZoomDock(
-    { hasCustomOffsets, onZoomOut, onFitOverview, onZoomIn, onResetOffsets },
-    ref,
-  ) {
-    const [zoomPercent, setZoomPercent] = useState(100);
-
-    useImperativeHandle(
-      ref,
-      () => ({
-        setZoomPercent(next: number) {
-          setZoomPercent((prev) => (prev === next ? prev : next));
-        },
-      }),
-      [],
-    );
-
-    return (
-      <View
-        pointerEvents="box-none"
-        style={{
-          position: 'absolute',
-          right: 12,
-          bottom: 12,
-          zIndex: 40,
-          flexDirection: 'row',
-          alignItems: 'center',
-          gap: 8,
-        }}
-      >
-        {hasCustomOffsets ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="옮긴 해시태그 위치 초기화"
-            onPress={onResetOffsets}
-            className="h-10 w-10 items-center justify-center rounded-full border border-primary/40 bg-primary-soft shadow-sm shadow-black/10 active:opacity-85"
-          >
-            <Icon as={RotateCcwIcon} size={15} className="text-primary-soft-foreground" />
-          </Pressable>
-        ) : null}
-
-        <View className="h-10 flex-row items-center rounded-full border border-border bg-card/95 shadow-sm shadow-black/10 dark:bg-muted/95">
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="지도 축소"
-            onPress={onZoomOut}
-            className="h-10 w-10 items-center justify-center rounded-l-full active:bg-muted"
-          >
-            <Icon as={MinusIcon} size={15} className="text-foreground" />
-          </Pressable>
-          <View className="h-4 w-px bg-border" />
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={`전체 지도에 맞추기, 현재 배율 ${zoomPercent}%`}
-            onPress={onFitOverview}
-            className="h-10 flex-row items-center justify-center gap-1 px-2.5 active:bg-muted"
-          >
-            <Icon as={Maximize2Icon} size={12} className="text-muted-foreground" />
-            <Text className="text-xs font-semibold text-foreground">맞춤</Text>
-          </Pressable>
-          <View className="h-4 w-px bg-border" />
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="지도 확대"
-            onPress={onZoomIn}
-            className="h-10 w-10 items-center justify-center rounded-r-full active:bg-muted"
-          >
-            <Icon as={PlusIcon} size={15} className="text-foreground" />
-          </Pressable>
-        </View>
-      </View>
-    );
-  }),
-);
-
-function InteractiveKickCanvas({
+/**
+ * KICK 2.0 1:1 리빙 스테이지예요.
+ * - 별자리 모드: 중앙 통합 히어로 태양 1개 + 최대 6개 일체형 위성 주얼 캡슐 + 경계 없는 수채화 성운
+ * - 은하('전체') 모드: 최대 6개 비례 주제 행성 + 교차 다리 리본
+ * - 빈 배경 스와이프는 시트 스크롤을 막지 않고, 노드를 잡았을 때만 1손 0-리렌더 60fps 드래그를 실행해요.
+ */
+function KineticNebulaStage({
   source,
+  mode,
   graph,
-  focusedTag,
-  focusedNodeHasNeighbors,
-  canvasLens,
-  activeCluster,
+  heroTag,
+  previousHeroTag,
+  topicPlanets,
   matchedTags,
-  reducedMotion,
-  onChangeLens,
-  onPanActiveChange,
-  onSelect,
+  onScrollLockChange,
+  onPromoteTag,
+  onSelectPlanet,
 }: {
   source: HashtagGraphSource;
+  mode: KickStageMode;
   graph: readonly TagNode[];
-  focusedTag?: string;
-  focusedNodeHasNeighbors: boolean;
-  canvasLens: CanvasLens;
-  activeCluster?: number;
+  heroTag?: string;
+  previousHeroTag?: string;
+  topicPlanets: readonly TopicPlanet[];
   matchedTags?: ReadonlySet<string>;
-  reducedMotion: boolean;
-  onChangeLens: (lens: CanvasLens) => void;
-  onPanActiveChange: (active: boolean) => void;
-  onSelect: (tag: string | undefined, preferredLens?: CanvasLens) => void;
+  onScrollLockChange: (locked: boolean) => void;
+  onPromoteTag: (tag: string) => void;
+  onSelectPlanet: (planet: TopicPlanet) => void;
 }) {
   const { colors } = useThemeColors();
-  const viewportRef = useRef<ComponentRef<typeof View>>(null);
   const edgeLayerRef = useRef<EdgeLayerHostHandle>(null);
   const activeEdgePoolRef = useRef<ActiveEdgePoolHandle>(null);
-  const zoomDockRef = useRef<ZoomDockHandle>(null);
 
-  const [viewportWidth, setViewportWidth] = useState(0);
-  const [controller] = useState(() => createGestureGraphController());
+  const [stageWidth, setStageWidth] = useState(0);
   const [offsetsByContext, setOffsetsByContext] = useState<
     Record<string, Record<string, { x: number; y: number }>>
   >({});
@@ -1983,295 +1556,185 @@ function InteractiveKickCanvas({
   const nodeVisualHandlesRef = useRef<Map<string, NodeVisualHandle>>(new Map());
   const pendingEdgeHideRafRef = useRef<number | null>(null);
 
-  const hasFocusTarget = Boolean(focusedTag && graph.some((n) => n.tag === focusedTag));
-  const effectiveLens: CanvasLens =
-    canvasLens === 'orbit' && hasFocusTarget && focusedNodeHasNeighbors ? 'orbit' : 'map';
-
-  const safeInsets = useMemo<GraphCameraSafeInsets>(
-    () => ({
-      top: hasFocusTarget ? 54 : 16,
-      bottom: 58,
-      left: 10,
-      right: 10,
-    }),
-    [hasFocusTarget],
-  );
-
-  // 군집 필터가 없을 때는 여러 연결 군집의 허브·이웃 20개를 균형 선별해 풍성한 수채화 섬을 만들어요.
-  const baseClusterPool = useMemo(() => {
-    const filtered =
-      activeCluster !== undefined ? graph.filter((n) => n.cluster === activeCluster) : graph;
-    return selectClusterBalancedNodes(filtered, MAX_CANVAS_NODES);
-  }, [activeCluster, graph]);
-
-  const basePoolTagSet = useMemo(() => new Set(baseClusterPool.map((n) => n.tag)), [baseClusterPool]);
-
-  // 검색 일치 태그나 초기 진입 태그가 기본 20개 밖에 있을 때만 최소한으로 합류시켜요(탭마다 레이아웃 재계산 방지).
-  const extraTagKey = useMemo(() => {
-    const extras: string[] = [];
-    if (focusedTag && !basePoolTagSet.has(focusedTag)) extras.push(focusedTag);
-    if (matchedTags) {
-      for (const tag of matchedTags) {
-        if (!basePoolTagSet.has(tag) && extras.length < 4 && !extras.includes(tag)) {
-          extras.push(tag);
-        }
-      }
-    }
-    return extras.sort().join('\0');
-  }, [basePoolTagSet, focusedTag, matchedTags]);
-
-  const layoutPool = useMemo(() => {
-    if (!extraTagKey) return baseClusterPool;
-    const extraSet = new Set(extraTagKey.split('\0'));
-    const extras = graph.filter((n) => extraSet.has(n.tag));
-    return [...baseClusterPool, ...extras];
-  }, [baseClusterPool, extraTagKey, graph]);
-
-  const mapWorldSize = useMemo(
-    () => computeKickMapWorldSize(layoutPool.length, viewportWidth, CANVAS_HEIGHT),
-    [layoutPool.length, viewportWidth],
-  );
-  const worldWidth = effectiveLens === 'orbit' ? viewportWidth : mapWorldSize.worldWidth;
-  const worldHeight = effectiveLens === 'orbit' ? CANVAS_HEIGHT : mapWorldSize.worldHeight;
-
-  const baseMapLayout = useMemo(() => {
-    if (mapWorldSize.worldWidth <= 0) {
-      return { nodes: [], edges: [], clusters: [], totalCount: graph.length, hiddenCount: 0 };
-    }
-    const raw = layoutHashtagGraph(layoutPool, {
-      width: mapWorldSize.worldWidth,
-      height: mapWorldSize.worldHeight,
-      activeCluster,
-      backboneOnly: false,
-    });
-    const separated = separateDonutNodeCollisions(
-      raw.nodes,
-      raw.edges,
-      mapWorldSize.worldWidth,
-      mapWorldSize.worldHeight,
-      { gap: 16 },
-    );
-    return { ...raw, nodes: separated.nodes, edges: separated.edges };
-  }, [activeCluster, graph.length, layoutPool, mapWorldSize.worldHeight, mapWorldSize.worldWidth]);
-
-  const orbitLayout = useMemo(() => {
-    if (effectiveLens !== 'orbit' || !focusedTag || viewportWidth <= 0) return null;
-    const compact = viewportWidth < 420;
-    return layoutEgoOrbit(graph, focusedTag, {
-      width: viewportWidth,
-      height: CANVAS_HEIGHT,
-      maxRing1: compact ? 6 : 8,
-      maxRing2: compact ? 8 : 10,
-    });
-  }, [effectiveLens, focusedTag, graph, viewportWidth]);
-
-  const activeBaseNodes =
-    effectiveLens === 'orbit' && orbitLayout ? orbitLayout.nodes : baseMapLayout.nodes;
-  const activeBaseEdges =
-    effectiveLens === 'orbit' && orbitLayout ? orbitLayout.edges : baseMapLayout.edges;
-
   const offsetContextKey =
-    effectiveLens === 'orbit'
-      ? `kick-orbit:${source}:${focusedTag ?? ''}`
-      : `kick-map:${source}:${activeCluster ?? 'all'}`;
+    mode === 'galaxy' ? `kick2-galaxy:${source}` : `kick2-constellation:${source}:${heroTag ?? ''}`;
   const nodeOffsets = offsetsByContext[offsetContextKey] ?? EMPTY_NODE_OFFSETS;
-
-  const committedLayout = useMemo(
-    () =>
-      applyNodePositionOverrides(
-        activeBaseNodes,
-        activeBaseEdges,
-        nodeOffsets,
-        worldWidth,
-        worldHeight,
-      ),
-    [activeBaseEdges, activeBaseNodes, nodeOffsets, worldHeight, worldWidth],
-  );
-
-  const hops = useMemo(() => {
-    if (effectiveLens === 'orbit' && orbitLayout) {
-      const map = new Map<string, number>();
-      for (const n of orbitLayout.nodes) map.set(n.tag, n.hop);
-      return map;
-    }
-    return computeHopDistances(baseMapLayout.nodes, focusedTag);
-  }, [baseMapLayout.nodes, effectiveLens, focusedTag, orbitLayout]);
-
-  const hasFocus = Boolean(focusedTag && activeBaseNodes.some((n) => n.tag === focusedTag));
   const hasCustomOffsets = Object.keys(nodeOffsets).length > 0;
 
-  // 간선 수 상한(42개)으로 별자리 선명도를 유지하고 포커스·교차 간선을 우선 포함해요.
-  const visibleEdges = useMemo<PositionedTagEdge[]>(() => {
-    const decorated = committedLayout.edges.map((edge) => {
-      const sHop = hops.get(edge.source) ?? Infinity;
-      const tHop = hops.get(edge.target) ?? Infinity;
-      const focusDepth = resolveEdgeFocusDepth(sHop, tHop, hasFocus);
-      return { ...edge, active: focusDepth === 1, focusDepth };
+  // 1) 별자리 기본 레이아웃
+  const baseConstellation = useMemo(() => {
+    if (mode !== 'constellation' || stageWidth <= 0) return null;
+    return layoutGoldenConstellation(graph, {
+      width: stageWidth,
+      height: STAGE_HEIGHT,
+      heroTag,
+      previousHeroTag,
+      maxSatellites: MAX_STAGE_SATELLITES,
+      heroRadius: 38,
+      satelliteShape: 'jewel-capsule',
     });
-    if (effectiveLens === 'orbit' || decorated.length <= MAX_CANVAS_EDGES) {
-      return decorated;
-    }
-    return [...decorated]
-      .sort((a, b) => {
-        const score = (e: PositionedTagEdge) =>
-          (e.focusDepth === 1 ? 500 : 0) +
-          (e.focusDepth === 2 ? 200 : 0) +
-          (!e.sameCluster && e.kind !== 'semantic' ? 90 : 0) +
-          (e.sameCluster && e.backbone ? 65 : 0) +
-          (!e.sameCluster && e.kind === 'semantic' ? 40 : 0) +
-          e.weight * 10;
-        return score(b) - score(a);
-      })
-      .slice(0, MAX_CANVAS_EDGES);
-  }, [committedLayout.edges, effectiveLens, hasFocus, hops]);
+  }, [graph, heroTag, mode, previousHeroTag, stageWidth]);
 
-  const hasSemanticEdge = useMemo(
-    () => visibleEdges.some((e) => e.kind === 'semantic'),
-    [visibleEdges],
-  );
-
-  // 유기적 수채화 군집 섬 윤곽 (committedLayout 기준 1회 계산 -> 드래그 이동 중 재계산 0회!)
-  const clusterHulls = useMemo<SvgClusterHullEntry[]>(() => {
-    if (effectiveLens === 'orbit') return [];
-    const groups = new Map<number, PositionedTagNode[]>();
-    for (const node of committedLayout.nodes) {
-      if (node.links.size === 0 && (node.semanticLinks?.size ?? 0) === 0 && !node.categoryName) {
-        continue;
-      }
-      const arr = groups.get(node.cluster) ?? [];
-      arr.push(node);
-      groups.set(node.cluster, arr);
-    }
-    const baseMeta = new Map(baseMapLayout.clusters.map((c) => [c.id, c]));
-    return [...groups.entries()]
-      .flatMap(([cid, members]) => {
-        const meta = baseMeta.get(cid);
-        const vis = resolveClusterHullVisibility(
-          {
-            memberCount: members.length,
-            totalClusterCount: meta?.count ?? members.length,
-            hasCategoryName: members.some((m) => Boolean(m.categoryName)),
-            isFocusedCluster: false,
-          },
-          { lens: effectiveLens, zoomTier: 'balanced', hasFocus },
-        );
-        if (!vis.showHull) return [];
-        const hub =
-          [...members].sort((a, b) => b.items.length - a.items.length || b.weight - a.weight)[0] ??
-          members[0];
-        const hull = buildOrganicClusterHullPath(
-          members.map((m) => ({
-            x: m.x,
-            y: m.y,
-            radius: m.radius,
-            labelWidth: m.labelWidth,
-          })),
-          vis.isSingleHub ? { padX: 18, padY: 16 } : { padX: 24, padY: 26 },
-        );
-        const rawLabel = meta?.label ?? hub.categoryName ?? hub.tag;
-        // 허브 태그(#백엔드)와 시각 중복을 줄이기 위해 군집 능선 라벨은 '#'을 뗀 주제명으로 표기해요.
-        const cleanLabel = rawLabel.replace(/^#/, '');
-        return [
-          {
-            id: cid,
-            label: cleanLabel,
-            count: meta?.count ?? members.length,
-            isSingleHub: vis.isSingleHub,
-            hull,
-          },
-        ];
-      })
-      .sort((a, b) => b.count - a.count || a.id - b.id);
-  }, [baseMapLayout.clusters, committedLayout.nodes, effectiveLens, hasFocus]);
-
-  // 군집 능선 라벨이 노드 도넛·필과 겹치지 않게 위치 검증 후 깔끔히 배치해요.
-  const placedClusterCrests = useMemo(() => {
-    if (effectiveLens !== 'map') return [];
-    const nodeRects = committedLayout.nodes.map((n) => {
-      const ringR = n.radius + 1.5;
-      const halfW = Math.max(ringR + 8, Math.ceil(n.labelWidth) / 2 + 12);
-      return {
-        left: n.x - halfW,
-        right: n.x + halfW,
-        top: n.y - (ringR + 10),
-        bottom: n.y + ringR + 30,
-      };
+  // 2) '전체' 주제 행성 은하 기본 레이아웃
+  const baseGalaxy = useMemo(() => {
+    if (mode !== 'galaxy' || stageWidth <= 0) return null;
+    return layoutTopicPlanets(topicPlanets, {
+      width: stageWidth,
+      height: STAGE_HEIGHT,
+      minRadius: 30,
+      maxRadius: 40,
+      gap: 22,
+      padX: 18,
+      padY: 18,
+      maxEdges: 7,
     });
-    const overlapsAnyNode = (left: number, top: number, width: number, height: number) => {
-      const right = left + width;
-      const bottom = top + height;
-      return nodeRects.some(
-        (r) => !(right < r.left || left > r.right || bottom < r.top || top > r.bottom),
-      );
+  }, [mode, stageWidth, topicPlanets]);
+
+  // 3) 드래그 커밋 좌표 반영 (히어로·캡슐·행성별 정확한 padX/padY로 0.000px 점프 방지)
+  const constellationPadMap = useMemo(() => {
+    const map = new Map<string, { padX: number; padY: number }>();
+    if (!baseConstellation) return map;
+    for (const node of baseConstellation.nodes) {
+      map.set(node.tag, {
+        padX: node.boxWidth / 2 + 8,
+        padY: node.boxHeight / 2 + 8,
+      });
+    }
+    return map;
+  }, [baseConstellation]);
+
+  const committedConstellation = useMemo(() => {
+    if (!baseConstellation) return null;
+    const applied = applyNodePositionOverrides(
+      baseConstellation.nodes,
+      baseConstellation.edges,
+      nodeOffsets,
+      stageWidth,
+      STAGE_HEIGHT,
+      constellationPadMap,
+    );
+    return {
+      nodes: applied.nodes as GoldenConstellationNode[],
+      edges: applied.edges,
+      washes: baseConstellation.washes,
+      heroCluster: baseConstellation.hero?.cluster ?? 0,
     };
+  }, [baseConstellation, constellationPadMap, nodeOffsets, stageWidth]);
 
-    const result: { entry: SvgClusterHullEntry; left: number; top: number; width: number }[] = [];
-    for (const entry of clusterHulls) {
-      if (entry.isSingleHub) continue;
-      const estW = Math.max(66, Math.min(126, (entry.label.length + 3) * 10 + 26));
-      const crestH = 22;
-      const left = Math.max(10, Math.min(worldWidth - estW - 10, entry.hull.topAnchor.x - estW / 2));
-      let top = Math.max(8, Math.min(worldHeight - crestH - 8, entry.hull.topAnchor.y - 12));
-      if (overlapsAnyNode(left, top, estW, crestH)) {
-        const nudgedTop = Math.max(6, top - 12);
-        if (!overlapsAnyNode(left, nudgedTop, estW, crestH)) {
-          top = nudgedTop;
-        } else {
-          continue;
-        }
-      }
-      result.push({ entry, left, top, width: estW });
-    }
-    return result;
-  }, [clusterHulls, committedLayout.nodes, effectiveLens, worldHeight, worldWidth]);
+  const committedGalaxy = useMemo(() => {
+    if (!baseGalaxy) return null;
+    const nextPlanets: PositionedTopicPlanet[] = baseGalaxy.planets.map((planet) => {
+      const key = planetNodeKey(planet.clusterId);
+      const custom = nodeOffsets[key];
+      if (!custom) return planet;
+      const clamped = clampNodePosition(custom.x, custom.y, {
+        worldWidth: stageWidth,
+        worldHeight: STAGE_HEIGHT,
+        labelWidth: planet.radius * 2,
+        radius: planet.radius,
+        padX: planet.radius + 12,
+        padY: planet.radius + 12,
+      });
+      return clamped.x === planet.x && clamped.y === planet.y
+        ? planet
+        : { ...planet, x: clamped.x, y: clamped.y };
+    });
+    const byCluster = new Map(nextPlanets.map((p) => [p.clusterId, p]));
+    const nextEdges: PositionedTagEdge[] = baseGalaxy.edges.flatMap((edge) => {
+      const s = byCluster.get(edge.sourceClusterId);
+      const t = byCluster.get(edge.targetClusterId);
+      if (!s || !t) return [];
+      return [
+        {
+          key: edge.key,
+          source: planetNodeKey(edge.sourceClusterId),
+          target: planetNodeKey(edge.targetClusterId),
+          weight: edge.weight,
+          kind: 'cooccurrence',
+          x1: s.x,
+          y1: s.y,
+          x2: t.x,
+          y2: t.y,
+          active: true,
+          backbone: true,
+          sameCluster: false,
+          focusDepth: 1,
+        },
+      ];
+    });
+    return {
+      planets: nextPlanets,
+      edges: nextEdges,
+      washes: baseGalaxy.washes,
+    };
+  }, [baseGalaxy, nodeOffsets, stageWidth]);
+
+  const stageEdges = useMemo<readonly PositionedTagEdge[]>(() => {
+    if (mode === 'galaxy') return committedGalaxy?.edges ?? [];
+    return committedConstellation?.edges ?? [];
+  }, [committedConstellation, committedGalaxy, mode]);
+
+  const stageWashes = useMemo<readonly AmbientNebulaWash[]>(() => {
+    if (mode === 'galaxy') return committedGalaxy?.washes ?? [];
+    return committedConstellation?.washes ?? [];
+  }, [committedConstellation, committedGalaxy, mode]);
+
+  const activeCluster =
+    mode === 'constellation' ? committedConstellation?.heroCluster : undefined;
 
   // 인접 간선 및 노드 색상을 미리 인덱싱해 드래그 시작 시 O(1) 조회로 써요.
-  const incidentEdgesByTag = useMemo(() => {
-    const map = new Map<string, { peerTag: string; isSemantic: boolean }[]>();
-    for (const edge of visibleEdges) {
+  const incidentEdgesById = useMemo(() => {
+    const map = new Map<string, { peerId: string; isSemantic: boolean }[]>();
+    for (const edge of stageEdges) {
       const isSemantic = edge.kind === 'semantic';
       const sList = map.get(edge.source) ?? [];
-      sList.push({ peerTag: edge.target, isSemantic });
+      sList.push({ peerId: edge.target, isSemantic });
       map.set(edge.source, sList);
       const tList = map.get(edge.target) ?? [];
-      tList.push({ peerTag: edge.source, isSemantic });
+      tList.push({ peerId: edge.source, isSemantic });
       map.set(edge.target, tList);
     }
     return map;
-  }, [visibleEdges]);
-  const incidentEdgesRef = useRef(incidentEdgesByTag);
+  }, [stageEdges]);
+  const incidentEdgesRef = useRef(incidentEdgesById);
 
-  const accentColorByTag = useMemo(() => {
+  const accentColorById = useMemo(() => {
     const map = new Map<string, string>();
-    for (const node of committedLayout.nodes) {
-      const style = CLUSTER_STYLES[node.cluster % CLUSTER_STYLES.length];
-      map.set(node.tag, effectiveLens === 'orbit' ? colors.primary : colors[style.accentKey]);
+    if (mode === 'galaxy' && committedGalaxy) {
+      for (const planet of committedGalaxy.planets) {
+        const style = CLUSTER_STYLES[Math.abs(planet.clusterId) % CLUSTER_STYLES.length];
+        map.set(planetNodeKey(planet.clusterId), colors[style.accentKey]);
+      }
+    } else if (committedConstellation) {
+      for (const node of committedConstellation.nodes) {
+        const style = CLUSTER_STYLES[Math.abs(node.cluster) % CLUSTER_STYLES.length];
+        map.set(node.tag, colors[style.accentKey]);
+      }
     }
     return map;
-  }, [colors, committedLayout.nodes, effectiveLens]);
-  const accentColorByTagRef = useRef(accentColorByTag);
-
-  const focusedNode = useMemo(
-    () => (focusedTag ? committedLayout.nodes.find((n) => n.tag === focusedTag) : undefined),
-    [committedLayout.nodes, focusedTag],
-  );
-  const committedNodesRef = useRef(committedLayout.nodes);
+  }, [colors, committedConstellation, committedGalaxy, mode]);
+  const accentColorByIdRef = useRef(accentColorById);
 
   useEffect(() => {
-    incidentEdgesRef.current = incidentEdgesByTag;
-    accentColorByTagRef.current = accentColorByTag;
-    committedNodesRef.current = committedLayout.nodes;
-  }, [accentColorByTag, committedLayout.nodes, incidentEdgesByTag]);
+    incidentEdgesRef.current = incidentEdgesById;
+    accentColorByIdRef.current = accentColorById;
+  }, [accentColorById, incidentEdgesById]);
 
   useEffect(() => {
     const nextPositions = new Map<string, { x: number; y: number }>();
-    for (const node of committedLayout.nodes) {
-      nextPositions.set(node.tag, { x: node.x, y: node.y });
+    if (mode === 'galaxy' && committedGalaxy) {
+      for (const planet of committedGalaxy.planets) {
+        nextPositions.set(planetNodeKey(planet.clusterId), { x: planet.x, y: planet.y });
+      }
+    } else if (committedConstellation) {
+      for (const node of committedConstellation.nodes) {
+        nextPositions.set(node.tag, { x: node.x, y: node.y });
+      }
     }
     livePositionsRef.current = nextPositions;
-  }, [committedLayout.nodes]);
+  }, [committedConstellation, committedGalaxy, mode]);
 
-  // 드롭 직후 정적 SVG 곡선·군집 윤곽이 새 좌표에 커밋된 다음 프레임에 액티브 드래그 선을 숨겨 깜빡임 0프레임을 보장해요.
+  // 드롭 직후 정적 SVG 곡선이 새 좌표로 커밋된 다음 프레임에 액티브 드래그 선을 숨겨 깜빡임 0프레임을 보장해요.
   useEffect(() => {
     if (pendingEdgeHideRafRef.current !== null) {
       cancelAnimationFrame(pendingEdgeHideRafRef.current);
@@ -2285,7 +1748,7 @@ function InteractiveKickCanvas({
         }
       });
     }
-  }, [committedLayout]);
+  }, [committedConstellation, committedGalaxy]);
 
   useEffect(() => {
     return () => {
@@ -2293,118 +1756,27 @@ function InteractiveKickCanvas({
         cancelAnimationFrame(pendingEdgeHideRafRef.current);
         pendingEdgeHideRafRef.current = null;
       }
-      onPanActiveChange(false);
+      onScrollLockChange(false);
     };
-  }, [onPanActiveChange]);
+  }, [onScrollLockChange]);
 
-  const handleBackgroundTap = useCallback(() => {
-    if (focusedTag) onSelect(undefined);
-  }, [focusedTag, onSelect]);
-
-  const handleZoomPercentChange = useCallback((percent: number) => {
-    zoomDockRef.current?.setZoomPercent(percent);
+  const registerNodeVisual = useCallback((id: string, handle: NodeVisualHandle | null) => {
+    if (handle) nodeVisualHandlesRef.current.set(id, handle);
+    else nodeVisualHandlesRef.current.delete(id);
   }, []);
-
-  useEffect(() => {
-    controller.syncMetrics(
-      {
-        worldWidth,
-        worldHeight,
-        viewportWidth,
-        viewportHeight: CANVAS_HEIGHT,
-        insets: safeInsets,
-      },
-      {
-        onPanActive: onPanActiveChange,
-        onZoomPercentChange: handleZoomPercentChange,
-        onBackgroundTap: handleBackgroundTap,
-        isNodeTouchActive: () => activeNodeTouchRef.current !== null,
-        isReducedMotion: () => reducedMotion,
-      },
-    );
-  }, [
-    controller,
-    handleBackgroundTap,
-    handleZoomPercentChange,
-    onPanActiveChange,
-    reducedMotion,
-    safeInsets,
-    viewportWidth,
-    worldHeight,
-    worldWidth,
-  ]);
-
-  // 지도/오빗 전환 또는 선택 태그 변경 시 안전 영역 안에 부드럽게 정렬해요.
-  useEffect(() => {
-    if (viewportWidth <= 0 || worldWidth <= 0 || activeNodeTouchRef.current !== null) return;
-    if (effectiveLens === 'orbit' && orbitLayout) {
-      const safeH = CANVAS_HEIGHT - (safeInsets.top ?? 0) - (safeInsets.bottom ?? 0);
-      const safeW = Math.max(120, viewportWidth - (safeInsets.left ?? 0) - (safeInsets.right ?? 0));
-      const orbitSpanH = orbitLayout.rings.r2 * 2 + 124;
-      const orbitSpanW = orbitLayout.rings.r2 * 2 + 116;
-      const orbitScale = Math.min(1, safeH / orbitSpanH, safeW / orbitSpanW);
-      controller.centerOn({ x: worldWidth / 2, y: worldHeight / 2 }, orbitScale, false);
-      return;
-    }
-    const targetNode = focusedTag
-      ? committedNodesRef.current.find((n) => n.tag === focusedTag)
-      : undefined;
-    if (targetNode) {
-      controller.centerOn(targetNode, 1.05);
-    } else {
-      controller.fitOverview();
-    }
-  }, [
-    controller,
-    effectiveLens,
-    focusedTag,
-    orbitLayout,
-    safeInsets.bottom,
-    safeInsets.left,
-    safeInsets.right,
-    safeInsets.top,
-    viewportWidth,
-    worldHeight,
-    worldWidth,
-  ]);
-
-  // 웹: 마우스 휠과 트랙패드 핀치(ctrlKey)를 커서 기준 부드러운 확대·축소로 연결해요.
-  useEffect(() => {
-    if (Platform.OS !== 'web') return;
-    const el = viewportRef.current as unknown as HTMLElement | null;
-    if (!el || typeof el.addEventListener !== 'function') return;
-    const onWheel = (event: WheelEvent) => {
-      event.preventDefault();
-      const rect = el.getBoundingClientRect();
-      const fx = event.clientX - rect.left;
-      const fy = event.clientY - rect.top;
-      const sensitivity = event.ctrlKey ? 0.0085 : 0.0018;
-      controller.zoomAtPoint(fx, fy, Math.exp(-event.deltaY * sensitivity));
-    };
-    el.addEventListener('wheel', onWheel, { passive: false });
-    return () => el.removeEventListener('wheel', onWheel);
-  }, [controller, viewportWidth]);
-
-  const registerNodeVisual = useCallback((tag: string, handle: NodeVisualHandle | null) => {
-    if (handle) nodeVisualHandlesRef.current.set(tag, handle);
-    else nodeVisualHandlesRef.current.delete(tag);
-  }, []);
-
-  const getScale = useCallback(() => controller.getScale(), [controller]);
 
   const getNodePosition = useCallback(
-    (tag: string, fallback: { x: number; y: number }) =>
-      livePositionsRef.current.get(tag) ?? fallback,
+    (id: string, fallback: { x: number; y: number }) => livePositionsRef.current.get(id) ?? fallback,
     [],
   );
 
-  const getIncidentPeers = useCallback((tag: string): IncidentPeer[] => {
-    const entries = incidentEdgesRef.current.get(tag) ?? [];
+  const getIncidentPeers = useCallback((id: string): IncidentPeer[] => {
+    const entries = incidentEdgesRef.current.get(id) ?? [];
     const peers: IncidentPeer[] = [];
     for (const entry of entries) {
-      const pos = livePositionsRef.current.get(entry.peerTag);
+      const pos = livePositionsRef.current.get(entry.peerId);
       if (pos) {
-        peers.push({ tag: entry.peerTag, x: pos.x, y: pos.y, isSemantic: entry.isSemantic });
+        peers.push({ id: entry.peerId, x: pos.x, y: pos.y, isSemantic: entry.isSemantic });
       }
       if (peers.length >= MAX_ACTIVE_DRAG_EDGES) break;
     }
@@ -2412,44 +1784,43 @@ function InteractiveKickCanvas({
   }, []);
 
   const handleNodeTouchStart = useCallback(
-    (tag: string) => {
-      activeNodeTouchRef.current = tag;
-      onPanActiveChange(true);
+    (id: string) => {
+      activeNodeTouchRef.current = id;
+      onScrollLockChange(true);
     },
-    [onPanActiveChange],
+    [onScrollLockChange],
   );
 
   const handleNodeDragStart = useCallback(
-    (tag: string, x: number, y: number, peers: readonly IncidentPeer[]) => {
-      livePositionsRef.current.set(tag, { x, y });
-      const accent = accentColorByTagRef.current.get(tag) ?? colors.primary;
+    (id: string, x: number, y: number, peers: readonly IncidentPeer[]) => {
+      livePositionsRef.current.set(id, { x, y });
+      const accent = accentColorByIdRef.current.get(id) ?? colors.primary;
       activeEdgePoolRef.current?.begin(x, y, peers, accent);
-      edgeLayerRef.current?.setHiddenTag(tag);
+      edgeLayerRef.current?.setHiddenTag(id);
 
-      // 0-리렌더 네이티브 스포트라이트: 드래그 노드와 직접 연결 이웃만 100%, 나머지는 부드럽게 36%로 낮춰요.
-      const highlighted = new Set<string>([tag, ...peers.map((p) => p.tag)]);
-      for (const [nodeTag, handle] of nodeVisualHandlesRef.current.entries()) {
-        handle.setDragDim(highlighted.has(nodeTag) ? 1 : 0.36);
-        handle.setDragReticle(nodeTag === tag ? 1 : 0);
+      const highlighted = new Set<string>([id, ...peers.map((p) => p.id)]);
+      for (const [nodeId, handle] of nodeVisualHandlesRef.current.entries()) {
+        handle.setDragDim(highlighted.has(nodeId) ? 1 : 0.36);
+        handle.setDragReticle(nodeId === id ? 1 : 0);
       }
     },
     [colors.primary],
   );
 
   const handleNodeDragMove = useCallback(
-    (tag: string, x: number, y: number, peers: readonly IncidentPeer[]) => {
-      livePositionsRef.current.set(tag, { x, y });
+    (id: string, x: number, y: number, peers: readonly IncidentPeer[]) => {
+      livePositionsRef.current.set(id, { x, y });
       activeEdgePoolRef.current?.update(x, y, peers);
     },
     [],
   );
 
   const handleNodeDragEnd = useCallback(
-    (tag: string, finalPos: { x: number; y: number } | null) => {
-      if (activeNodeTouchRef.current === tag) {
+    (id: string, finalPos: { x: number; y: number } | null) => {
+      if (activeNodeTouchRef.current === id) {
         activeNodeTouchRef.current = null;
       }
-      onPanActiveChange(false);
+      onScrollLockChange(false);
 
       for (const handle of nodeVisualHandlesRef.current.values()) {
         handle.setDragDim(1);
@@ -2459,10 +1830,10 @@ function InteractiveKickCanvas({
       edgeLayerRef.current?.setHiddenTag(null);
 
       if (finalPos) {
-        livePositionsRef.current.set(tag, finalPos);
+        livePositionsRef.current.set(id, finalPos);
         let didChange = false;
         setOffsetsByContext((prev) => {
-          const current = prev[offsetContextKey]?.[tag];
+          const current = prev[offsetContextKey]?.[id];
           if (current && current.x === finalPos.x && current.y === finalPos.y) {
             return prev;
           }
@@ -2471,7 +1842,7 @@ function InteractiveKickCanvas({
             ...prev,
             [offsetContextKey]: {
               ...(prev[offsetContextKey] ?? {}),
-              [tag]: finalPos,
+              [id]: finalPos,
             },
           };
         });
@@ -2486,14 +1857,7 @@ function InteractiveKickCanvas({
         activeEdgePoolRef.current?.end();
       }
     },
-    [offsetContextKey, onPanActiveChange],
-  );
-
-  const handleNodePress = useCallback(
-    (tag: string) => {
-      onSelect(focusedTag === tag ? undefined : tag);
-    },
-    [focusedTag, onSelect],
+    [offsetContextKey, onScrollLockChange],
   );
 
   const handleResetOffsets = useCallback(() => {
@@ -2505,218 +1869,49 @@ function InteractiveKickCanvas({
     });
   }, [offsetContextKey]);
 
-  const handleZoomOut = useCallback(() => controller.zoomStep(0.78), [controller]);
-  const handleZoomIn = useCallback(() => controller.zoomStep(1.28), [controller]);
-  const handleFitOverview = useCallback(() => controller.fitOverview(true), [controller]);
-
-  const measureViewportOrigin = useCallback(() => {
-    const node = viewportRef.current as unknown as {
-      measureInWindow?: (cb: (x: number, y: number) => void) => void;
-    } | null;
-    node?.measureInWindow?.((x, y) => controller.setPageOrigin(x, y));
-  }, [controller]);
-
-  const orbitRings: SvgOrbitRings | undefined = orbitLayout?.rings;
-
   return (
-    <View className="gap-2">
-      <View
-        ref={viewportRef}
-        className="relative overflow-hidden rounded-xl border border-border bg-card dark:bg-background"
-        style={{ height: CANVAS_HEIGHT }}
-        onLayout={(e) => {
-          setViewportWidth(e.nativeEvent.layout.width);
-          measureViewportOrigin();
-        }}
-      >
-        <View
-          collapsable={false}
-          className="h-full w-full web:cursor-grab web:select-none"
-          style={
-            Platform.OS === 'web'
-              ? ({ touchAction: 'none', userSelect: 'none' } as unknown as Record<string, string>)
-              : undefined
-          }
-          onTouchStart={() => {
-            measureViewportOrigin();
-            onPanActiveChange(true);
-          }}
-          onTouchEnd={(e) => {
-            if ((e.nativeEvent.touches?.length ?? 0) === 0 && activeNodeTouchRef.current === null) {
-              onPanActiveChange(false);
-            }
-          }}
-          onTouchCancel={() => {
-            activeNodeTouchRef.current = null;
-            for (const handle of nodeVisualHandlesRef.current.values()) {
-              handle.setDragDim(1);
-              handle.setDragReticle(0);
-            }
-            edgeLayerRef.current?.setHiddenTag(null);
-            activeEdgePoolRef.current?.end();
-            onPanActiveChange(false);
-          }}
-          {...controller.panHandlers}
-        >
-          {worldWidth > 0 ? (
-            <Animated.View
-              accessibilityLabel={
-                effectiveLens === 'orbit' ? '해시태그 오빗 지도' : '해시태그 연결망 지도'
-              }
-              style={{
-                position: 'relative',
-                width: worldWidth,
-                height: worldHeight,
-                transform: [
-                  { translateX: controller.animX },
-                  { translateY: controller.animY },
-                  { scale: controller.animScale },
-                ],
-              }}
-            >
-              {/* 1~2층: 수채화 군집 블롭 / 오빗 레이더 + 곡선 베지어 간선 (드래그 중 0-리렌더 동결) */}
-              <EdgeLayerHost
-                ref={edgeLayerRef}
-                worldWidth={worldWidth}
-                worldHeight={worldHeight}
-                mode={effectiveLens}
-                orbitRings={orbitRings}
-                clusterHulls={clusterHulls}
-                edges={visibleEdges}
-                nodes={committedLayout.nodes}
-                focusedTag={hasFocus ? focusedTag : undefined}
-                focusedCluster={focusedNode?.cluster}
-              />
+    <View
+      className="relative overflow-hidden rounded-2xl border border-border bg-muted dark:bg-background"
+      style={{ height: STAGE_HEIGHT }}
+      accessibilityLabel={
+        mode === 'galaxy' ? '주제별 해시태그 은하 지도' : '해시태그 별자리 스테이지'
+      }
+      onLayout={(e) => {
+        const w = Math.round(e.nativeEvent.layout.width);
+        setStageWidth((prev) => (prev === w ? prev : w));
+      }}
+    >
+      {stageWidth > 0 ? (
+        <View style={{ position: 'relative', width: stageWidth, height: STAGE_HEIGHT }}>
+          {/* 1~2층: 경계 없는 수채화 성운 + 미세 별빛 + 곡선 베지어 리본 (드래그 중 0-리렌더 동결) */}
+          <EdgeLayerHost
+            ref={edgeLayerRef}
+            worldWidth={stageWidth}
+            worldHeight={STAGE_HEIGHT}
+            mode={mode}
+            washes={stageWashes}
+            edges={stageEdges}
+            activeCluster={activeCluster}
+          />
 
-              {/* 1b층: 지도 모드 비겹침 군집 능선 라벨 */}
-              {effectiveLens === 'map'
-                ? placedClusterCrests.map(({ entry, left, top, width }) => {
-                    const style = CLUSTER_STYLES[entry.id % CLUSTER_STYLES.length];
-                    const isFocusedGroup = focusedNode?.cluster === entry.id;
-                    const crestOpacity = hasFocus ? (isFocusedGroup ? 0.96 : 0.3) : 0.9;
-                    return (
-                      <Animated.View
-                        key={`crest-${entry.id}`}
-                        pointerEvents="none"
-                        accessibilityElementsHidden={true}
-                        importantForAccessibility="no-hide-descendants"
-                        style={{
-                          position: 'absolute',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          left,
-                          top,
-                          width,
-                          opacity: crestOpacity,
-                          zIndex: 4,
-                          transform: [{ scale: controller.nodeInvScale }],
-                        }}
-                      >
-                        <View className="flex-row items-center gap-1 rounded-full border border-border bg-card/95 px-2 py-0.5 dark:bg-muted/95">
-                          <View className={`h-1.5 w-1.5 rounded-full ${style.bg}`} />
-                          <Text numberOfLines={1} className="text-[11px] font-bold text-foreground">
-                            {entry.label}
-                          </Text>
-                          <Text className="text-[11px] font-semibold tabular-nums text-muted-foreground">
-                            {entry.count}
-                          </Text>
-                        </View>
-                      </Animated.View>
-                    );
-                  })
-                : null}
+          {/* 2b층: 드래그 중인 노드의 글로우 연결선 (0-리렌더 GPU 변환 풀) */}
+          <ActiveDragEdgePool ref={activeEdgePoolRef} />
 
-              {/* 1c층: 오빗 모드 12시 동심원 캡션 (쉬운 한국어: 직접 연결 / 확장 연결) */}
-              {effectiveLens === 'orbit' && orbitRings ? (
-                <>
-                  <View
-                    pointerEvents="none"
-                    accessibilityElementsHidden={true}
-                    importantForAccessibility="no-hide-descendants"
-                    style={{
-                      position: 'absolute',
-                      alignItems: 'center',
-                      left: orbitRings.cx - 48,
-                      top: Math.max(46, orbitRings.cy - orbitRings.r1 - 11),
-                      width: 96,
-                      zIndex: 4,
-                    }}
-                  >
-                    <View className="rounded-full border border-primary/35 bg-card/95 px-2 py-0.5 dark:bg-muted/95">
-                      <Text className="text-[11px] font-bold text-primary-soft-foreground">
-                        직접 연결
-                      </Text>
-                    </View>
-                  </View>
-                  {orbitLayout && orbitLayout.ring2Count > 0 ? (
-                    <View
-                      pointerEvents="none"
-                      accessibilityElementsHidden={true}
-                      importantForAccessibility="no-hide-descendants"
-                      style={{
-                        position: 'absolute',
-                        alignItems: 'center',
-                        left: orbitRings.cx - 48,
-                        top: Math.max(12, orbitRings.cy - orbitRings.r2 - 11),
-                        width: 96,
-                        zIndex: 4,
-                      }}
-                    >
-                      <View className="rounded-full border border-border bg-card/95 px-2 py-0.5 dark:bg-muted/95">
-                        <Text className="text-[11px] font-semibold text-muted-foreground">
-                          확장 연결
-                        </Text>
-                      </View>
-                    </View>
-                  ) : null}
-                </>
-              ) : null}
-
-              {/* 2b층: 드래그 중인 노드의 글로우 연결선 (0-리렌더 GPU 변환 풀) */}
-              <ActiveDragEdgePool ref={activeEdgePoolRef} />
-
-              {/* 3층: 노드별 자체 캐시 Dual-Arc 미니 SVG 도넛 + 0-리렌더 GPU 드래그 노드 */}
-              {committedLayout.nodes.map((node) => {
-                const style = CLUSTER_STYLES[node.cluster % CLUSTER_STYLES.length];
-                const hop = hops.get(node.tag) ?? Infinity;
-                const isSelected =
-                  hasFocus && (effectiveLens === 'orbit' ? node.hop === 0 : hop === 0);
-                const isDirect =
-                  hasFocus && (effectiveLens === 'orbit' ? node.hop === 1 : hop === 1);
-                const isSecondHop =
-                  hasFocus && (effectiveLens === 'orbit' ? node.hop === 2 : hop === 2);
-                const isSearchMatch = Boolean(matchedTags?.has(node.tag));
-
-                const nodeOpacity = matchedTags
-                  ? isSearchMatch || isSelected
-                    ? 1
-                    : 0.28
-                  : effectiveLens === 'orbit'
-                    ? isSelected || isDirect
-                      ? 1
-                      : 0.92
-                    : hasFocus
-                      ? isSelected || isDirect
-                        ? 1
-                        : isSecondHop
-                          ? 0.84
-                          : 0.36
-                      : 1;
-
+          {/* 3층: 별자리 모드(히어로 태양 + 주얼 캡슐) 또는 은하 모드(주제 행성) */}
+          {mode === 'galaxy' && committedGalaxy
+            ? committedGalaxy.planets.map((planet) => {
+                const style = CLUSTER_STYLES[Math.abs(planet.clusterId) % CLUSTER_STYLES.length];
+                const isSearchMatch = matchedTags
+                  ? planet.tags.some((t) => matchedTags.has(t))
+                  : true;
                 return (
-                  <DraggableKickNode
-                    key={node.tag}
-                    node={node}
+                  <DraggableTopicPlanet
+                    key={planetNodeKey(planet.clusterId)}
+                    planet={planet}
                     style={style}
-                    isSelected={isSelected}
-                    isDirect={isDirect}
-                    isMatched={isSearchMatch}
-                    hasMatchedFilter={Boolean(matchedTags)}
-                    nodeOpacity={nodeOpacity}
-                    nodeInvScale={controller.nodeInvScale}
-                    worldWidth={worldWidth}
-                    worldHeight={worldHeight}
-                    getScale={getScale}
+                    baseOpacity={matchedTags ? (isSearchMatch ? 1 : 0.28) : 1}
+                    stageWidth={stageWidth}
+                    stageHeight={STAGE_HEIGHT}
                     getNodePosition={getNodePosition}
                     getIncidentPeers={getIncidentPeers}
                     registerVisual={registerNodeVisual}
@@ -2724,157 +1919,112 @@ function InteractiveKickCanvas({
                     onDragStart={handleNodeDragStart}
                     onDragMove={handleNodeDragMove}
                     onDragEnd={handleNodeDragEnd}
-                    onPressTag={handleNodePress}
+                    onSelectPlanet={onSelectPlanet}
                   />
                 );
-              })}
-            </Animated.View>
-          ) : null}
-        </View>
+              })
+            : committedConstellation
+              ? committedConstellation.nodes.map((node) => {
+                  const style = CLUSTER_STYLES[Math.abs(node.cluster) % CLUSTER_STYLES.length];
+                  const isSearchMatch = Boolean(matchedTags?.has(node.tag));
+                  const baseOpacity = matchedTags
+                    ? isSearchMatch || node.role === 'hero'
+                      ? 1
+                      : 0.28
+                    : 1;
 
-        {/* 태그를 선택했을 때만 캔버스 상단에 조용히 뜨는 '전체 보기' + '지도 | 오빗' 전환 */}
-        {hasFocusTarget ? (
-          <View
-            pointerEvents="box-none"
-            style={{
-              position: 'absolute',
-              top: 12,
-              left: 12,
-              right: 12,
-              zIndex: 40,
-              flexDirection: 'row',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-            }}
+                  if (node.role === 'hero') {
+                    return (
+                      <DraggableHeroSun
+                        key={`hero-${node.tag}`}
+                        node={node}
+                        style={style}
+                        baseOpacity={baseOpacity}
+                        stageWidth={stageWidth}
+                        stageHeight={STAGE_HEIGHT}
+                        getNodePosition={getNodePosition}
+                        getIncidentPeers={getIncidentPeers}
+                        registerVisual={registerNodeVisual}
+                        onTouchStart={handleNodeTouchStart}
+                        onDragStart={handleNodeDragStart}
+                        onDragMove={handleNodeDragMove}
+                        onDragEnd={handleNodeDragEnd}
+                        onPressTag={onPromoteTag}
+                      />
+                    );
+                  }
+
+                  return (
+                    <DraggableJewelCapsule
+                      key={`sat-${node.tag}`}
+                      node={node}
+                      style={style}
+                      baseOpacity={baseOpacity}
+                      isSearchMatch={isSearchMatch}
+                      stageWidth={stageWidth}
+                      stageHeight={STAGE_HEIGHT}
+                      getNodePosition={getNodePosition}
+                      getIncidentPeers={getIncidentPeers}
+                      registerVisual={registerNodeVisual}
+                      onTouchStart={handleNodeTouchStart}
+                      onDragStart={handleNodeDragStart}
+                      onDragMove={handleNodeDragMove}
+                      onDragEnd={handleNodeDragEnd}
+                      onPressTag={onPromoteTag}
+                    />
+                  );
+                })
+              : null}
+        </View>
+      ) : null}
+
+      {/* 사용자가 노드를 직접 옮겼을 때만 우상단에 조용히 나타나는 위치 초기화 버튼 (평소 크롬 0개) */}
+      {hasCustomOffsets ? (
+        <View
+          pointerEvents="box-none"
+          style={{ position: 'absolute', top: 10, right: 10, zIndex: 40 }}
+        >
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="옮긴 위치 초기화"
+            onPress={handleResetOffsets}
+            className="h-9 w-9 items-center justify-center rounded-full border border-border bg-card/95 shadow-sm shadow-black/10 active:opacity-80 dark:bg-muted/95"
           >
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="전체 지도로 돌아가기"
-              onPress={() => onSelect(undefined)}
-              className="h-9 flex-row items-center gap-1 rounded-full border border-border bg-card/95 px-3 shadow-sm shadow-black/10 active:bg-muted dark:bg-muted/95"
-            >
-              <Icon as={RotateCcwIcon} size={13} className="text-foreground" />
-              <Text className="text-xs font-semibold text-foreground">전체 보기</Text>
-            </Pressable>
-
-            {focusedNodeHasNeighbors ? (
-              <View className="h-9 flex-row items-center rounded-full border border-border bg-card/95 p-0.5 shadow-sm shadow-black/10 dark:bg-muted/95">
-                <Pressable
-                  accessibilityRole="tab"
-                  accessibilityState={{ selected: effectiveLens === 'map' }}
-                  onPress={() => onChangeLens('map')}
-                  className={`h-8 flex-row items-center gap-1 rounded-full px-2.5 ${
-                    effectiveLens === 'map' ? 'bg-foreground' : ''
-                  }`}
-                >
-                  <Icon
-                    as={MapIcon}
-                    size={13}
-                    className={effectiveLens === 'map' ? 'text-background' : 'text-foreground'}
-                  />
-                  <Text
-                    className={`text-xs ${
-                      effectiveLens === 'map'
-                        ? 'font-bold text-background'
-                        : 'font-semibold text-foreground'
-                    }`}
-                  >
-                    지도
-                  </Text>
-                </Pressable>
-                <Pressable
-                  accessibilityRole="tab"
-                  accessibilityState={{ selected: effectiveLens === 'orbit' }}
-                  onPress={() => onChangeLens('orbit')}
-                  className={`h-8 flex-row items-center gap-1 rounded-full px-2.5 ${
-                    effectiveLens === 'orbit' ? 'bg-foreground' : ''
-                  }`}
-                >
-                  <Icon
-                    as={OrbitIcon}
-                    size={13}
-                    className={effectiveLens === 'orbit' ? 'text-background' : 'text-foreground'}
-                  />
-                  <Text
-                    className={`text-xs ${
-                      effectiveLens === 'orbit'
-                        ? 'font-bold text-background'
-                        : 'font-semibold text-foreground'
-                    }`}
-                  >
-                    오빗
-                  </Text>
-                </Pressable>
-              </View>
-            ) : null}
-          </View>
-        ) : null}
-
-        {/* 우하단 컴팩트 줌 캡슐 + 조건부 위치 초기화 */}
-        <ZoomDock
-          ref={zoomDockRef}
-          hasCustomOffsets={hasCustomOffsets}
-          onZoomOut={handleZoomOut}
-          onFitOverview={handleFitOverview}
-          onZoomIn={handleZoomIn}
-          onResetOffsets={handleResetOffsets}
-        />
-      </View>
-
-      {/* 1줄 컴팩트 시각 범례 (일정 · 할 일 · 세션 · 함께 연결 · 비슷한 주제) */}
-      <View className="flex-row flex-wrap items-center gap-x-3 gap-y-1 px-1">
-        <View className="flex-row items-center gap-1">
-          <View className="h-2.5 w-2.5 rounded-full border-2 border-event bg-card dark:bg-muted" />
-          <Text className="text-xs font-medium text-muted-foreground">일정</Text>
+            <Icon as={RotateCcwIcon} size={15} className="text-foreground" />
+          </Pressable>
         </View>
-        <View className="flex-row items-center gap-1">
-          <View className="h-2.5 w-2.5 rounded-full border-2 border-task bg-card dark:bg-muted" />
-          <Text className="text-xs font-medium text-muted-foreground">할 일</Text>
-        </View>
-        <View className="flex-row items-center gap-1">
-          <View className="h-2.5 w-2.5 rounded-full border-2 border-idea bg-card dark:bg-muted" />
-          <Text className="text-xs font-medium text-muted-foreground">세션</Text>
-        </View>
-        <View className="flex-row items-center gap-1">
-          <View className="h-2 w-2 rotate-45 bg-primary" />
-          <Text className="text-xs font-medium text-muted-foreground">함께 연결</Text>
-        </View>
-        {hasSemanticEdge ? (
-          <View className="flex-row items-center gap-1">
-            <View className="w-3.5 border-t border-dashed border-ai" />
-            <Text className="text-xs font-medium text-muted-foreground">비슷한 주제</Text>
-          </View>
-        ) : null}
-      </View>
+      ) : null}
     </View>
   );
 }
 
-type NodeDragProps = {
-  node: PositionedTagNode;
+type StageNodeDragProps = {
+  id: string;
+  x: number;
+  y: number;
   boxW: number;
   boxH: number;
+  padX: number;
+  padY: number;
   posX: Animated.Value;
   posY: Animated.Value;
   dragScale: Animated.Value;
-  worldWidth: number;
-  worldHeight: number;
-  getScale: () => number;
-  getNodePosition: (tag: string, fallback: { x: number; y: number }) => { x: number; y: number };
-  getIncidentPeers: (tag: string) => IncidentPeer[];
-  onTouchStart: (tag: string) => void;
-  onDragStart: (tag: string, x: number, y: number, peers: readonly IncidentPeer[]) => void;
-  onDragMove: (tag: string, x: number, y: number, peers: readonly IncidentPeer[]) => void;
-  onDragEnd: (tag: string, finalPos: { x: number; y: number } | null) => void;
-  onPressTag: (tag: string) => void;
+  stageWidth: number;
+  stageHeight: number;
+  getNodePosition: (id: string, fallback: { x: number; y: number }) => { x: number; y: number };
+  getIncidentPeers: (id: string) => IncidentPeer[];
+  onTouchStart: (id: string) => void;
+  onDragStart: (id: string, x: number, y: number, peers: readonly IncidentPeer[]) => void;
+  onDragMove: (id: string, x: number, y: number, peers: readonly IncidentPeer[]) => void;
+  onDragEnd: (id: string, finalPos: { x: number; y: number } | null) => void;
+  onTap: () => void;
 };
 
 /**
  * 실기기 1손 터치 드래그와 탭을 0-리렌더로 처리해요.
- * - `24b7ada` 불변조건(NODE_DRAG_SLOP=8, 2손 핀치 양보, 경계 보정, 탭/드래그 분리)을 100% 유지해요.
- * - `labelWidth: node.labelWidth, radius: node.radius`로 `applyNodePositionOverrides`와 경계 보정을 1:1 일치시켜요.
+ * - `NODE_DRAG_SLOP = 8` 임계값과 정확한 per-node `padX/padY`로 0.000px 드롭 정합성을 보장해요.
  */
-function createNodeDragController(initial: NodeDragProps) {
+function createStageNodeDragController(initial: StageNodeDragProps) {
   let latest = initial;
   const gesture: {
     startX: number;
@@ -2898,16 +2048,13 @@ function createNodeDragController(initial: NodeDragProps) {
     onPanResponderTerminationRequest: (e, g) => getActiveTouchCount(e, g) >= 2,
     onShouldBlockNativeResponder: () => true,
     onPanResponderGrant: () => {
-      const startPos = latest.getNodePosition(latest.node.tag, {
-        x: latest.node.x,
-        y: latest.node.y,
-      });
+      const startPos = latest.getNodePosition(latest.id, { x: latest.x, y: latest.y });
       gesture.startX = startPos.x;
       gesture.startY = startPos.y;
       gesture.didDrag = false;
       gesture.lastPos = null;
-      gesture.peers = latest.getIncidentPeers(latest.node.tag);
-      latest.onTouchStart(latest.node.tag);
+      gesture.peers = latest.getIncidentPeers(latest.id);
+      latest.onTouchStart(latest.id);
     },
     onPanResponderMove: (e, g) => {
       if (getActiveTouchCount(e, g) >= 2) {
@@ -2915,19 +2062,21 @@ function createNodeDragController(initial: NodeDragProps) {
         gesture.didDrag = false;
         gesture.lastPos = null;
         latest.dragScale.setValue(1);
-        latest.onDragEnd(latest.node.tag, finalPos);
+        latest.onDragEnd(latest.id, finalPos);
         return;
       }
       const update = resolveNodeDragUpdate(
         { x: gesture.startX, y: gesture.startY },
         { dx: g.dx, dy: g.dy },
-        latest.getScale(),
+        1,
         gesture.didDrag,
         {
-          worldWidth: latest.worldWidth,
-          worldHeight: latest.worldHeight,
-          labelWidth: latest.node.labelWidth,
-          radius: latest.node.radius,
+          worldWidth: latest.stageWidth,
+          worldHeight: latest.stageHeight,
+          labelWidth: latest.boxW,
+          radius: latest.boxH / 2,
+          padX: latest.padX,
+          padY: latest.padY,
         },
       );
       if (!update.isDragging || !update.position) return;
@@ -2939,10 +2088,10 @@ function createNodeDragController(initial: NodeDragProps) {
 
       if (!gesture.didDrag) {
         gesture.didDrag = true;
-        latest.dragScale.setValue(1.09);
-        latest.onDragStart(latest.node.tag, x, y, gesture.peers);
+        latest.dragScale.setValue(1.07);
+        latest.onDragStart(latest.id, x, y, gesture.peers);
       } else {
-        latest.onDragMove(latest.node.tag, x, y, gesture.peers);
+        latest.onDragMove(latest.id, x, y, gesture.peers);
       }
     },
     onPanResponderRelease: () => {
@@ -2951,43 +2100,37 @@ function createNodeDragController(initial: NodeDragProps) {
       gesture.didDrag = false;
       gesture.lastPos = null;
       latest.dragScale.setValue(1);
-      latest.onDragEnd(latest.node.tag, finalPos);
-      if (wasTap) latest.onPressTag(latest.node.tag);
+      latest.onDragEnd(latest.id, finalPos);
+      if (wasTap) latest.onTap();
     },
     onPanResponderTerminate: () => {
       const finalPos = gesture.didDrag ? gesture.lastPos : null;
       gesture.didDrag = false;
       gesture.lastPos = null;
       latest.dragScale.setValue(1);
-      latest.onDragEnd(latest.node.tag, finalPos);
+      latest.onDragEnd(latest.id, finalPos);
     },
   });
 
   return {
     panHandlers: panResponder.panHandlers,
-    sync(next: NodeDragProps) {
+    sync(next: StageNodeDragProps) {
       latest = next;
     },
   };
 }
 
 /**
- * 노드별 자체 캐시 Dual-Arc 미니 `<Svg>` + 0-리렌더 GPU 드래그 KICK 노드예요.
- * - `left: 0, top: 0` + 네이티브 `translateX/translateY/scale`로 드래그 중 리렌더 0회 · 비트맵 재할당 0바이트.
- * - 미니 `<Svg>`와 `#태그` 필이 하나의 대칭 중심 박스에 묶여 모든 배율에서 0.000px 오차로 정렬돼요.
+ * 중앙 통합 히어로 태양 노드:
+ * - `#태그`와 `N건`을 도넛 내부에 품어 매달린 알약 라벨 없이 단일 주얼 오브로 읽혀요.
+ * - 자체 캐시 고정 짝수 `<Svg>` + 네이티브 `Animated.Value`로 드래그 중 리렌더 0회 · 비트맵 재할당 0바이트.
  */
-const DraggableKickNode = memo(function DraggableKickNode({
+const DraggableHeroSun = memo(function DraggableHeroSun({
   node,
   style,
-  isSelected,
-  isDirect,
-  isMatched,
-  hasMatchedFilter,
-  nodeOpacity,
-  nodeInvScale,
-  worldWidth,
-  worldHeight,
-  getScale,
+  baseOpacity,
+  stageWidth,
+  stageHeight,
   getNodePosition,
   getIncidentPeers,
   registerVisual,
@@ -2997,38 +2140,343 @@ const DraggableKickNode = memo(function DraggableKickNode({
   onDragEnd,
   onPressTag,
 }: {
-  node: PositionedTagNode;
+  node: GoldenConstellationNode;
   style: (typeof CLUSTER_STYLES)[number];
-  isSelected: boolean;
-  isDirect: boolean;
-  isMatched: boolean;
-  hasMatchedFilter: boolean;
-  nodeOpacity: number;
-  nodeInvScale: Animated.AnimatedInterpolation<number>;
-  worldWidth: number;
-  worldHeight: number;
-  getScale: () => number;
-  getNodePosition: (tag: string, fallback: { x: number; y: number }) => { x: number; y: number };
-  getIncidentPeers: (tag: string) => IncidentPeer[];
-  registerVisual: (tag: string, handle: NodeVisualHandle | null) => void;
-  onTouchStart: (tag: string) => void;
-  onDragStart: (tag: string, x: number, y: number, peers: readonly IncidentPeer[]) => void;
-  onDragMove: (tag: string, x: number, y: number, peers: readonly IncidentPeer[]) => void;
-  onDragEnd: (tag: string, finalPos: { x: number; y: number } | null) => void;
+  baseOpacity: number;
+  stageWidth: number;
+  stageHeight: number;
+  getNodePosition: (id: string, fallback: { x: number; y: number }) => { x: number; y: number };
+  getIncidentPeers: (id: string) => IncidentPeer[];
+  registerVisual: (id: string, handle: NodeVisualHandle | null) => void;
+  onTouchStart: (id: string) => void;
+  onDragStart: (id: string, x: number, y: number, peers: readonly IncidentPeer[]) => void;
+  onDragMove: (id: string, x: number, y: number, peers: readonly IncidentPeer[]) => void;
+  onDragEnd: (id: string, finalPos: { x: number; y: number } | null) => void;
   onPressTag: (tag: string) => void;
 }) {
   const { colors, dark } = useThemeColors();
   const breakdown = useMemo(() => computeDomainArcBreakdown(node.items), [node.items]);
 
-  // 모든 치수를 짝수 정수로 고정하고 선택·드래그 상태와 무관하게 유지해 1프레임 점프나 SvgView.onSizeChanged를 막아요.
-  const ringR = node.radius + 1.5;
-  const svgSize = evenCeil((ringR + 10) * 2);
-  const svgCenter = svgSize / 2;
-  const labelGap = Math.round(ringR + (breakdown.isCrossDomain ? 8.5 : 6));
-  const labelH = 22;
-  const boxW = evenCeil(Math.max(svgSize, Math.min(144, Math.ceil(node.labelWidth) + 28)));
-  const boxH = evenCeil(Math.max(svgSize, (labelGap + labelH) * 2));
-  const reticleD = evenCeil((ringR + 7.5) * 2);
+  const boxSize = node.boxWidth; // 짝수 고정 (96px)
+  const center = boxSize / 2;
+  const coreR = node.radius; // 38
+  const ringR = coreR + 1.5; // 39.5
+  const haloR = coreR + 7; // 45
+  const padX = boxSize / 2 + 8;
+  const padY = boxSize / 2 + 8;
+
+  const [motion] = useState(() => {
+    const posX = new Animated.Value(node.x - boxSize / 2, {
+      useNativeDriver: USE_NATIVE_GESTURE_DRIVER,
+    });
+    const posY = new Animated.Value(node.y - boxSize / 2, {
+      useNativeDriver: USE_NATIVE_GESTURE_DRIVER,
+    });
+    const dragScale = new Animated.Value(1, { useNativeDriver: USE_NATIVE_GESTURE_DRIVER });
+    const dragDimOpacity = new Animated.Value(1, { useNativeDriver: USE_NATIVE_GESTURE_DRIVER });
+    const dragReticleOpacity = new Animated.Value(0, {
+      useNativeDriver: USE_NATIVE_GESTURE_DRIVER,
+    });
+    return { posX, posY, dragScale, dragDimOpacity, dragReticleOpacity };
+  });
+
+  const handleTap = useCallback(() => onPressTag(node.tag), [node.tag, onPressTag]);
+
+  const [dragController] = useState(() =>
+    createStageNodeDragController({
+      id: node.tag,
+      x: node.x,
+      y: node.y,
+      boxW: boxSize,
+      boxH: boxSize,
+      padX,
+      padY,
+      posX: motion.posX,
+      posY: motion.posY,
+      dragScale: motion.dragScale,
+      stageWidth,
+      stageHeight,
+      getNodePosition,
+      getIncidentPeers,
+      onTouchStart,
+      onDragStart,
+      onDragMove,
+      onDragEnd,
+      onTap: handleTap,
+    }),
+  );
+
+  useLayoutEffect(() => {
+    motion.posX.setValue(node.x - boxSize / 2);
+    motion.posY.setValue(node.y - boxSize / 2);
+  }, [boxSize, motion.posX, motion.posY, node.x, node.y]);
+
+  useEffect(() => {
+    registerVisual(node.tag, {
+      setDragDim: (v: number) => motion.dragDimOpacity.setValue(v),
+      setDragReticle: (v: number) => motion.dragReticleOpacity.setValue(v),
+    });
+    return () => registerVisual(node.tag, null);
+  }, [motion.dragDimOpacity, motion.dragReticleOpacity, node.tag, registerVisual]);
+
+  useEffect(() => {
+    dragController.sync({
+      id: node.tag,
+      x: node.x,
+      y: node.y,
+      boxW: boxSize,
+      boxH: boxSize,
+      padX,
+      padY,
+      posX: motion.posX,
+      posY: motion.posY,
+      dragScale: motion.dragScale,
+      stageWidth,
+      stageHeight,
+      getNodePosition,
+      getIncidentPeers,
+      onTouchStart,
+      onDragStart,
+      onDragMove,
+      onDragEnd,
+      onTap: handleTap,
+    });
+  }, [
+    boxSize,
+    dragController,
+    getIncidentPeers,
+    getNodePosition,
+    handleTap,
+    motion.dragScale,
+    motion.posX,
+    motion.posY,
+    node.tag,
+    node.x,
+    node.y,
+    onDragEnd,
+    onDragMove,
+    onDragStart,
+    onTouchStart,
+    padX,
+    padY,
+    stageHeight,
+    stageWidth,
+  ]);
+
+  const accentColor = colors[style.accentKey];
+  const softColor = colors[style.softKey];
+  const coreFill = dark ? colors.muted : colors.card;
+  const trackStroke = dark ? colors.border : colors.muted;
+  const domainColor = (kind: 'event' | 'task' | 'document') =>
+    kind === 'document' ? colors.idea : kind === 'task' ? colors.task : colors.event;
+
+  const diamondY = center - ringR - 5.5;
+  const diamondSize = 3.8;
+  const webInteractiveStyle =
+    Platform.OS === 'web'
+      ? ({ cursor: 'grab', touchAction: 'none', userSelect: 'none' } as unknown as Record<
+          string,
+          string
+        >)
+      : undefined;
+
+  return (
+    <Animated.View
+      collapsable={false}
+      pointerEvents="box-only"
+      accessibilityRole="button"
+      accessibilityLabel={`중심 해시태그 ${node.tag}, 총 ${node.items.length}건`}
+      accessibilityState={{ selected: true }}
+      style={{
+        position: 'absolute',
+        left: 0,
+        top: 0,
+        width: boxSize,
+        height: boxSize,
+        alignItems: 'center',
+        justifyContent: 'center',
+        zIndex: 30,
+        opacity: motion.dragDimOpacity,
+        transform: [
+          { translateX: motion.posX },
+          { translateY: motion.posY },
+          { scale: motion.dragScale },
+        ],
+        ...webInteractiveStyle,
+      }}
+      {...dragController.panHandlers}
+    >
+      {/* 드래그 활성 점선 레티클 (SVG 밖 네이티브 오퍼시티 토글) */}
+      <Animated.View
+        pointerEvents="none"
+        style={{
+          position: 'absolute',
+          left: 1,
+          top: 1,
+          width: boxSize - 2,
+          height: boxSize - 2,
+          borderRadius: (boxSize - 2) / 2,
+          borderWidth: 1.5,
+          borderStyle: 'dashed',
+          borderColor: accentColor,
+          opacity: motion.dragReticleOpacity,
+        }}
+      />
+
+      <View
+        pointerEvents="none"
+        style={{
+          width: boxSize,
+          height: boxSize,
+          alignItems: 'center',
+          justifyContent: 'center',
+          opacity: baseOpacity,
+        }}
+      >
+        <Svg
+          width={boxSize}
+          height={boxSize}
+          pointerEvents="none"
+          style={{ position: 'absolute', left: 0, top: 0 }}
+        >
+          <G>
+            {/* 은은한 태양 코로나 링 */}
+            <Circle
+              cx={center}
+              cy={center}
+              r={haloR}
+              fill={breakdown.isCrossDomain ? colors.primarySoft : softColor}
+              fillOpacity={dark ? 0.45 : 0.72}
+              stroke={breakdown.isCrossDomain ? colors.primary : accentColor}
+              strokeWidth={1.15}
+              strokeOpacity={dark ? 0.48 : 0.34}
+            />
+            {/* 도자기/다크글래스 코어 */}
+            <Circle cx={center} cy={center} r={coreR} fill={coreFill} />
+            {/* 미세 내부 워시 */}
+            <Circle
+              cx={center}
+              cy={center}
+              r={coreR - 3.5}
+              fill={softColor}
+              fillOpacity={dark ? 0.24 : 0.28}
+            />
+            {/* 도메인 링 베이스 트랙 */}
+            <Circle
+              cx={center}
+              cy={center}
+              r={ringR}
+              fill="none"
+              stroke={trackStroke}
+              strokeWidth={4.5}
+            />
+            {/* 3색 비례 Dual-Arc */}
+            {breakdown.segments.length === 1 ? (
+              <Circle
+                cx={center}
+                cy={center}
+                r={ringR}
+                fill="none"
+                stroke={domainColor(breakdown.segments[0].kind)}
+                strokeWidth={4.5}
+              />
+            ) : (
+              breakdown.segments.map((seg) => {
+                const arcD = buildSvgArcPath(center, center, ringR, seg.startDeg, seg.endDeg);
+                if (!arcD) return null;
+                return (
+                  <Path
+                    key={`hero-arc-${seg.kind}`}
+                    d={arcD}
+                    fill="none"
+                    stroke={domainColor(seg.kind)}
+                    strokeWidth={4.5}
+                    strokeLinecap="round"
+                  />
+                );
+              })
+            )}
+            {/* 12시 교차 도메인 다이아몬드 */}
+            {breakdown.isCrossDomain ? (
+              <Path
+                d={`M ${center} ${diamondY - diamondSize} L ${center + diamondSize} ${diamondY} L ${center} ${diamondY + diamondSize} L ${center - diamondSize} ${diamondY} Z`}
+                fill={colors.primary}
+                stroke={coreFill}
+                strokeWidth={1.4}
+              />
+            ) : null}
+          </G>
+        </Svg>
+
+        {/* 코어 내부 통합 타이포그래피 (매달린 알약 0개) */}
+        <View
+          pointerEvents="none"
+          className="items-center justify-center px-2"
+          style={{ maxWidth: coreR * 1.78 }}
+        >
+          <Text
+            numberOfLines={1}
+            className="text-center text-[13px] font-bold tracking-tight text-foreground"
+          >
+            {node.tag}
+          </Text>
+          <Text className="text-center text-[11px] font-semibold tabular-nums text-muted-foreground">
+            {node.items.length}건
+          </Text>
+        </View>
+      </View>
+    </Animated.View>
+  );
+});
+
+/**
+ * 일체형 위성 주얼 캡슐 노드:
+ * - 왼쪽 `22×22` 미니 Dual-Arc `<Svg>` + `#태그` + 건수를 하나의 36px 알약에 통합해
+ *   구 UI의 버섯형(원+매달린 라벨) 충돌을 100% 없앴어요.
+ * - `hitSlop` 포함 48dp 터치 영역 + 0-리렌더 60fps 1손 드래그.
+ */
+const DraggableJewelCapsule = memo(function DraggableJewelCapsule({
+  node,
+  style,
+  baseOpacity,
+  isSearchMatch,
+  stageWidth,
+  stageHeight,
+  getNodePosition,
+  getIncidentPeers,
+  registerVisual,
+  onTouchStart,
+  onDragStart,
+  onDragMove,
+  onDragEnd,
+  onPressTag,
+}: {
+  node: GoldenConstellationNode;
+  style: (typeof CLUSTER_STYLES)[number];
+  baseOpacity: number;
+  isSearchMatch: boolean;
+  stageWidth: number;
+  stageHeight: number;
+  getNodePosition: (id: string, fallback: { x: number; y: number }) => { x: number; y: number };
+  getIncidentPeers: (id: string) => IncidentPeer[];
+  registerVisual: (id: string, handle: NodeVisualHandle | null) => void;
+  onTouchStart: (id: string) => void;
+  onDragStart: (id: string, x: number, y: number, peers: readonly IncidentPeer[]) => void;
+  onDragMove: (id: string, x: number, y: number, peers: readonly IncidentPeer[]) => void;
+  onDragEnd: (id: string, finalPos: { x: number; y: number } | null) => void;
+  onPressTag: (tag: string) => void;
+}) {
+  const { colors, dark } = useThemeColors();
+  // 22x22 초소형 링에서는 gapDeg=30으로 라운드 캡 겹침을 방지해요.
+  const breakdown = useMemo(
+    () => computeDomainArcBreakdown(node.items, { gapDeg: 30, minSweep: 24 }),
+    [node.items],
+  );
+
+  const boxW = node.boxWidth;
+  const boxH = node.boxHeight; // 36
+  const padX = boxW / 2 + 8;
+  const padY = boxH / 2 + 8;
 
   const [motion] = useState(() => {
     const posX = new Animated.Value(node.x - boxW / 2, {
@@ -3042,32 +2490,35 @@ const DraggableKickNode = memo(function DraggableKickNode({
     const dragReticleOpacity = new Animated.Value(0, {
       useNativeDriver: USE_NATIVE_GESTURE_DRIVER,
     });
-    const combinedScale = Animated.multiply(nodeInvScale, dragScale);
-    return { posX, posY, dragScale, dragDimOpacity, dragReticleOpacity, combinedScale };
+    return { posX, posY, dragScale, dragDimOpacity, dragReticleOpacity };
   });
 
+  const handleTap = useCallback(() => onPressTag(node.tag), [node.tag, onPressTag]);
+
   const [dragController] = useState(() =>
-    createNodeDragController({
-      node,
+    createStageNodeDragController({
+      id: node.tag,
+      x: node.x,
+      y: node.y,
       boxW,
       boxH,
+      padX,
+      padY,
       posX: motion.posX,
       posY: motion.posY,
       dragScale: motion.dragScale,
-      worldWidth,
-      worldHeight,
-      getScale,
+      stageWidth,
+      stageHeight,
       getNodePosition,
       getIncidentPeers,
       onTouchStart,
       onDragStart,
       onDragMove,
       onDragEnd,
-      onPressTag,
+      onTap: handleTap,
     }),
   );
 
-  // useLayoutEffect로 커밋/초기화 시 1프레임 잔상 없이 네이티브 좌표를 동기화해요.
   useLayoutEffect(() => {
     motion.posX.setValue(node.x - boxW / 2);
     motion.posY.setValue(node.y - boxH / 2);
@@ -3083,22 +2534,25 @@ const DraggableKickNode = memo(function DraggableKickNode({
 
   useEffect(() => {
     dragController.sync({
-      node,
+      id: node.tag,
+      x: node.x,
+      y: node.y,
       boxW,
       boxH,
+      padX,
+      padY,
       posX: motion.posX,
       posY: motion.posY,
       dragScale: motion.dragScale,
-      worldWidth,
-      worldHeight,
-      getScale,
+      stageWidth,
+      stageHeight,
       getNodePosition,
       getIncidentPeers,
       onTouchStart,
       onDragStart,
       onDragMove,
       onDragEnd,
-      onPressTag,
+      onTap: handleTap,
     });
   }, [
     boxH,
@@ -3106,246 +2560,461 @@ const DraggableKickNode = memo(function DraggableKickNode({
     dragController,
     getIncidentPeers,
     getNodePosition,
-    getScale,
+    handleTap,
     motion.dragScale,
     motion.posX,
     motion.posY,
-    node,
+    node.tag,
+    node.x,
+    node.y,
     onDragEnd,
     onDragMove,
     onDragStart,
-    onPressTag,
     onTouchStart,
-    worldHeight,
-    worldWidth,
+    padX,
+    padY,
+    stageHeight,
+    stageWidth,
   ]);
 
-  const animatedContainerStyle = useMemo(
-    () => ({
-      position: 'absolute' as const,
-      left: 0,
-      top: 0,
-      width: boxW,
-      height: boxH,
-      alignItems: 'center' as const,
-      opacity: motion.dragDimOpacity,
-      zIndex: isSelected ? 35 : isDirect ? 25 : node.isHub ? 20 : 10,
-      transform: [
-        { translateX: motion.posX },
-        { translateY: motion.posY },
-        { scale: motion.combinedScale },
-      ],
-      ...(Platform.OS === 'web'
-        ? ({ touchAction: 'none', userSelect: 'none', cursor: 'grab' } as unknown as Record<
-            string,
-            string
-          >)
-        : null),
-    }),
-    [
-      boxH,
-      boxW,
-      isDirect,
-      isSelected,
-      motion.combinedScale,
-      motion.dragDimOpacity,
-      motion.posX,
-      motion.posY,
-      node.isHub,
-    ],
-  );
-
-  // Dual-Arc 도넛 링 색상 (다크 모드에서는 colors.muted로 다크 배경과 선명한 깊이 분리)
+  const accentColor = colors[style.accentKey];
   const coreFill = dark ? colors.muted : colors.card;
   const trackStroke = dark ? colors.border : colors.muted;
-  const ringW = isSelected ? 4.0 : isDirect || node.isHub ? 3.4 : 2.9;
-  const crossHaloR = ringR + 4.2;
-  const diamondTopY = svgCenter - crossHaloR;
-  const diamondSize = 3.5;
-  const clusterAccent = colors[style.accentKey];
-  const clusterSoft = colors[style.softKey];
-
-  const domainStrokeColor = (kind: 'event' | 'task' | 'document') =>
+  const domainColor = (kind: 'event' | 'task' | 'document') =>
     kind === 'document' ? colors.idea : kind === 'task' ? colors.task : colors.event;
+
+  const isSemantic = node.linkKind === 'semantic';
+  const borderColor = isSearchMatch
+    ? colors.primary
+    : node.isCrossTopicBridge
+      ? accentColor
+      : isSemantic
+        ? colors.ai
+        : colors.border;
+
+  const webInteractiveStyle =
+    Platform.OS === 'web'
+      ? ({ cursor: 'grab', touchAction: 'none', userSelect: 'none' } as unknown as Record<
+          string,
+          string
+        >)
+      : undefined;
 
   return (
     <Animated.View
-      {...dragController.panHandlers}
       collapsable={false}
       pointerEvents="box-only"
-      hitSlop={{ top: 2, bottom: 4, left: 4, right: 4 }}
-      accessible={true}
+      hitSlop={6}
       accessibilityRole="button"
-      accessibilityState={{ selected: isSelected }}
-      accessibilityLabel={`${node.tag}${breakdown.isCrossDomain ? ', 함께 연결' : ''}, 총 ${node.items.length}건`}
-      accessibilityHint={
-        isSelected
-          ? '두 번 탭하면 선택을 해제합니다.'
-          : '두 번 탭하면 연결된 태그와 관련 항목을 봅니다.'
-      }
-      accessibilityActions={[{ name: 'activate', label: `${node.tag} 선택` }]}
-      onAccessibilityTap={() => onPressTag(node.tag)}
-      onAccessibilityAction={(e) => {
-        if (e.nativeEvent.actionName === 'activate') onPressTag(node.tag);
+      accessibilityLabel={`연결 태그 ${node.tag}, ${node.items.length}건`}
+      style={{
+        position: 'absolute',
+        left: 0,
+        top: 0,
+        width: boxW,
+        height: boxH,
+        zIndex: 20,
+        opacity: motion.dragDimOpacity,
+        transform: [
+          { translateX: motion.posX },
+          { translateY: motion.posY },
+          { scale: motion.dragScale },
+        ],
+        ...webInteractiveStyle,
       }}
-      style={animatedContainerStyle}
+      {...dragController.panHandlers}
     >
+      {/* 드래그 활성 점선 레티클 */}
+      <Animated.View
+        pointerEvents="none"
+        style={{
+          position: 'absolute',
+          left: -3,
+          top: -3,
+          width: boxW + 6,
+          height: boxH + 6,
+          borderRadius: (boxH + 6) / 2,
+          borderWidth: 1.5,
+          borderStyle: 'dashed',
+          borderColor: accentColor,
+          opacity: motion.dragReticleOpacity,
+        }}
+      />
+
+      <View
+        pointerEvents="none"
+        className="h-full w-full flex-row items-center gap-1.5 rounded-full bg-card pl-2 pr-2.5 shadow-sm shadow-black/5 dark:bg-muted"
+        style={{
+          opacity: baseOpacity,
+          borderWidth: node.isCrossTopicBridge || isSearchMatch ? 1.4 : 1,
+          borderStyle: isSemantic && !isSearchMatch ? 'dashed' : 'solid',
+          borderColor,
+        }}
+      >
+        {/* 고정 22x22 미니 Dual-Arc 주얼 */}
+        <View style={{ width: 22, height: 22, alignItems: 'center', justifyContent: 'center' }}>
+          <Svg width={22} height={22} pointerEvents="none">
+            <Circle cx={11} cy={11} r={8.2} fill={coreFill} />
+            <Circle
+              cx={11}
+              cy={11}
+              r={8.2}
+              fill="none"
+              stroke={trackStroke}
+              strokeWidth={2.5}
+            />
+            {breakdown.segments.length === 1 ? (
+              <Circle
+                cx={11}
+                cy={11}
+                r={8.2}
+                fill="none"
+                stroke={domainColor(breakdown.segments[0].kind)}
+                strokeWidth={2.5}
+              />
+            ) : (
+              breakdown.segments.map((seg) => {
+                const arcD = buildSvgArcPath(11, 11, 8.2, seg.startDeg, seg.endDeg);
+                if (!arcD) return null;
+                return (
+                  <Path
+                    key={`sat-arc-${seg.kind}`}
+                    d={arcD}
+                    fill="none"
+                    stroke={domainColor(seg.kind)}
+                    strokeWidth={2.5}
+                    strokeLinecap="round"
+                  />
+                );
+              })
+            )}
+            {node.isCrossTopicBridge ? (
+              <Circle cx={11} cy={11} r={2.8} fill={accentColor} />
+            ) : breakdown.isCrossDomain ? (
+              <Circle cx={11} cy={11} r={2.5} fill={colors.primary} />
+            ) : null}
+          </Svg>
+        </View>
+
+        <Text
+          numberOfLines={1}
+          className="flex-1 text-xs font-semibold text-foreground"
+        >
+          {node.tag}
+        </Text>
+        <Text className="text-[11px] font-bold tabular-nums text-muted-foreground">
+          {node.items.length}
+        </Text>
+      </View>
+    </Animated.View>
+  );
+});
+
+const PLANET_PREVIEW_ANGLES = [-0.55, 2.15, 0.72] as const;
+
+/**
+ * '전체' 은하 뷰의 주제 행성 노드:
+ * - 주제명과 중복 제거 항목 수를 행성 안에 통합하고, 주변에 2~3개의 작은 위성 점으로 하위 태그를 암시해요.
+ * - 탭하면 해당 주제의 별자리로 펼쳐지고, 1손으로 0-리렌더 60fps 드래그할 수 있어요.
+ */
+const DraggableTopicPlanet = memo(function DraggableTopicPlanet({
+  planet,
+  style,
+  baseOpacity,
+  stageWidth,
+  stageHeight,
+  getNodePosition,
+  getIncidentPeers,
+  registerVisual,
+  onTouchStart,
+  onDragStart,
+  onDragMove,
+  onDragEnd,
+  onSelectPlanet,
+}: {
+  planet: PositionedTopicPlanet;
+  style: (typeof CLUSTER_STYLES)[number];
+  baseOpacity: number;
+  stageWidth: number;
+  stageHeight: number;
+  getNodePosition: (id: string, fallback: { x: number; y: number }) => { x: number; y: number };
+  getIncidentPeers: (id: string) => IncidentPeer[];
+  registerVisual: (id: string, handle: NodeVisualHandle | null) => void;
+  onTouchStart: (id: string) => void;
+  onDragStart: (id: string, x: number, y: number, peers: readonly IncidentPeer[]) => void;
+  onDragMove: (id: string, x: number, y: number, peers: readonly IncidentPeer[]) => void;
+  onDragEnd: (id: string, finalPos: { x: number; y: number } | null) => void;
+  onSelectPlanet: (planet: TopicPlanet) => void;
+}) {
+  const { colors, dark } = useThemeColors();
+  const nodeId = planetNodeKey(planet.clusterId);
+  const coreR = planet.radius;
+  const ringR = coreR + 1.5;
+  const boxSize = evenCeil((coreR + 12) * 2);
+  const center = boxSize / 2;
+  const padX = coreR + 12;
+  const padY = coreR + 12;
+
+  const [motion] = useState(() => {
+    const posX = new Animated.Value(planet.x - boxSize / 2, {
+      useNativeDriver: USE_NATIVE_GESTURE_DRIVER,
+    });
+    const posY = new Animated.Value(planet.y - boxSize / 2, {
+      useNativeDriver: USE_NATIVE_GESTURE_DRIVER,
+    });
+    const dragScale = new Animated.Value(1, { useNativeDriver: USE_NATIVE_GESTURE_DRIVER });
+    const dragDimOpacity = new Animated.Value(1, { useNativeDriver: USE_NATIVE_GESTURE_DRIVER });
+    const dragReticleOpacity = new Animated.Value(0, {
+      useNativeDriver: USE_NATIVE_GESTURE_DRIVER,
+    });
+    return { posX, posY, dragScale, dragDimOpacity, dragReticleOpacity };
+  });
+
+  const handleTap = useCallback(() => onSelectPlanet(planet), [onSelectPlanet, planet]);
+
+  const [dragController] = useState(() =>
+    createStageNodeDragController({
+      id: nodeId,
+      x: planet.x,
+      y: planet.y,
+      boxW: boxSize,
+      boxH: boxSize,
+      padX,
+      padY,
+      posX: motion.posX,
+      posY: motion.posY,
+      dragScale: motion.dragScale,
+      stageWidth,
+      stageHeight,
+      getNodePosition,
+      getIncidentPeers,
+      onTouchStart,
+      onDragStart,
+      onDragMove,
+      onDragEnd,
+      onTap: handleTap,
+    }),
+  );
+
+  useLayoutEffect(() => {
+    motion.posX.setValue(planet.x - boxSize / 2);
+    motion.posY.setValue(planet.y - boxSize / 2);
+  }, [boxSize, motion.posX, motion.posY, planet.x, planet.y]);
+
+  useEffect(() => {
+    registerVisual(nodeId, {
+      setDragDim: (v: number) => motion.dragDimOpacity.setValue(v),
+      setDragReticle: (v: number) => motion.dragReticleOpacity.setValue(v),
+    });
+    return () => registerVisual(nodeId, null);
+  }, [motion.dragDimOpacity, motion.dragReticleOpacity, nodeId, registerVisual]);
+
+  useEffect(() => {
+    dragController.sync({
+      id: nodeId,
+      x: planet.x,
+      y: planet.y,
+      boxW: boxSize,
+      boxH: boxSize,
+      padX,
+      padY,
+      posX: motion.posX,
+      posY: motion.posY,
+      dragScale: motion.dragScale,
+      stageWidth,
+      stageHeight,
+      getNodePosition,
+      getIncidentPeers,
+      onTouchStart,
+      onDragStart,
+      onDragMove,
+      onDragEnd,
+      onTap: handleTap,
+    });
+  }, [
+    boxSize,
+    dragController,
+    getIncidentPeers,
+    getNodePosition,
+    handleTap,
+    motion.dragScale,
+    motion.posX,
+    motion.posY,
+    nodeId,
+    onDragEnd,
+    onDragMove,
+    onDragStart,
+    onTouchStart,
+    padX,
+    padY,
+    planet.x,
+    planet.y,
+    stageHeight,
+    stageWidth,
+  ]);
+
+  const accentColor = colors[style.accentKey];
+  const softColor = colors[style.softKey];
+  const coreFill = dark ? colors.muted : colors.card;
+  const trackStroke = dark ? colors.border : colors.muted;
+  const domainColor = (kind: 'event' | 'task' | 'document') =>
+    kind === 'document' ? colors.idea : kind === 'task' ? colors.task : colors.event;
+
+  const previewCount = Math.min(3, Math.max(1, planet.tagCount - 1));
+  const orbitR = coreR + 8.5;
+  const diamondY = center - ringR - 5.2;
+  const diamondSize = 3.4;
+
+  const webInteractiveStyle =
+    Platform.OS === 'web'
+      ? ({ cursor: 'grab', touchAction: 'none', userSelect: 'none' } as unknown as Record<
+          string,
+          string
+        >)
+      : undefined;
+
+  return (
+    <Animated.View
+      collapsable={false}
+      pointerEvents="box-only"
+      accessibilityRole="button"
+      accessibilityLabel={`주제 ${planet.label}, 태그 ${planet.tagCount}개, ${planet.itemCount}건`}
+      style={{
+        position: 'absolute',
+        left: 0,
+        top: 0,
+        width: boxSize,
+        height: boxSize,
+        alignItems: 'center',
+        justifyContent: 'center',
+        zIndex: 25,
+        opacity: motion.dragDimOpacity,
+        transform: [
+          { translateX: motion.posX },
+          { translateY: motion.posY },
+          { scale: motion.dragScale },
+        ],
+        ...webInteractiveStyle,
+      }}
+      {...dragController.panHandlers}
+    >
+      <Animated.View
+        pointerEvents="none"
+        style={{
+          position: 'absolute',
+          left: 2,
+          top: 2,
+          width: boxSize - 4,
+          height: boxSize - 4,
+          borderRadius: (boxSize - 4) / 2,
+          borderWidth: 1.5,
+          borderStyle: 'dashed',
+          borderColor: accentColor,
+          opacity: motion.dragReticleOpacity,
+        }}
+      />
+
       <View
         pointerEvents="none"
         style={{
-          flex: 1,
-          width: '100%',
+          width: boxSize,
+          height: boxSize,
           alignItems: 'center',
-          opacity: nodeOpacity,
+          justifyContent: 'center',
+          opacity: baseOpacity,
         }}
       >
-        {/* 0-리렌더 드래그 레티클 오라 (사전 마운트, 드래그 중에만 네이티브 opacity=1) */}
-        <Animated.View
+        <Svg
+          width={boxSize}
+          height={boxSize}
           pointerEvents="none"
-          style={{
-            position: 'absolute',
-            left: (boxW - reticleD) / 2,
-            top: (boxH - reticleD) / 2,
-            width: reticleD,
-            height: reticleD,
-            borderRadius: reticleD / 2,
-            borderWidth: 1.5,
-            borderStyle: 'dashed',
-            borderColor: clusterAccent,
-            backgroundColor: clusterSoft,
-            opacity: motion.dragReticleOpacity,
-          }}
-        />
-
-        {/* 노드별 자체 캐시 Dual-Arc 미니 <Svg> (드래그 중 무효화 0회!) */}
-        <View
-          pointerEvents="none"
-          style={{
-            position: 'absolute',
-            left: (boxW - svgSize) / 2,
-            top: (boxH - svgSize) / 2,
-            width: svgSize,
-            height: svgSize,
-            alignItems: 'center',
-            justifyContent: 'center',
-          }}
+          style={{ position: 'absolute', left: 0, top: 0 }}
         >
-          <Svg
-            width={svgSize}
-            height={svgSize}
-            pointerEvents="none"
-            style={{ position: 'absolute', left: 0, top: 0 }}
-          >
-            <G>
-              {/* 선택 포커스 점선 레티클 */}
-              {isSelected ? (
-                <Circle
-                  cx={svgCenter}
-                  cy={svgCenter}
-                  r={ringR + 6.5}
-                  fill={colors.primarySoft}
-                  fillOpacity={dark ? 0.45 : 0.4}
-                  stroke={colors.primary}
-                  strokeWidth={1.5}
-                  strokeOpacity={0.78}
-                  strokeDasharray="3.5 3"
-                />
-              ) : null}
-
-              {/* 일정+세션 함께 연결(교차 허브) 오라 + 12시 보라 다이아몬드 */}
-              {breakdown.isCrossDomain ? (
-                <G>
-                  <Circle
-                    cx={svgCenter}
-                    cy={svgCenter}
-                    r={crossHaloR}
-                    fill={colors.primarySoft}
-                    fillOpacity={dark ? 0.42 : 0.3}
-                    stroke={colors.primary}
-                    strokeWidth={1.2}
-                    strokeOpacity={dark ? 0.66 : 0.48}
-                  />
-                  <Path
-                    d={`M ${svgCenter} ${diamondTopY - diamondSize} L ${svgCenter + diamondSize} ${diamondTopY} L ${svgCenter} ${diamondTopY + diamondSize} L ${svgCenter - diamondSize} ${diamondTopY} Z`}
-                    fill={colors.primary}
-                    stroke={coreFill}
-                    strokeWidth={1.1}
-                  />
-                </G>
-              ) : null}
-
-              {/* 코어 원 + 베이스 트랙 */}
+          <G>
+            {/* 은은한 행성 오라 */}
+            <Circle
+              cx={center}
+              cy={center}
+              r={coreR + 5.5}
+              fill={softColor}
+              fillOpacity={dark ? 0.36 : 0.65}
+            />
+            <Circle cx={center} cy={center} r={coreR} fill={coreFill} />
+            <Circle
+              cx={center}
+              cy={center}
+              r={coreR - 3}
+              fill={softColor}
+              fillOpacity={dark ? 0.22 : 0.28}
+            />
+            <Circle
+              cx={center}
+              cy={center}
+              r={ringR}
+              fill="none"
+              stroke={trackStroke}
+              strokeWidth={3.8}
+            />
+            {planet.breakdown.segments.length === 1 ? (
               <Circle
-                cx={svgCenter}
-                cy={svgCenter}
+                cx={center}
+                cy={center}
                 r={ringR}
-                fill={coreFill}
-                stroke={trackStroke}
-                strokeWidth={ringW}
+                fill="none"
+                stroke={domainColor(planet.breakdown.segments[0].kind)}
+                strokeWidth={3.8}
               />
-
-              {/* 일정(파랑) / 할 일(초록) / 세션(황금) 비례 Dual-Arc 원호 */}
-              {breakdown.segments.length === 1 ? (
-                <Circle
-                  cx={svgCenter}
-                  cy={svgCenter}
-                  r={ringR}
-                  fill="none"
-                  stroke={domainStrokeColor(breakdown.segments[0].kind)}
-                  strokeWidth={ringW}
-                />
-              ) : (
-                breakdown.segments.map((seg) => (
+            ) : (
+              planet.breakdown.segments.map((seg) => {
+                const arcD = buildSvgArcPath(center, center, ringR, seg.startDeg, seg.endDeg);
+                if (!arcD) return null;
+                return (
                   <Path
-                    key={seg.kind}
-                    d={buildSvgArcPath(svgCenter, svgCenter, ringR, seg.startDeg, seg.endDeg)}
+                    key={`planet-arc-${seg.kind}`}
+                    d={arcD}
                     fill="none"
-                    stroke={domainStrokeColor(seg.kind)}
-                    strokeWidth={ringW}
+                    stroke={domainColor(seg.kind)}
+                    strokeWidth={3.8}
                     strokeLinecap="round"
                   />
-                ))
-              )}
-            </G>
-          </Svg>
+                );
+              })
+            )}
+            {/* 하위 태그를 암시하는 작은 궤도 위성 점 2~3개 */}
+            {PLANET_PREVIEW_ANGLES.slice(0, previewCount).map((angle, idx) => (
+              <Circle
+                key={`orbit-dot-${idx}`}
+                cx={Math.round((center + Math.cos(angle) * orbitR) * 10) / 10}
+                cy={Math.round((center + Math.sin(angle) * orbitR) * 10) / 10}
+                r={2.5}
+                fill={accentColor}
+                fillOpacity={dark ? 0.85 : 0.72}
+              />
+            ))}
+            {planet.breakdown.isCrossDomain ? (
+              <Path
+                d={`M ${center} ${diamondY - diamondSize} L ${center + diamondSize} ${diamondY} L ${center} ${diamondY + diamondSize} L ${center - diamondSize} ${diamondY} Z`}
+                fill={colors.primary}
+                stroke={coreFill}
+                strokeWidth={1.3}
+              />
+            ) : null}
+          </G>
+        </Svg>
 
-          {/* 도넛 정중앙 건수 배지 */}
-          <Text
-            className={`text-xs font-bold tabular-nums ${
-              isSelected ? 'text-primary-soft-foreground' : 'text-foreground'
-            }`}
-          >
-            {node.items.length}
-          </Text>
-        </View>
-
-        {/* 도넛 바로 아래 선명한 #태그 캡슐 */}
         <View
           pointerEvents="none"
-          style={{ position: 'absolute', top: boxH / 2 + labelGap }}
-          className={`rounded-full px-2.5 py-0.5 ${
-            isSelected
-              ? 'bg-primary shadow-sm shadow-black/15'
-              : isDirect || node.isHub
-                ? `border bg-card dark:bg-muted ${
-                    breakdown.isCrossDomain ? 'border-primary/60' : style.border
-                  }`
-                : `border bg-card/95 dark:bg-muted/95 ${
-                    isMatched && hasMatchedFilter ? style.border : 'border-border'
-                  }`
-          }`}
+          className="items-center justify-center px-1.5"
+          style={{ maxWidth: coreR * 1.76 }}
         >
           <Text
             numberOfLines={1}
-            className={`text-xs ${
-              isSelected
-                ? 'font-bold text-primary-foreground'
-                : isDirect || node.isHub
-                  ? 'font-bold text-foreground'
-                  : 'font-semibold text-foreground'
-            }`}
+            className="text-center text-xs font-bold tracking-tight text-foreground"
           >
-            {node.tag}
+            {planet.label}
+          </Text>
+          <Text className="text-center text-[11px] font-semibold tabular-nums text-muted-foreground">
+            {planet.itemCount}건
           </Text>
         </View>
       </View>

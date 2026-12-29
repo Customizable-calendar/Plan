@@ -1611,10 +1611,19 @@ export const CANVAS_PAN_SLOP = 8;
 export function clampNodePosition(
   x: number,
   y: number,
-  bounds: { worldWidth: number; worldHeight: number; labelWidth: number; radius: number },
+  bounds: {
+    worldWidth: number;
+    worldHeight: number;
+    labelWidth: number;
+    radius: number;
+    padX?: number;
+    padY?: number;
+  },
 ): { x: number; y: number } {
-  const padX = Math.min(bounds.worldWidth / 2, Math.max(48, bounds.labelWidth / 2 + 12));
-  const padY = Math.min(bounds.worldHeight / 2, Math.max(44, bounds.radius + 26));
+  const rawPadX = bounds.padX ?? Math.max(48, bounds.labelWidth / 2 + 12);
+  const rawPadY = bounds.padY ?? Math.max(44, bounds.radius + 26);
+  const padX = Math.min(bounds.worldWidth / 2, rawPadX);
+  const padY = Math.min(bounds.worldHeight / 2, rawPadY);
   return {
     x: bounds.worldWidth > 0 ? Math.max(padX, Math.min(bounds.worldWidth - padX, x)) : x,
     y: bounds.worldHeight > 0 ? Math.max(padY, Math.min(bounds.worldHeight - padY, y)) : y,
@@ -1630,7 +1639,14 @@ export function resolveNodeDragUpdate(
   delta: { dx: number; dy: number },
   scale: number,
   alreadyDragging: boolean,
-  bounds: { worldWidth: number; worldHeight: number; labelWidth: number; radius: number },
+  bounds: {
+    worldWidth: number;
+    worldHeight: number;
+    labelWidth: number;
+    radius: number;
+    padX?: number;
+    padY?: number;
+  },
   slop = NODE_DRAG_SLOP,
 ): { isDragging: boolean; position: { x: number; y: number } | null } {
   if (!alreadyDragging && Math.hypot(delta.dx, delta.dy) < slop) {
@@ -1648,6 +1664,7 @@ export function applyNodePositionOverrides(
   overrides: NodePositionMap,
   width: number,
   height: number,
+  padByTag?: ReadonlyMap<string, { padX: number; padY: number }>,
 ): { nodes: PositionedTagNode[]; edges: PositionedTagEdge[] } {
   const overrideKeys = Object.keys(overrides);
   if (overrideKeys.length === 0) {
@@ -1658,11 +1675,14 @@ export function applyNodePositionOverrides(
   const nextNodes = nodes.map((node) => {
     const custom = overrides[node.tag];
     if (!custom) return node;
+    const customPad = padByTag?.get(node.tag);
     const clamped = clampNodePosition(custom.x, custom.y, {
       worldWidth: width,
       worldHeight: height,
       labelWidth: node.labelWidth,
       radius: node.radius,
+      padX: customPad?.padX,
+      padY: customPad?.padY,
     });
     if (clamped.x === node.x && clamped.y === node.y) return node;
     anyNodeChanged = true;
@@ -1759,6 +1779,7 @@ export type DomainArcBreakdown = {
  */
 export function computeDomainArcBreakdown(
   items: readonly CalendarTagItem[],
+  options?: { gapDeg?: number; minSweep?: number },
 ): DomainArcBreakdown {
   let eventCount = 0;
   let taskCount = 0;
@@ -1798,8 +1819,8 @@ export function computeDomainArcBreakdown(
     };
   }
 
-  const gapDeg = 14;
-  const minSweep = 18;
+  const gapDeg = options?.gapDeg ?? 14;
+  const minSweep = options?.minSweep ?? 18;
   const available = 360 - gapDeg * active.length;
   const rawSweeps = active.map((entry) => Math.max(minSweep, (entry.count / totalCount) * available));
   const rawTotal = rawSweeps.reduce((acc, v) => acc + v, 0);
@@ -2821,5 +2842,869 @@ export function computeKickMapWorldSize(
     worldHeight: Math.round(
       Math.min(520, Math.max(viewportHeight * 1.06, viewportHeight + extra * 20)),
     ),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// KICK 2.0 ("Kinetic Nebula") 순수 레이아웃 · 주제 행성 · 경계 없는 성운 워시 헬퍼
+// ---------------------------------------------------------------------------
+
+export type TopicPlanet = {
+  clusterId: number;
+  label: string;
+  hubTag: string;
+  tags: readonly string[];
+  tagCount: number;
+  items: readonly CalendarTagItem[];
+  itemCount: number;
+  breakdown: DomainArcBreakdown;
+  crossLinks: ReadonlyMap<number, number>;
+  weight: number;
+};
+
+export type PositionedTopicPlanet = TopicPlanet & {
+  x: number;
+  y: number;
+  radius: number;
+};
+
+export type TopicPlanetEdge = {
+  key: string;
+  sourceClusterId: number;
+  targetClusterId: number;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  weight: number;
+};
+
+export type AmbientNebulaWashStep = {
+  rx: number;
+  ry: number;
+  offsetX: number;
+  offsetY: number;
+  rotationDeg: number;
+  tier: 'outer' | 'mid' | 'inner';
+};
+
+export type AmbientNebulaWash = {
+  id: number;
+  clusterId: number;
+  cx: number;
+  cy: number;
+  steps: readonly [AmbientNebulaWashStep, AmbientNebulaWashStep, AmbientNebulaWashStep];
+};
+
+export type GoldenConstellationNode = PositionedTagNode & {
+  role: 'hero' | 'satellite';
+  angleRad: number;
+  boxWidth: number;
+  boxHeight: number;
+  linkKind: 'hero' | 'direct' | 'semantic' | 'sibling';
+  isCrossTopicBridge: boolean;
+};
+
+function evenCeilInt(value: number): number {
+  return Math.ceil(value / 2) * 2;
+}
+
+/**
+ * 해시태그 그래프를 '전체' 은하 뷰 및 엄지 주제 레일용 Topic Planet 목록으로 집계해요.
+ * - 항목은 `${item.kind ?? 'event'}:${item.id}` 복합 키로 중복 제거해 일정·문서 간 ID 충돌과
+ *   다중 태그 중복 집계를 모두 막아요.
+ */
+export function aggregateTopicPlanets(
+  nodes: readonly TagNode[],
+  options: {
+    maxPlanets?: number;
+    minClusterSize?: number;
+    isBadLabel?: (tag: string) => boolean;
+  } = {},
+): TopicPlanet[] {
+  if (nodes.length === 0) return [];
+  const maxPlanets = options.maxPlanets ?? 6;
+  const minClusterSize = options.minClusterSize ?? 2;
+  const isBadLabel = options.isBadLabel;
+
+  const byCluster = new Map<number, TagNode[]>();
+  const clusterOfTag = new Map<string, number>();
+  for (const node of nodes) {
+    clusterOfTag.set(node.tag, node.cluster);
+    const list = byCluster.get(node.cluster) ?? [];
+    list.push(node);
+    byCluster.set(node.cluster, list);
+  }
+
+  const pickRepresentative = (members: readonly TagNode[]): TagNode => {
+    const sorted = [...members].sort((a, b) => {
+      if (isBadLabel) {
+        const aBad = isBadLabel(a.tag);
+        const bBad = isBadLabel(b.tag);
+        if (aBad !== bBad) return aBad ? 1 : -1;
+      }
+      const aDeg = a.links.size + (a.semanticLinks?.size ?? 0);
+      const bDeg = b.links.size + (b.semanticLinks?.size ?? 0);
+      return (
+        b.items.length - a.items.length ||
+        b.weight - a.weight ||
+        bDeg - aDeg ||
+        a.tag.localeCompare(b.tag, 'ko')
+      );
+    });
+    return sorted[0];
+  };
+
+  const buildPlanet = (clusterId: number, members: readonly TagNode[]): TopicPlanet => {
+    const sortedMembers = [...members].sort(
+      (a, b) =>
+        b.items.length - a.items.length ||
+        b.weight - a.weight ||
+        a.tag.localeCompare(b.tag, 'ko'),
+    );
+    const rep = pickRepresentative(sortedMembers);
+    const dedupItems = new Map<string, CalendarTagItem>();
+    let totalWeight = 0;
+    let categoryName: string | undefined;
+
+    for (const member of sortedMembers) {
+      totalWeight += member.weight;
+      if (!categoryName && member.categoryName) categoryName = member.categoryName;
+      for (const item of member.items) {
+        const key = `${item.kind ?? 'event'}:${item.id}`;
+        if (!dedupItems.has(key)) dedupItems.set(key, item);
+      }
+    }
+
+    const crossLinks = new Map<number, number>();
+    for (const member of sortedMembers) {
+      for (const [peerTag, strength] of member.links.entries()) {
+        const peerCluster = clusterOfTag.get(peerTag);
+        if (peerCluster !== undefined && peerCluster !== clusterId) {
+          crossLinks.set(peerCluster, (crossLinks.get(peerCluster) ?? 0) + strength);
+        }
+      }
+      if (member.semanticLinks) {
+        for (const [peerTag, meta] of member.semanticLinks.entries()) {
+          const peerCluster = clusterOfTag.get(peerTag);
+          if (peerCluster !== undefined && peerCluster !== clusterId) {
+            crossLinks.set(
+              peerCluster,
+              (crossLinks.get(peerCluster) ?? 0) + meta.similarity * 0.85,
+            );
+          }
+        }
+      }
+    }
+
+    const uniqueItems = [...dedupItems.values()];
+    const rawLabel = categoryName ?? rep.tag.replace(/^#/, '');
+    const label = rawLabel.replace(/^#/, '').trim() || rep.tag.replace(/^#/, '');
+
+    return {
+      clusterId,
+      label,
+      hubTag: rep.tag,
+      tags: sortedMembers.map((m) => m.tag),
+      tagCount: sortedMembers.length,
+      items: uniqueItems,
+      itemCount: uniqueItems.length,
+      breakdown: computeDomainArcBreakdown(uniqueItems),
+      crossLinks,
+      weight: roundCoord(totalWeight),
+    };
+  };
+
+  const allEntries = [...byCluster.entries()];
+  const multiEntries = allEntries.filter(([, members]) => members.length >= minClusterSize);
+  const chosenEntries = multiEntries.length > 0 ? multiEntries : allEntries;
+
+  return chosenEntries
+    .map(([cid, members]) => buildPlanet(cid, members))
+    .sort(
+      (a, b) =>
+        b.itemCount - a.itemCount ||
+        b.tagCount - a.tagCount ||
+        b.weight - a.weight ||
+        a.clusterId - b.clusterId,
+    )
+    .slice(0, maxPlanets);
+}
+
+/**
+ * 경계선(`stroke="none"`) 없는 3단계 비대칭 수채화 성운 워시를 계산해요.
+ * - `'concentric-lens'`: 활성 주제의 히어로 태양 뒤로 부드럽게 번지는 3겹 비대칭 수채화 구름
+ * - `'cluster-cloud'`: 은하 뷰의 각 주제 행성 뒤로 스며드는 수채화 성운
+ */
+export function computeAmbientNebulaWashes(
+  nodes: readonly Pick<PositionedTagNode, 'x' | 'y' | 'radius' | 'cluster'>[],
+  bounds: { width: number; height: number; pad?: number },
+  options: {
+    mode?: 'cluster-cloud' | 'concentric-lens';
+    center?: { x: number; y: number };
+    clusterId?: number;
+  } = {},
+): AmbientNebulaWash[] {
+  if (bounds.width <= 0 || bounds.height <= 0) return [];
+  const mode = options.mode ?? 'cluster-cloud';
+
+  if (mode === 'concentric-lens') {
+    const cx = roundCoord(options.center?.x ?? bounds.width / 2);
+    const cy = roundCoord(options.center?.y ?? bounds.height / 2);
+    const cid = options.clusterId ?? nodes[0]?.cluster ?? 0;
+    const outerRx = roundCoord(Math.max(72, bounds.width * 0.45));
+    const outerRy = roundCoord(Math.max(68, bounds.height * 0.44));
+    const midRx = roundCoord(Math.max(52, bounds.width * 0.31));
+    const midRy = roundCoord(Math.max(48, bounds.height * 0.3));
+    const innerR = roundCoord(Math.max(36, Math.min(bounds.width, bounds.height) * 0.18));
+    return [
+      {
+        id: cid,
+        clusterId: cid,
+        cx,
+        cy,
+        steps: [
+          { rx: outerRx, ry: outerRy, offsetX: -10, offsetY: -6, rotationDeg: -14, tier: 'outer' },
+          { rx: midRx, ry: midRy, offsetX: 12, offsetY: 8, rotationDeg: 18, tier: 'mid' },
+          { rx: innerR, ry: innerR, offsetX: 0, offsetY: 0, rotationDeg: 0, tier: 'inner' },
+        ],
+      },
+    ];
+  }
+
+  if (nodes.length === 0) return [];
+  const groups = new Map<number, Pick<PositionedTagNode, 'x' | 'y' | 'radius' | 'cluster'>[]>();
+  for (const node of nodes) {
+    const list = groups.get(node.cluster) ?? [];
+    list.push(node);
+    groups.set(node.cluster, list);
+  }
+
+  const maxRx = bounds.width * 0.42;
+  const maxRy = bounds.height * 0.42;
+
+  return [...groups.entries()]
+    .sort(([a], [b]) => a - b)
+    .map(([cid, members], idx) => {
+      let sumX = 0;
+      let sumY = 0;
+      let maxR = 24;
+      for (const m of members) {
+        sumX += m.x;
+        sumY += m.y;
+        if (m.radius > maxR) maxR = m.radius;
+      }
+      const cx = roundCoord(sumX / members.length);
+      const cy = roundCoord(sumY / members.length);
+      let spreadX = maxR;
+      let spreadY = maxR;
+      for (const m of members) {
+        spreadX = Math.max(spreadX, Math.abs(m.x - cx) + m.radius);
+        spreadY = Math.max(spreadY, Math.abs(m.y - cy) + m.radius);
+      }
+
+      const outerRx = roundCoord(Math.min(maxRx, Math.max(54, spreadX * 1.48 + 18)));
+      const outerRy = roundCoord(Math.min(maxRy, Math.max(50, spreadY * 1.4 + 14)));
+      const midRx = roundCoord(Math.min(outerRx - 8, Math.max(38, spreadX * 1.08 + 12)));
+      const midRy = roundCoord(Math.min(outerRy - 8, Math.max(36, spreadY * 1.04 + 10)));
+      const innerRx = roundCoord(Math.min(midRx - 6, Math.max(24, maxR * 0.98 + 8)));
+      const innerRy = roundCoord(Math.min(midRy - 6, Math.max(24, maxR * 0.96 + 8)));
+      const rot = ((idx * 29) % 44) - 22;
+
+      return {
+        id: cid,
+        clusterId: cid,
+        cx,
+        cy,
+        steps: [
+          { rx: outerRx, ry: outerRy, offsetX: -5, offsetY: -4, rotationDeg: rot, tier: 'outer' },
+          { rx: midRx, ry: midRy, offsetX: 5, offsetY: 4, rotationDeg: -rot * 0.6, tier: 'mid' },
+          { rx: innerRx, ry: innerRy, offsetX: 0, offsetY: 0, rotationDeg: 0, tier: 'inner' },
+        ],
+      };
+    });
+}
+
+/**
+ * '전체' 은하 뷰용 주제 행성(3~6개)을 결정론적 비겹침 원형 이완 알고리즘으로 배치해요.
+ */
+export function layoutTopicPlanets(
+  planets: readonly TopicPlanet[],
+  options: {
+    width: number;
+    height: number;
+    minRadius?: number;
+    maxRadius?: number;
+    gap?: number;
+    padX?: number;
+    padY?: number;
+    maxEdges?: number;
+  },
+): {
+  planets: PositionedTopicPlanet[];
+  edges: TopicPlanetEdge[];
+  washes: AmbientNebulaWash[];
+} {
+  const { width, height } = options;
+  if (planets.length === 0 || width <= 0 || height <= 0) {
+    return { planets: [], edges: [], washes: [] };
+  }
+
+  const gap = options.gap ?? 18;
+  const padX = options.padX ?? 16;
+  const padY = options.padY ?? 16;
+  const maxEdges = options.maxEdges ?? 7;
+
+  const compactScale = width < 340 || planets.length >= 7 ? 0.88 : 1;
+  const minR = Math.round((options.minRadius ?? 31) * compactScale);
+  const maxR = Math.round((options.maxRadius ?? 42) * compactScale);
+
+  const maxCount = Math.max(1, ...planets.map((p) => p.itemCount));
+  const minCount = Math.min(...planets.map((p) => p.itemCount));
+  const span = Math.max(1, maxCount - minCount);
+
+  const cx = width / 2;
+  const cy = height / 2;
+  const n = planets.length;
+
+  const placed = planets.map((planet, idx) => {
+    const ratio = maxCount === minCount ? 0.55 : (planet.itemCount - minCount) / span;
+    const radius = roundCoord(minR + Math.sqrt(Math.max(0, ratio)) * (maxR - minR));
+    let x = cx;
+    let y = cy;
+
+    if (n === 2) {
+      x = idx === 0 ? width * 0.31 : width * 0.69;
+      y = idx === 0 ? height * 0.44 : height * 0.56;
+    } else if (n === 3) {
+      const anchors: readonly [number, number][] = [
+        [0.5, 0.28],
+        [0.26, 0.7],
+        [0.74, 0.68],
+      ];
+      x = width * anchors[idx][0];
+      y = height * anchors[idx][1];
+    } else if (n >= 4) {
+      if (idx === 0) {
+        x = cx - 4;
+        y = cy - 2;
+      } else {
+        const ringCount = n - 1;
+        const angle = -Math.PI / 2 + ((idx - 1) * Math.PI * 2) / ringCount + 0.26;
+        const rx = Math.max(70, width * 0.34);
+        const ry = Math.max(66, height * 0.33);
+        x = cx + Math.cos(angle) * rx;
+        y = cy + Math.sin(angle) * ry;
+      }
+    }
+
+    return { planet, x, y, radius };
+  });
+
+  // 28회 결정론적 원-원 충돌 분리 + 스테이지 안전 여백 보정
+  for (let iter = 0; iter < 28; iter += 1) {
+    let moved = false;
+    for (let i = 0; i < placed.length; i += 1) {
+      const a = placed[i];
+      for (let j = i + 1; j < placed.length; j += 1) {
+        const b = placed[j];
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const dist = Math.hypot(dx, dy);
+        const minDist = a.radius + b.radius + gap;
+        if (dist < minDist) {
+          moved = true;
+          const nx = dist > 0.001 ? dx / dist : Math.cos((i + j) * 1.1);
+          const ny = dist > 0.001 ? dy / dist : Math.sin((i + j) * 1.1);
+          const push = (minDist - dist) * 0.54;
+          a.x -= nx * push;
+          a.y -= ny * push;
+          b.x += nx * push;
+          b.y += ny * push;
+        }
+      }
+    }
+    for (const p of placed) {
+      const limitX = Math.min(width / 2, p.radius + padX);
+      const limitY = Math.min(height / 2, p.radius + padY);
+      p.x = Math.max(limitX, Math.min(width - limitX, p.x));
+      p.y = Math.max(limitY, Math.min(height - limitY, p.y));
+    }
+    if (!moved) break;
+  }
+
+  const positioned: PositionedTopicPlanet[] = placed.map((entry) => ({
+    ...entry.planet,
+    x: roundCoord(entry.x),
+    y: roundCoord(entry.y),
+    radius: entry.radius,
+  }));
+
+  const planetByCluster = new Map(positioned.map((p) => [p.clusterId, p]));
+  const seenPairs = new Set<string>();
+  const rawEdges: TopicPlanetEdge[] = [];
+
+  for (const planet of positioned) {
+    for (const [peerClusterId, weight] of planet.crossLinks.entries()) {
+      const peer = planetByCluster.get(peerClusterId);
+      if (!peer) continue;
+      const a = Math.min(planet.clusterId, peerClusterId);
+      const b = Math.max(planet.clusterId, peerClusterId);
+      const key = `${a}<->${b}`;
+      if (seenPairs.has(key)) continue;
+      seenPairs.add(key);
+      const reverseWeight = peer.crossLinks.get(planet.clusterId) ?? 0;
+      rawEdges.push({
+        key,
+        sourceClusterId: planet.clusterId,
+        targetClusterId: peer.clusterId,
+        x1: planet.x,
+        y1: planet.y,
+        x2: peer.x,
+        y2: peer.y,
+        weight: roundCoord(Math.max(weight, reverseWeight)),
+      });
+    }
+  }
+
+  const edges = rawEdges
+    .sort((a, b) => b.weight - a.weight || a.key.localeCompare(b.key))
+    .slice(0, maxEdges);
+
+  const washes = computeAmbientNebulaWashes(
+    positioned.map((p) => ({ x: p.x, y: p.y, radius: p.radius, cluster: p.clusterId })),
+    { width, height },
+    { mode: 'cluster-cloud' },
+  );
+
+  return { planets: positioned, edges, washes };
+}
+
+/** 위성 주얼 캡슐(`[22px 미니 링] #태그 N`)의 결정론적 짝수 가로폭을 계산해요. */
+export function estimateJewelCapsuleWidth(tag: string, itemCount: number): number {
+  let textW = 0;
+  for (const ch of tag) {
+    textW += /[가-힣]/.test(ch) ? 11.4 : 7.0;
+  }
+  const countW = String(itemCount).length * 7.6;
+  const raw = 22 + 8 + textW + 8 + countW + 22;
+  return evenCeilInt(Math.max(88, Math.min(138, raw)));
+}
+
+const CONSTELLATION_POCKETS: Readonly<Record<number, readonly (readonly [number, number])[]>> = {
+  1: [[0.73, 0.27]],
+  2: [
+    [0.24, 0.24],
+    [0.76, 0.76],
+  ],
+  3: [
+    [0.25, 0.22],
+    [0.77, 0.28],
+    [0.5, 0.84],
+  ],
+  4: [
+    [0.24, 0.2],
+    [0.76, 0.26],
+    [0.24, 0.78],
+    [0.76, 0.82],
+  ],
+  5: [
+    [0.25, 0.18],
+    [0.75, 0.22],
+    [0.81, 0.56],
+    [0.23, 0.79],
+    [0.73, 0.85],
+  ],
+  6: [
+    [0.25, 0.16],
+    [0.75, 0.19],
+    [0.19, 0.46],
+    [0.81, 0.55],
+    [0.26, 0.82],
+    [0.74, 0.85],
+  ],
+  7: [
+    [0.5, 0.13],
+    [0.19, 0.28],
+    [0.81, 0.3],
+    [0.18, 0.6],
+    [0.82, 0.63],
+    [0.28, 0.86],
+    [0.73, 0.86],
+  ],
+};
+
+/**
+ * KICK 2.0 1:1 별자리 스테이지 레이아웃:
+ * - 중앙에 통합 타이포그래피 히어로 태양 1개(`R = 38px`)를 두고,
+ * - 주변에 최대 6~7개의 일체형 주얼 캡슐을 비대칭 별자리 포켓에 배치해
+ *   구 오빗 레이더의 기계적 원형 느낌과 버섯형 라벨 충돌을 모두 제거해요.
+ */
+export function layoutGoldenConstellation(
+  nodes: readonly TagNode[],
+  options: {
+    width: number;
+    height: number;
+    heroTag?: string;
+    previousHeroTag?: string;
+    activeCluster?: number;
+    maxSatellites?: number;
+    heroRadius?: number;
+    rx?: number;
+    ry?: number;
+    satelliteShape?: 'orb-collar' | 'jewel-capsule';
+  },
+): {
+  hero: GoldenConstellationNode | null;
+  nodes: GoldenConstellationNode[];
+  edges: PositionedTagEdge[];
+  ellipse: { cx: number; cy: number; rx: number; ry: number };
+  washes: AmbientNebulaWash[];
+  hiddenCount: number;
+} {
+  const { width, height } = options;
+  const cx = roundCoord(width / 2);
+  const cy = roundCoord(height / 2);
+  const rx = roundCoord(options.rx ?? Math.max(88, Math.min(126, width / 2 - 54)));
+  const ry = roundCoord(options.ry ?? Math.max(82, Math.min(116, height / 2 - 46)));
+
+  if (nodes.length === 0 || width <= 0 || height <= 0) {
+    return {
+      hero: null,
+      nodes: [],
+      edges: [],
+      ellipse: { cx, cy, rx, ry },
+      washes: [],
+      hiddenCount: 0,
+    };
+  }
+
+  const maxSatellites = Math.max(1, Math.min(7, options.maxSatellites ?? 6));
+  const heroRadius = options.heroRadius ?? 38;
+  const satelliteShape = options.satelliteShape ?? 'jewel-capsule';
+  const byTag = new Map(nodes.map((n) => [n.tag, n]));
+
+  // 히어로 선택: 명시된 heroTag -> activeCluster 최상위 -> 전체 최상위 허브
+  let heroRaw: TagNode | undefined = options.heroTag ? byTag.get(options.heroTag) : undefined;
+  if (!heroRaw) {
+    const pool =
+      options.activeCluster !== undefined
+        ? nodes.filter((n) => n.cluster === options.activeCluster)
+        : nodes;
+    const candidates = pool.length > 0 ? pool : nodes;
+    heroRaw = [...candidates].sort((a, b) => {
+      const aDeg = a.links.size + (a.semanticLinks?.size ?? 0);
+      const bDeg = b.links.size + (b.semanticLinks?.size ?? 0);
+      return (
+        b.items.length - a.items.length ||
+        bDeg - aDeg ||
+        b.weight - a.weight ||
+        a.tag.localeCompare(b.tag, 'ko')
+      );
+    })[0];
+  }
+
+  if (!heroRaw) {
+    return {
+      hero: null,
+      nodes: [],
+      edges: [],
+      ellipse: { cx, cy, rx, ry },
+      washes: [],
+      hiddenCount: 0,
+    };
+  }
+
+  const heroCluster = heroRaw.cluster;
+  const candidatePool: {
+    node: TagNode;
+    linkKind: 'direct' | 'semantic' | 'sibling';
+    strength: number;
+  }[] = [];
+  const added = new Set<string>([heroRaw.tag]);
+
+  for (const [peerTag, strength] of heroRaw.links.entries()) {
+    const peer = byTag.get(peerTag);
+    if (!peer || added.has(peer.tag)) continue;
+    added.add(peer.tag);
+    candidatePool.push({ node: peer, linkKind: 'direct', strength });
+  }
+  if (heroRaw.semanticLinks) {
+    for (const [peerTag, meta] of heroRaw.semanticLinks.entries()) {
+      const peer = byTag.get(peerTag);
+      if (!peer || added.has(peer.tag)) continue;
+      added.add(peer.tag);
+      candidatePool.push({ node: peer, linkKind: 'semantic', strength: meta.similarity });
+    }
+  }
+  // 직접·의미 연결이 적을 때는 같은 주제의 다른 태그를 보강해 별자리가 허전하지 않게 해요.
+  if (candidatePool.length < maxSatellites) {
+    const siblings = nodes
+      .filter((n) => !added.has(n.tag) && n.cluster === heroCluster)
+      .sort(
+        (a, b) =>
+          b.items.length - a.items.length ||
+          b.weight - a.weight ||
+          a.tag.localeCompare(b.tag, 'ko'),
+      );
+    for (const sib of siblings) {
+      added.add(sib.tag);
+      candidatePool.push({ node: sib, linkKind: 'sibling', strength: sib.weight * 0.2 });
+    }
+  }
+
+  candidatePool.sort((a, b) => {
+    const aPrev = options.previousHeroTag && a.node.tag === options.previousHeroTag ? 1 : 0;
+    const bPrev = options.previousHeroTag && b.node.tag === options.previousHeroTag ? 1 : 0;
+    if (aPrev !== bPrev) return bPrev - aPrev;
+    const rankOf = (kind: 'direct' | 'semantic' | 'sibling') =>
+      kind === 'direct' ? 3 : kind === 'semantic' ? 2 : 1;
+    if (rankOf(a.linkKind) !== rankOf(b.linkKind)) return rankOf(b.linkKind) - rankOf(a.linkKind);
+    if (b.strength !== a.strength) return b.strength - a.strength;
+    return (
+      b.node.items.length - a.node.items.length ||
+      a.node.tag.localeCompare(b.node.tag, 'ko')
+    );
+  });
+
+  const chosen = candidatePool.slice(0, maxSatellites);
+  const hiddenCount = Math.max(0, candidatePool.length - chosen.length);
+  const heroBoxSize = evenCeilInt((heroRadius + 10) * 2);
+
+  const heroNode: GoldenConstellationNode = {
+    ...heroRaw,
+    x: cx,
+    y: cy,
+    radius: heroRadius,
+    isHub: true,
+    labelWidth: Math.min(82, Math.max(52, heroRaw.tag.length * 10)),
+    displayTier: 'macro',
+    hop: 0,
+    role: 'hero',
+    angleRad: 0,
+    boxWidth: heroBoxSize,
+    boxHeight: heroBoxSize,
+    linkKind: 'hero',
+    isCrossTopicBridge: false,
+  };
+
+  const pockets = CONSTELLATION_POCKETS[chosen.length] ?? CONSTELLATION_POCKETS[6];
+  // 6개 별자리에서 가로가 넓은 태그(>118px)는 상·하 넓은 포켓(0,1,4,5)에 우선 배정해 중앙 적도 충돌을 원천 방지해요.
+  const measuredEntries = chosen.map((entry) => {
+    const boxWidth =
+      satelliteShape === 'jewel-capsule'
+        ? estimateJewelCapsuleWidth(entry.node.tag, entry.node.items.length)
+        : evenCeilInt(Math.max(66, Math.min(100, entry.node.tag.length * 9.5 + 24)));
+    const boxHeight = satelliteShape === 'jewel-capsule' ? 36 : 64;
+    return { entry, boxWidth, boxHeight };
+  });
+
+  const pocketOrder =
+    chosen.length === 6
+      ? (() => {
+          const indices = measuredEntries.map((_, i) => i);
+          const sortedByWidthDesc = [...indices].sort(
+            (a, b) => measuredEntries[b].boxWidth - measuredEntries[a].boxWidth || a - b,
+          );
+          const slotPriority = [0, 1, 4, 5, 2, 3]; // 넓은 상하 4포켓 우선, 좁은 적도 2포켓은 짧은 태그에 배정
+          const assign = new Array<number>(6);
+          for (let k = 0; k < 6; k += 1) {
+            assign[sortedByWidthDesc[k]] = slotPriority[k];
+          }
+          return assign;
+        })()
+      : measuredEntries.map((_, i) => i);
+
+  const satBoxes = measuredEntries.map((m, idx) => {
+    const pocket = pockets[pocketOrder[idx]] ?? [0.5, 0.2];
+    let x = width * pocket[0];
+    let y = height * pocket[1];
+    // 강한 연결일수록 히어로 태양에 미세하게 가까이 끌어당겨 시각적 위계를 만들어요.
+    if (m.entry.linkKind === 'direct' && m.entry.strength >= 2) {
+      x = cx + (x - cx) * 0.94;
+      y = cy + (y - cy) * 0.94;
+    }
+    return { entry: m.entry, x, y, boxWidth: m.boxWidth, boxHeight: m.boxHeight };
+  });
+
+  // 40회 결정론적 AABB-vs-AABB + AABB-vs-히어로원 분리로 0.0px 겹침을 보장해요.
+  const marginX = 10;
+  const marginY = 12;
+  const gap = 8;
+  const heroClearR = heroRadius + 14;
+
+  for (let iter = 0; iter < 40; iter += 1) {
+    let moved = false;
+
+    for (let i = 0; i < satBoxes.length; i += 1) {
+      const box = satBoxes[i];
+      const halfW = box.boxWidth / 2;
+      const halfH = box.boxHeight / 2;
+      // 히어로 원(cx, cy, heroClearR)과 캡슐 AABB의 최근접점 거리 검사
+      const closestX = Math.max(box.x - halfW, Math.min(cx, box.x + halfW));
+      const closestY = Math.max(box.y - halfH, Math.min(cy, box.y + halfH));
+      const dx = closestX - cx;
+      const dy = closestY - cy;
+      const dist = Math.hypot(dx, dy);
+      if (dist < heroClearR) {
+        moved = true;
+        const hitHorizontalWall =
+          (box.x <= halfW + marginX + 2 && dx <= 0) ||
+          (box.x >= width - halfW - marginX - 2 && dx >= 0);
+        const push = heroClearR - dist + 2;
+        if (hitHorizontalWall) {
+          // 좌우 벽에 닿아 더 못 물러날 때는 적도 위/아래로 부드럽게 비켜나 겹침 0px를 유지해요.
+          const ySign = box.y < cy ? -1 : box.y > cy ? 1 : i % 2 === 0 ? -1 : 1;
+          box.y += ySign * push;
+        } else {
+          const dirX = dist > 0.001 ? dx / dist : box.x >= cx ? 1 : -1;
+          const dirY = dist > 0.001 ? dy / dist : box.y >= cy ? 1 : -1;
+          box.x += dirX * push;
+          box.y += dirY * push;
+        }
+      }
+    }
+
+    for (let i = 0; i < satBoxes.length; i += 1) {
+      const a = satBoxes[i];
+      for (let j = i + 1; j < satBoxes.length; j += 1) {
+        const b = satBoxes[j];
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const minDx = a.boxWidth / 2 + b.boxWidth / 2 + gap;
+        const minDy = a.boxHeight / 2 + b.boxHeight / 2 + gap;
+        const overlapX = minDx - Math.abs(dx);
+        const overlapY = minDy - Math.abs(dy);
+        if (overlapX > 0 && overlapY > 0) {
+          moved = true;
+          if (overlapX < overlapY) {
+            const sign = dx === 0 ? (i % 2 === 0 ? 1 : -1) : Math.sign(dx);
+            const push = overlapX * 0.54;
+            a.x -= sign * push;
+            b.x += sign * push;
+          } else {
+            const sign = dy === 0 ? (j % 2 === 0 ? 1 : -1) : Math.sign(dy);
+            const push = overlapY * 0.54;
+            a.y -= sign * push;
+            b.y += sign * push;
+          }
+        }
+      }
+    }
+
+    for (const box of satBoxes) {
+      const halfW = box.boxWidth / 2;
+      const halfH = box.boxHeight / 2;
+      box.x = Math.max(halfW + marginX, Math.min(width - halfW - marginX, box.x));
+      box.y = Math.max(halfH + marginY, Math.min(height - halfH - marginY, box.y));
+    }
+
+    if (!moved) break;
+  }
+
+  const satelliteNodes: GoldenConstellationNode[] = satBoxes.map((box) => ({
+    ...box.entry.node,
+    x: roundCoord(box.x),
+    y: roundCoord(box.y),
+    radius: satelliteShape === 'jewel-capsule' ? 18 : 20,
+    isHub: false,
+    labelWidth: box.boxWidth - 26,
+    displayTier: 'balanced',
+    hop: 1,
+    role: 'satellite',
+    angleRad: roundCoord(Math.atan2(box.y - cy, box.x - cx)),
+    boxWidth: box.boxWidth,
+    boxHeight: box.boxHeight,
+    linkKind: box.entry.linkKind,
+    isCrossTopicBridge: box.entry.node.cluster !== heroCluster,
+  }));
+
+  const allNodes: GoldenConstellationNode[] = [heroNode, ...satelliteNodes];
+  const edges: PositionedTagEdge[] = [];
+
+  // 1) 히어로 <-> 위성 리본 간선 (최대 6~7개)
+  for (const sat of satelliteNodes) {
+    if (sat.linkKind === 'sibling') continue;
+    const isSemantic = sat.linkKind === 'semantic';
+    const weight = isSemantic
+      ? (heroRaw.semanticLinks?.get(sat.tag)?.similarity ?? 0.6)
+      : (heroRaw.links.get(sat.tag) ?? 1);
+    edges.push({
+      key: `${heroNode.tag}<->${sat.tag}`,
+      source: heroNode.tag,
+      target: sat.tag,
+      weight,
+      kind: isSemantic ? 'semantic' : 'cooccurrence',
+      similarity: isSemantic ? weight : undefined,
+      x1: heroNode.x,
+      y1: heroNode.y,
+      x2: sat.x,
+      y2: sat.y,
+      active: true,
+      backbone: true,
+      sameCluster: !sat.isCrossTopicBridge,
+      focusDepth: 1,
+    });
+  }
+
+  // 2) 위성 <-> 위성 은은한 별자리 보조 연결선 최대 3개 (거미줄 방지)
+  const siblingEdges: PositionedTagEdge[] = [];
+  for (let i = 0; i < satelliteNodes.length; i += 1) {
+    const a = satelliteNodes[i];
+    for (let j = i + 1; j < satelliteNodes.length; j += 1) {
+      const b = satelliteNodes[j];
+      const directW = a.links.get(b.tag) ?? 0;
+      if (directW <= 0) continue;
+      siblingEdges.push({
+        key: `${a.tag}<->${b.tag}`,
+        source: a.tag,
+        target: b.tag,
+        weight: directW,
+        kind: 'cooccurrence',
+        x1: a.x,
+        y1: a.y,
+        x2: b.x,
+        y2: b.y,
+        active: false,
+        backbone: false,
+        sameCluster: a.cluster === b.cluster,
+        focusDepth: 2,
+      });
+    }
+  }
+  siblingEdges
+    .sort((a, b) => b.weight - a.weight || a.key.localeCompare(b.key))
+    .slice(0, 3)
+    .forEach((edge) => edges.push(edge));
+
+  const washes = computeAmbientNebulaWashes(
+    allNodes.map((n) => ({ x: n.x, y: n.y, radius: n.radius, cluster: n.cluster })),
+    { width, height },
+    { mode: 'concentric-lens', center: { x: cx, y: cy }, clusterId: heroCluster },
+  );
+
+  // 교차 주제 다리 위성이 있으면 해당 사분면에 상대 주제 색감의 부드러운 수채화 블러시를 1개 더해줘요.
+  const primaryBridge = satelliteNodes.find((s) => s.isCrossTopicBridge);
+  if (primaryBridge) {
+    washes.push({
+      id: 1000 + primaryBridge.cluster,
+      clusterId: primaryBridge.cluster,
+      cx: primaryBridge.x,
+      cy: primaryBridge.y,
+      steps: [
+        { rx: 84, ry: 68, offsetX: 0, offsetY: 0, rotationDeg: 14, tier: 'outer' },
+        { rx: 56, ry: 44, offsetX: 0, offsetY: 0, rotationDeg: -8, tier: 'mid' },
+        { rx: 32, ry: 26, offsetX: 0, offsetY: 0, rotationDeg: 0, tier: 'inner' },
+      ],
+    });
+  }
+
+  return {
+    hero: heroNode,
+    nodes: allNodes,
+    edges,
+    ellipse: { cx, cy, rx, ry },
+    washes,
+    hiddenCount,
   };
 }

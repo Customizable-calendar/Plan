@@ -1,60 +1,84 @@
 import { memo, useMemo } from 'react';
 import { StyleSheet } from 'react-native';
-import Svg, { Circle, G, Line, Path } from 'react-native-svg';
+import Svg, { Ellipse, G, Path } from 'react-native-svg';
 
 import { useThemeColors } from '@/lib/theme';
 
 import {
+  type AmbientNebulaWash,
   buildCurvedEdgePath,
-  type OrganicClusterHull,
   type PositionedTagEdge,
-  type PositionedTagNode,
 } from './hashtags';
 
-export type SvgClusterHullEntry = {
-  id: number;
-  label: string;
-  count: number;
-  isSingleHub?: boolean;
-  hull: OrganicClusterHull;
-};
-
-export type SvgOrbitRings = {
-  cx: number;
-  cy: number;
-  r1: number;
-  r2: number;
-};
+export type KickStageMode = 'constellation' | 'galaxy';
 
 export type HashtagGraphSvgLayerProps = {
   worldWidth: number;
   worldHeight: number;
-  mode: 'map' | 'orbit';
-  orbitRings?: SvgOrbitRings;
-  clusterHulls: readonly SvgClusterHullEntry[];
+  mode: KickStageMode;
+  washes: readonly AmbientNebulaWash[];
   edges: readonly PositionedTagEdge[];
-  nodes: readonly PositionedTagNode[];
-  focusedTag?: string;
-  focusedCluster?: number;
+  activeCluster?: number;
   hiddenTag?: string | null;
 };
 
+const STARFIELD_COORDS: readonly (readonly [number, number])[] = [
+  [0.08, 0.14],
+  [0.19, 0.31],
+  [0.34, 0.11],
+  [0.47, 0.24],
+  [0.63, 0.12],
+  [0.84, 0.16],
+  [0.92, 0.33],
+  [0.11, 0.64],
+  [0.29, 0.56],
+  [0.71, 0.43],
+  [0.89, 0.69],
+  [0.14, 0.87],
+  [0.38, 0.91],
+  [0.58, 0.78],
+  [0.79, 0.9],
+  [0.93, 0.84],
+];
+
+const ACCENT_STAR_COORDS: readonly (readonly [number, number])[] = [
+  [0.24, 0.12],
+  [0.78, 0.24],
+  [0.14, 0.44],
+  [0.86, 0.52],
+  [0.32, 0.86],
+  [0.68, 0.88],
+];
+
+function buildDotFieldPath(
+  coords: readonly (readonly [number, number])[],
+  width: number,
+  height: number,
+): string {
+  if (width <= 0 || height <= 0) return '';
+  let d = '';
+  for (const [nx, ny] of coords) {
+    const x = Math.round(nx * width * 10) / 10;
+    const y = Math.round(ny * height * 10) / 10;
+    d += `M ${x} ${y} l 0.1 0 `;
+  }
+  return d.trim();
+}
+
 /**
- * KICK 정적 배경 레이어(1층: 유기적 수채화 군집 블롭 / 오빗 레이더, 2층: 곡선 베지어 별자리 간선 + 글로우).
- * - 노드 Dual-Arc 도넛 링은 각 `DraggableKickNode` 내부 미니 `<Svg>`로 분리해,
- *   드래그 이동 프레임 동안 이 배경 `<Svg>`는 리렌더 0회 · Android 비트맵 재할당 0회로 동결돼요.
- * - `hiddenTag`는 `.map()` 내부에서 건너뛰어 `edgeIndex` 패리티가 바뀌지 않고, 다른 곡선이 뒤집히지 않아요.
+ * KICK 2.0 ("Kinetic Nebula") 정적 배경 SVG 레이어예요.
+ * - 1층: 경계선(`stroke="none"`) 없는 3단계 비대칭 수채화 성운 워시 + 단일 `<Path>` 미세 별빛
+ * - 2층: 글로우 언더레이를 품은 곡선 베지어 리본 간선(별자리 <= 9개, 은하 <= 7개)
+ * - 드래그 이동 프레임 동안 React 리렌더 0회 · Android `SvgView` 비트맵 재할당 0회로 동결돼요.
+ * - `hiddenTag`는 반드시 `.map()` 내부에서 건너뛰어 `edgeIndex` 패리티가 뒤집히지 않아요.
  */
 export const HashtagGraphSvgLayer = memo(function HashtagGraphSvgLayer({
   worldWidth,
   worldHeight,
   mode,
-  orbitRings,
-  clusterHulls,
+  washes,
   edges,
-  nodes,
-  focusedTag,
-  focusedCluster,
+  activeCluster,
   hiddenTag,
 }: HashtagGraphSvgLayerProps) {
   const { colors, dark } = useThemeColors();
@@ -71,28 +95,22 @@ export const HashtagGraphSvgLayer = memo(function HashtagGraphSvgLayer({
     [colors],
   );
 
-  const hasFocus = Boolean(focusedTag && nodes.some((n) => n.tag === focusedTag));
-
-  const clusterCentroidById = useMemo(() => {
-    const map = new Map<number, { x: number; y: number }>();
-    for (const entry of clusterHulls) {
-      map.set(entry.id, { x: entry.hull.cx, y: entry.hull.cy });
-    }
-    return map;
-  }, [clusterHulls]);
-
-  const nodeClusterByTag = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const n of nodes) map.set(n.tag, n.cluster);
-    return map;
-  }, [nodes]);
-
   const activeAccent = useMemo(() => {
-    if (focusedCluster !== undefined) {
-      return clusterPalette[focusedCluster % clusterPalette.length].accent;
+    if (activeCluster !== undefined) {
+      return clusterPalette[Math.abs(activeCluster) % clusterPalette.length].accent;
     }
     return colors.primary;
-  }, [clusterPalette, colors.primary, focusedCluster]);
+  }, [activeCluster, clusterPalette, colors.primary]);
+
+  const starFieldPath = useMemo(
+    () => buildDotFieldPath(STARFIELD_COORDS, worldWidth, worldHeight),
+    [worldHeight, worldWidth],
+  );
+
+  const accentStarPath = useMemo(
+    () => buildDotFieldPath(ACCENT_STAR_COORDS, worldWidth, worldHeight),
+    [worldHeight, worldWidth],
+  );
 
   if (worldWidth <= 0 || worldHeight <= 0) return null;
 
@@ -103,235 +121,172 @@ export const HashtagGraphSvgLayer = memo(function HashtagGraphSvgLayer({
       pointerEvents="none"
       style={StyleSheet.absoluteFill}
     >
-      {/* 1층: 오빗 동심원 레이더 또는 유기적 수채화 군집 섬 */}
-      {mode === 'orbit' && orbitRings ? (
-        <G>
-          <Line
-            x1={orbitRings.cx - orbitRings.r2 - 18}
-            y1={orbitRings.cy}
-            x2={orbitRings.cx + orbitRings.r2 + 18}
-            y2={orbitRings.cy}
-            stroke={colors.border}
-            strokeOpacity={dark ? 0.65 : 0.55}
-            strokeWidth={1}
-            strokeDasharray="2 6"
-          />
-          <Line
-            x1={orbitRings.cx}
-            y1={orbitRings.cy - orbitRings.r2 - 18}
-            x2={orbitRings.cx}
-            y2={orbitRings.cy + orbitRings.r2 + 18}
-            stroke={colors.border}
-            strokeOpacity={dark ? 0.65 : 0.55}
-            strokeWidth={1}
-            strokeDasharray="2 6"
-          />
-          <Circle
-            cx={orbitRings.cx}
-            cy={orbitRings.cy}
-            r={orbitRings.r2}
+      {/* 1층: 경계선 없는 3단계 비대칭 수채화 성운 워시 (필터·그라디언트 0개) */}
+      <G>
+        {washes.map((wash) => {
+          const tone = clusterPalette[Math.abs(wash.clusterId) % clusterPalette.length];
+          const isSecondaryBridgeBlush = wash.id >= 1000;
+
+          return (
+            <G key={`nebula-${wash.id}`}>
+              {wash.steps.map((step) => {
+                const ex = Math.round((wash.cx + step.offsetX) * 10) / 10;
+                const ey = Math.round((wash.cy + step.offsetY) * 10) / 10;
+                const fill = step.tier === 'inner' ? tone.accent : tone.soft;
+                let fillOpacity: number;
+                if (isSecondaryBridgeBlush) {
+                  fillOpacity =
+                    step.tier === 'outer'
+                      ? dark
+                        ? 0.28
+                        : 0.44
+                      : step.tier === 'mid'
+                        ? dark
+                          ? 0.4
+                          : 0.62
+                        : dark
+                          ? 0.08
+                          : 0.05;
+                } else if (mode === 'galaxy') {
+                  fillOpacity =
+                    step.tier === 'outer'
+                      ? dark
+                        ? 0.42
+                        : 0.62
+                      : step.tier === 'mid'
+                        ? dark
+                          ? 0.62
+                          : 0.82
+                        : dark
+                          ? 0.12
+                          : 0.08;
+                } else {
+                  fillOpacity =
+                    step.tier === 'outer'
+                      ? dark
+                        ? 0.48
+                        : 0.78
+                      : step.tier === 'mid'
+                        ? dark
+                          ? 0.72
+                          : 0.94
+                        : dark
+                          ? 0.14
+                          : 0.085;
+                }
+
+                return (
+                  <Ellipse
+                    key={`nebula-${wash.id}-${step.tier}`}
+                    cx={ex}
+                    cy={ey}
+                    rx={step.rx}
+                    ry={step.ry}
+                    transform={
+                      step.rotationDeg !== 0
+                        ? `rotate(${step.rotationDeg} ${ex} ${ey})`
+                        : undefined
+                    }
+                    fill={fill}
+                    fillOpacity={fillOpacity}
+                  />
+                );
+              })}
+            </G>
+          );
+        })}
+      </G>
+
+      {/* 1b층: 단일 <Path> 미세 별빛 텍스처 (Fabric 노드 2개만 사용) */}
+      <G>
+        {starFieldPath ? (
+          <Path
+            d={starFieldPath}
             fill="none"
-            stroke={colors.border}
-            strokeOpacity={dark ? 0.9 : 0.95}
-            strokeWidth={1.15}
-            strokeDasharray="3.5 5"
+            stroke={dark ? colors.mutedForeground : colors.border}
+            strokeOpacity={dark ? 0.3 : 0.68}
+            strokeWidth={2.2}
+            strokeLinecap="round"
           />
-          <Circle
-            cx={orbitRings.cx}
-            cy={orbitRings.cy}
-            r={orbitRings.r1}
-            fill={colors.primarySoft}
-            fillOpacity={dark ? 0.28 : 0.18}
-            stroke={colors.primary}
-            strokeOpacity={dark ? 0.52 : 0.36}
-            strokeWidth={1.25}
-            strokeDasharray="4.5 4"
+        ) : null}
+        {accentStarPath ? (
+          <Path
+            d={accentStarPath}
+            fill="none"
+            stroke={activeAccent}
+            strokeOpacity={dark ? 0.36 : 0.24}
+            strokeWidth={2.6}
+            strokeLinecap="round"
           />
-          {/* 중심 허브 주변 이중 플랫 오라 (필터·그라디언트 없이 부드러운 깊이감) */}
-          <Circle
-            cx={orbitRings.cx}
-            cy={orbitRings.cy}
-            r={42}
-            fill={colors.primarySoft}
-            fillOpacity={dark ? 0.42 : 0.34}
-          />
-          <Circle
-            cx={orbitRings.cx}
-            cy={orbitRings.cy}
-            r={29}
-            fill={colors.primarySoft}
-            fillOpacity={dark ? 0.68 : 0.6}
-          />
-        </G>
-      ) : (
-        <G>
-          {clusterHulls.map((entry) => {
-            if (!entry.hull.path) return null;
-            const tone = clusterPalette[entry.id % clusterPalette.length];
-            const isFocusedGroup = focusedCluster === entry.id;
-            const auraOpacity = entry.isSingleHub
-              ? dark
-                ? 0.22
-                : 0.24
-              : hasFocus
-                ? isFocusedGroup
-                  ? dark
-                    ? 0.46
-                    : 0.42
-                  : dark
-                    ? 0.1
-                    : 0.08
-                : 0.34;
-            const bodyOpacity = entry.isSingleHub
-              ? dark
-                ? 0.32
-                : 0.38
-              : hasFocus
-                ? isFocusedGroup
-                  ? 0.78
-                  : dark
-                    ? 0.2
-                    : 0.18
-                : dark
-                  ? 0.62
-                  : 0.64;
-            const strokeOpacity = entry.isSingleHub
-              ? dark
-                ? 0.44
-                : 0.34
-              : hasFocus
-                ? isFocusedGroup
-                  ? dark
-                    ? 0.62
-                    : 0.5
-                  : dark
-                    ? 0.16
-                    : 0.12
-                : dark
-                  ? 0.44
-                  : 0.32;
+        ) : null}
+      </G>
 
-            return (
-              <G key={`hull-${entry.id}`}>
-                {entry.hull.auraPath ? (
-                  <Path d={entry.hull.auraPath} fill={tone.soft} fillOpacity={auraOpacity} />
-                ) : null}
-                <Path
-                  d={entry.hull.path}
-                  fill={tone.soft}
-                  fillOpacity={bodyOpacity}
-                  stroke={tone.accent}
-                  strokeOpacity={strokeOpacity}
-                  strokeWidth={entry.isSingleHub ? 1.25 : 1.15}
-                  strokeDasharray={entry.isSingleHub ? '4 4' : undefined}
-                />
-              </G>
-            );
-          })}
-        </G>
-      )}
-
-      {/* 2층: 곡선 베지어 별자리 간선 + 활성/교차 글로우 + 의미 유사 실점선 */}
+      {/* 2층: 글로우 곡선 베지어 별자리 리본 + 은하 다리 */}
       <G>
         {edges.map((edge, idx) => {
-          // 반드시 .map() 안에서 건너뛰어 edgeIndex 패리티를 보존해요.
+          // 반드시 .map() 안에서 건너뛰어 edgeIndex 곡률 패리티를 유지해요.
           if (hiddenTag && (edge.source === hiddenTag || edge.target === hiddenTag)) {
             return null;
           }
 
           const isSemantic = edge.kind === 'semantic';
-          const sourceCluster = nodeClusterByTag.get(edge.source);
-          const centroid =
-            mode === 'map' && edge.sameCluster && sourceCluster !== undefined
-              ? clusterCentroidById.get(sourceCluster)
-              : undefined;
+          const isSiblingChord = mode === 'constellation' && edge.focusDepth === 2;
           const d = buildCurvedEdgePath(edge.x1, edge.y1, edge.x2, edge.y2, {
-            centroid,
-            sameCluster: mode === 'map' && edge.sameCluster,
+            sameCluster: edge.sameCluster,
             isSemantic,
             edgeIndex: idx,
           });
           if (!d) return null;
 
-          const isDirectFocus =
-            hasFocus && (edge.source === focusedTag || edge.target === focusedTag);
-          const isFocusDepth2 = !isDirectFocus && edge.focusDepth === 2;
+          const dimFactor = hiddenTag ? 0.36 : 1;
 
-          const strokeW = isDirectFocus
-            ? 2.3 + Math.min(1.5, edge.weight * 0.35)
-            : isFocusDepth2
-              ? 1.5
-              : !edge.sameCluster
-                ? 1.75 + Math.min(1.0, edge.weight * 0.28)
-                : 1.45;
-
-          const baseOpacity =
-            mode === 'orbit'
-              ? isDirectFocus
-                ? dark
-                  ? 0.92
-                  : 0.88
-                : dark
-                  ? 0.56
-                  : 0.48
-              : isDirectFocus
-                ? dark
-                  ? 0.94
-                  : 0.9
-                : isFocusDepth2
-                  ? dark
-                    ? 0.56
-                    : 0.52
-                  : hasFocus
-                    ? dark
-                      ? 0.18
-                      : 0.13
-                    : isSemantic
-                      ? dark
-                        ? 0.64
-                        : 0.54
-                      : !edge.sameCluster
-                        ? dark
-                          ? 0.62
-                          : 0.52
-                        : dark
-                          ? 0.54
-                          : 0.44;
-
-          const opacity = hiddenTag ? baseOpacity * 0.38 : baseOpacity;
-
-          const sourceAccent =
-            sourceCluster !== undefined
-              ? clusterPalette[sourceCluster % clusterPalette.length].accent
-              : colors.primary;
+          if (isSiblingChord) {
+            return (
+              <Path
+                key={edge.key}
+                d={d}
+                fill="none"
+                stroke={activeAccent}
+                strokeWidth={1.15}
+                strokeOpacity={(dark ? 0.28 : 0.22) * dimFactor}
+                strokeLinecap="round"
+              />
+            );
+          }
 
           const strokeColor = isSemantic
             ? colors.ai
-            : isDirectFocus
-              ? mode === 'orbit'
+            : mode === 'galaxy'
+              ? colors.primary
+              : !edge.sameCluster
                 ? colors.primary
-                : activeAccent
-              : !edge.sameCluster && !hasFocus
-                ? colors.primary
-                : edge.sameCluster && !hasFocus
-                  ? sourceAccent
-                  : colors.mutedForeground;
+                : activeAccent;
 
-          const showUnderlayGlow =
-            !hiddenTag &&
-            (isDirectFocus || (!hasFocus && !edge.sameCluster && mode === 'map'));
+          const coreWidth = isSemantic
+            ? 1.85
+            : mode === 'galaxy'
+              ? 1.9 + Math.min(1.5, edge.weight * 0.32)
+              : 2.1 + Math.min(1.1, edge.weight * 0.26);
+
+          const coreOpacity = isSemantic
+            ? (dark ? 0.72 : 0.58) * dimFactor
+            : mode === 'galaxy'
+              ? (dark ? 0.78 : 0.64) * dimFactor
+              : (dark ? 0.9 : 0.8) * dimFactor;
+
+          const glowOpacity = isSemantic
+            ? (dark ? 0.13 : 0.08) * dimFactor
+            : (dark ? 0.22 : 0.14) * dimFactor;
 
           return (
             <G key={edge.key}>
-              {showUnderlayGlow ? (
+              {!hiddenTag ? (
                 <Path
                   d={d}
                   fill="none"
                   stroke={strokeColor}
-                  strokeWidth={strokeW + 5.5}
-                  strokeOpacity={
-                    isDirectFocus ? (dark ? 0.24 : 0.17) : dark ? 0.16 : 0.1
-                  }
+                  strokeWidth={coreWidth + 6.5}
+                  strokeOpacity={glowOpacity}
                   strokeLinecap="round"
                 />
               ) : null}
@@ -339,9 +294,9 @@ export const HashtagGraphSvgLayer = memo(function HashtagGraphSvgLayer({
                 d={d}
                 fill="none"
                 stroke={strokeColor}
-                strokeWidth={strokeW}
-                strokeOpacity={opacity}
-                strokeDasharray={isSemantic ? '4.5 3.5' : undefined}
+                strokeWidth={coreWidth}
+                strokeOpacity={coreOpacity}
+                strokeDasharray={isSemantic ? '4.5 4' : undefined}
                 strokeLinecap="round"
               />
             </G>
