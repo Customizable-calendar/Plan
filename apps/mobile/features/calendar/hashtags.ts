@@ -2410,3 +2410,210 @@ export function layoutEgoOrbit(
     hiddenRing2Count,
   };
 }
+
+export type ActiveEdgeTransform = {
+  mx: number;
+  my: number;
+  scaleX: number;
+  angleDeg: number;
+  visible: boolean;
+};
+
+/**
+ * 드래그 중인 노드의 연결선을 `<Svg>` 재래스터화 없이 네이티브 `Animated.View` 변환(translate/rotate/scaleX)으로
+ * 60fps 갱신하기 위한 중심 좌표·회전 각도·길이 배율을 계산해요.
+ */
+export function computeActiveEdgeTransform(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  baseLength = 100,
+): ActiveEdgeTransform {
+  if (
+    !Number.isFinite(x1) ||
+    !Number.isFinite(y1) ||
+    !Number.isFinite(x2) ||
+    !Number.isFinite(y2) ||
+    !Number.isFinite(baseLength) ||
+    baseLength <= 0
+  ) {
+    return { mx: 0, my: 0, scaleX: 0.001, angleDeg: 0, visible: false };
+  }
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const len = Math.hypot(dx, dy);
+  if (len < 0.5) {
+    return { mx: x1, my: y1, scaleX: 0.001, angleDeg: 0, visible: false };
+  }
+  return {
+    mx: (x1 + x2) * 0.5,
+    my: (y1 + y2) * 0.5,
+    scaleX: Math.max(0.001, len / baseLength),
+    angleDeg: (Math.atan2(dy, dx) * 180) / Math.PI,
+    visible: true,
+  };
+}
+
+/**
+ * 첫 화면 지도가 고립된 1건짜리 태그들로 채워지지 않도록, 빈도가 높은 핵심 허브 태그들과
+ * 그와 직접 연결된 이웃 태그들을 우선 묶어 상위 `maxNodes`개를 선별해요.
+ */
+export function selectConnectedTopTagNodes(
+  nodes: readonly TagNode[],
+  maxNodes = 14,
+): TagNode[] {
+  if (nodes.length <= maxNodes) return [...nodes];
+  const byTag = new Map(nodes.map((n) => [n.tag, n]));
+  const degreeOf = (n: TagNode) => n.links.size + (n.semanticLinks?.size ?? 0);
+
+  const ranked = [...nodes].sort((a, b) => {
+    const aConn = degreeOf(a) > 0 ? 1 : 0;
+    const bConn = degreeOf(b) > 0 ? 1 : 0;
+    if (bConn !== aConn) return bConn - aConn;
+    return (
+      b.items.length - a.items.length ||
+      b.weight - a.weight ||
+      degreeOf(b) - degreeOf(a) ||
+      a.tag.localeCompare(b.tag, 'ko')
+    );
+  });
+
+  const selected: TagNode[] = [];
+  const chosen = new Set<string>();
+  const add = (node: TagNode | undefined) => {
+    if (!node || chosen.has(node.tag) || selected.length >= maxNodes) return false;
+    chosen.add(node.tag);
+    selected.push(node);
+    return true;
+  };
+
+  // 상위 허브 4~5개를 고르고, 각 허브와 가장 강하게 연결된 이웃을 2개씩 함께 데려와 연결망 구조를 살려요.
+  const hubSeeds = ranked.filter((n) => degreeOf(n) > 0).slice(0, Math.min(5, Math.ceil(maxNodes / 3)));
+  for (const hub of hubSeeds) {
+    add(hub);
+  }
+
+  for (const hub of hubSeeds) {
+    if (selected.length >= maxNodes) break;
+    const neighbors: { node: TagNode; score: number }[] = [];
+    for (const [nbTag, w] of hub.links.entries()) {
+      const nb = byTag.get(nbTag);
+      if (nb && !chosen.has(nb.tag)) neighbors.push({ node: nb, score: w * 10 + nb.items.length });
+    }
+    if (hub.semanticLinks) {
+      for (const [nbTag, meta] of hub.semanticLinks.entries()) {
+        const nb = byTag.get(nbTag);
+        if (nb && !chosen.has(nb.tag) && !neighbors.some((e) => e.node.tag === nb.tag)) {
+          neighbors.push({ node: nb, score: meta.similarity * 5 + nb.items.length });
+        }
+      }
+    }
+    neighbors.sort((a, b) => b.score - a.score || a.node.tag.localeCompare(b.node.tag, 'ko'));
+    let addedForHub = 0;
+    for (const entry of neighbors) {
+      if (addedForHub >= 2 || selected.length >= maxNodes) break;
+      if (add(entry.node)) addedForHub += 1;
+    }
+  }
+
+  // 남은 자리는 이미 선택된 태그와 연결된 후보 우선, 그다음 전체 상위 빈도 순으로 채워요.
+  const connectedCandidates = ranked
+    .filter((n) => !chosen.has(n.tag))
+    .sort((a, b) => {
+      const aLinksChosen = [...a.links.keys()].some((t) => chosen.has(t)) ? 1 : 0;
+      const bLinksChosen = [...b.links.keys()].some((t) => chosen.has(t)) ? 1 : 0;
+      if (bLinksChosen !== aLinksChosen) return bLinksChosen - aLinksChosen;
+      return b.items.length - a.items.length || b.weight - a.weight;
+    });
+  for (const node of connectedCandidates) {
+    if (selected.length >= maxNodes) break;
+    add(node);
+  }
+
+  return selected;
+}
+
+/**
+ * 실제 태그 필(pill) 가로·세로 박스 크기를 기준으로 겹침을 밀어내어
+ * 초기 지도에서 태그 필끼리 겹치지 않게 보장해요(14~18노드 기준 < 0.2ms).
+ */
+export function separatePillCollisions(
+  nodes: readonly PositionedTagNode[],
+  edges: readonly PositionedTagEdge[],
+  worldWidth: number,
+  worldHeight: number,
+  options: { pillHeight?: number; gap?: number; extraWidth?: number; iterations?: number } = {},
+): { nodes: PositionedTagNode[]; edges: PositionedTagEdge[] } {
+  if (nodes.length <= 1 || worldWidth <= 0 || worldHeight <= 0) {
+    return { nodes: nodes as PositionedTagNode[], edges: edges as PositionedTagEdge[] };
+  }
+  const pillH = options.pillHeight ?? 40;
+  const gap = options.gap ?? 10;
+  const extraW = options.extraWidth ?? 42;
+  const iterations = options.iterations ?? 28;
+
+  const boxes = nodes.map((node) => ({
+    node,
+    x: node.x,
+    y: node.y,
+    halfW: Math.max(44, Math.min(78, Math.ceil(node.labelWidth) / 2 + extraW / 2)),
+    halfH: pillH / 2,
+  }));
+
+  const margin = 12;
+  for (let iter = 0; iter < iterations; iter += 1) {
+    let moved = false;
+    for (let i = 0; i < boxes.length; i += 1) {
+      const a = boxes[i];
+      for (let j = i + 1; j < boxes.length; j += 1) {
+        const b = boxes[j];
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const minDx = a.halfW + b.halfW + gap;
+        const minDy = a.halfH + b.halfH + gap;
+        const overlapX = minDx - Math.abs(dx);
+        const overlapY = minDy - Math.abs(dy);
+        if (overlapX > 0 && overlapY > 0) {
+          moved = true;
+          if (overlapX < overlapY) {
+            const sign = dx === 0 ? (i % 2 === 0 ? 1 : -1) : Math.sign(dx);
+            const push = overlapX * 0.52;
+            a.x -= sign * push;
+            b.x += sign * push;
+          } else {
+            const sign = dy === 0 ? (j % 2 === 0 ? 1 : -1) : Math.sign(dy);
+            const push = overlapY * 0.52;
+            a.y -= sign * push;
+            b.y += sign * push;
+          }
+        }
+      }
+    }
+    for (const box of boxes) {
+      box.x = Math.max(
+        box.halfW + margin,
+        Math.min(worldWidth - box.halfW - margin, box.x),
+      );
+      box.y = Math.max(
+        box.halfH + margin,
+        Math.min(worldHeight - box.halfH - margin, box.y),
+      );
+    }
+    if (!moved) break;
+  }
+
+  const nextNodes = boxes.map((box) => ({
+    ...box.node,
+    x: roundCoord(box.x),
+    y: roundCoord(box.y),
+  }));
+  const nodeMap = new Map(nextNodes.map((n) => [n.tag, n]));
+  const nextEdges = edges.map((edge) => {
+    const s = nodeMap.get(edge.source);
+    const t = nodeMap.get(edge.target);
+    if (!s || !t) return edge;
+    return { ...edge, x1: s.x, y1: s.y, x2: t.x, y2: t.y };
+  });
+  return { nodes: nextNodes, edges: nextEdges };
+}

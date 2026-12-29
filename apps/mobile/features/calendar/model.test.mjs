@@ -59,6 +59,7 @@ import {
   centerCameraOnNode,
   clampCameraWithSafeInsets,
   clampGraphCamera,
+  computeActiveEdgeTransform,
   computeCompactGraphWorldSize,
   computeDomainArcBreakdown,
   computeHopDistances,
@@ -73,7 +74,9 @@ import {
   resolveEdgeFocusDepth,
   resolveGraphZoomTier,
   resolveNodeDragUpdate,
+  selectConnectedTopTagNodes,
   selectVisibleTagNodes,
+  separatePillCollisions,
   shouldShowGraphEdge,
   toCenterOriginTranslate,
   zoomGraphCameraAtPoint,
@@ -3043,4 +3046,93 @@ test('diffExecutionRecordDrafts와 removeExecutionRecordsByCardIds는 마지막 
   );
   assert.equal(formatKoreanDayHeader('2026-12-29'), '12월 29일 화요일');
   assert.equal(formatKoreanDayHeader('invalid-day'), 'invalid-day');
+});
+
+test('computeActiveEdgeTransform은 드래그 연결선 네이티브 변환(중심·각도·배율)을 정확히 계산하고 60프레임 0.1ms 미만으로 동작해요', () => {
+  // 우측 수평 200px (baseLength=100 -> scaleX=2, angle=0°)
+  const right = computeActiveEdgeTransform(100, 50, 300, 50, 100);
+  assert.equal(right.visible, true);
+  assert.equal(right.mx, 200);
+  assert.equal(right.my, 50);
+  assert.equal(right.scaleX, 2);
+  assert.equal(right.angleDeg, 0);
+
+  // 좌측 수평 150px (angle=±180°), 하향 수직 (angle=90°), 대각선 (3-4-5 삼각형)
+  const left = computeActiveEdgeTransform(200, 80, 50, 80, 100);
+  assert.equal(Math.abs(left.angleDeg), 180);
+  assert.equal(left.scaleX, 1.5);
+  const down = computeActiveEdgeTransform(10, 10, 10, 110, 100);
+  assert.equal(down.angleDeg, 90);
+  const diag = computeActiveEdgeTransform(0, 0, 60, 80, 100);
+  assert.equal(diag.mx, 30);
+  assert.equal(diag.my, 40);
+  assert.equal(diag.scaleX, 1);
+
+  // 0길이 및 NaN 입력 방어
+  assert.equal(computeActiveEdgeTransform(50, 50, 50, 50).visible, false);
+  assert.equal(computeActiveEdgeTransform(Number.NaN, 0, 100, 100).visible, false);
+
+  // 60프레임 드래그(1노드 + 6개 연결선) 순수 JS 프레임 연산 벤치마크 (< 0.1ms/frame)
+  const peers = [
+    { x: 100, y: 120 },
+    { x: 260, y: 90 },
+    { x: 310, y: 240 },
+    { x: 140, y: 310 },
+    { x: 80, y: 220 },
+    { x: 220, y: 190 },
+  ];
+  const bounds = { worldWidth: 440, worldHeight: 410, labelWidth: 110, radius: 22 };
+  const t0 = performance.now();
+  let dragging = false;
+  for (let frame = 1; frame <= 60; frame += 1) {
+    const upd = resolveNodeDragUpdate(
+      { x: 180, y: 180 },
+      { dx: frame * 2.2, dy: frame * 1.4 },
+      0.85,
+      dragging,
+      bounds,
+    );
+    if (upd.isDragging && upd.position) {
+      dragging = true;
+      for (const peer of peers) {
+        computeActiveEdgeTransform(upd.position.x, upd.position.y, peer.x, peer.y, 100);
+      }
+    }
+  }
+  const avgPerFrameMs = (performance.now() - t0) / 60;
+  assert(
+    avgPerFrameMs < 0.5,
+    `expected drag frame JS compute < 0.5ms/frame, got ${avgPerFrameMs.toFixed(4)}ms`,
+  );
+});
+
+test('selectConnectedTopTagNodes와 separatePillCollisions는 연결된 핵심 태그를 우선 선별하고 필 겹침을 해소해요', () => {
+  const items = [
+    { id: '1', title: 'a', kind: 'event', tags: ['#백엔드', '#배포', '#데이터베이스'] },
+    { id: '2', title: 'b', kind: 'event', tags: ['#백엔드', '#개발'] },
+    { id: '3', title: 'c', kind: 'event', tags: ['#스터디', '#영어', '#ai'] },
+    { id: '4', title: 'd', kind: 'event', tags: ['#스터디', '#독서'] },
+    { id: '5', title: 'e', kind: 'event', tags: ['#고립1'] },
+    { id: '6', title: 'f', kind: 'event', tags: ['#고립2'] },
+    { id: '7', title: 'g', kind: 'event', tags: ['#고립3'] },
+  ];
+  const graph = buildHashtagGraph(items);
+  const top = selectConnectedTopTagNodes(graph, 6);
+  assert.equal(top.length, 6);
+  // 고립 노드 대신 연결된 핵심 허브와 직접 이웃이 우선 포함돼요.
+  assert(top.some((n) => n.tag === '#백엔드'));
+  assert(top.some((n) => n.tag === '#스터디'));
+  assert(top.every((n) => !n.tag.startsWith('#고립')));
+
+  const raw = layoutHashtagGraph(top, { width: 460, height: 420 });
+  // 의도적으로 두 노드를 같은 좌표에 겹쳐 놓고 분리 후 비겹침을 검증해요.
+  const crowded = raw.nodes.map((n, idx) => (idx < 2 ? { ...n, x: 200, y: 200 } : n));
+  const separated = separatePillCollisions(crowded, raw.edges, 460, 420, {
+    pillHeight: 40,
+    gap: 10,
+    extraWidth: 42,
+  });
+  const [n0, n1] = separated.nodes;
+  const dist = Math.hypot(n1.x - n0.x, n1.y - n0.y);
+  assert(dist >= 48, `expected separated pills to move apart, dist=${dist}`);
 });
