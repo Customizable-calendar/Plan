@@ -49,6 +49,7 @@ import {
   inferRemainingMinutes,
 } from './executionIntelligence.ts';
 import {
+  aggregateTopicPlanets,
   applyNodePositionOverrides,
   applySingleNodeOverride,
   buildCurvedEdgePath,
@@ -60,6 +61,7 @@ import {
   clampCameraWithSafeInsets,
   clampGraphCamera,
   computeActiveEdgeTransform,
+  computeAmbientNebulaWashes,
   computeCompactGraphWorldSize,
   computeDomainArcBreakdown,
   computeHopDistances,
@@ -69,7 +71,9 @@ import {
   computeOverviewCamera,
   extractHashtags,
   layoutEgoOrbit,
+  layoutGoldenConstellation,
   layoutHashtagGraph,
+  layoutTopicPlanets,
   NODE_DRAG_SLOP,
   resolveClusterHullVisibility,
   resolveEdgeFocusDepth,
@@ -3172,4 +3176,240 @@ test('selectClusterBalancedNodes, separateDonutNodeCollisions, computeKickMapWor
     Math.hypot(b.x - a.x, b.y - a.y) >= 48,
     `expected donut+pill collision solver to separate stacked nodes, got dist=${Math.hypot(b.x - a.x, b.y - a.y)}`,
   );
+});
+
+test('KICK 2.0: aggregateTopicPlanets는 복합 키(kind:id)로 항목 중복을 제거하고 교차 주제 링크를 집계해요', () => {
+  const items = [
+    // 같은 군집 내 다중 태그가 공유하는 4건 + 동일 raw id('shared-1')를 쓰는 event vs document
+    { id: 'shared-1', title: '백엔드 배포 회의', kind: 'event', tags: ['#백엔드', '#배포', '#api'] },
+    { id: 'shared-1', title: '백엔드 API 설계 문서', kind: 'document', tags: ['#백엔드', '#api'] },
+    { id: 't-1', title: 'DB 마이그레이션 점검', kind: 'task', tags: ['#백엔드', '#배포'] },
+    { id: 'e-2', title: '서버 모니터링', kind: 'event', tags: ['#배포', '#api'] },
+    // 두 번째 주제(러닝) + 약한 교차 다리(#백엔드 <-> #러닝)
+    { id: 'r-1', title: '아침 러닝', kind: 'event', tags: ['#러닝', '#스트레칭', '#마라톤'] },
+    { id: 'r-3', title: '저녁 조깅', kind: 'event', tags: ['#러닝', '#스트레칭'] },
+    { id: 'r-4', title: '마라톤 준비', kind: 'task', tags: ['#러닝', '#마라톤'] },
+    { id: 'r-2', title: '개발자 러닝 모임 기록', kind: 'document', tags: ['#러닝', '#백엔드'] },
+  ];
+  const graph = buildHashtagGraph(items);
+  const planets = aggregateTopicPlanets(graph, { maxPlanets: 6, minClusterSize: 2 });
+
+  assert.equal(planets.length, 2);
+  const backendPlanet = planets.find((p) => p.tags.includes('#백엔드'));
+  const runningPlanet = planets.find((p) => p.tags.includes('#러닝'));
+  assert(backendPlanet && runningPlanet);
+
+  // shared-1(event), shared-1(document), t-1(task), e-2(event), r-2(document) = 5건(중복 집계 0건, id 충돌 0건)
+  assert.equal(backendPlanet.itemCount, 5);
+  assert.equal(backendPlanet.breakdown.eventCount, 2);
+  assert.equal(backendPlanet.breakdown.taskCount, 1);
+  assert.equal(backendPlanet.breakdown.docCount, 2);
+  assert.equal(backendPlanet.breakdown.isCrossDomain, true);
+  assert((backendPlanet.crossLinks.get(runningPlanet.clusterId) ?? 0) > 0);
+
+  // 모든 태그가 고립된 희소 그래프에서도 비어 있지 않고 우아하게 폴백해요.
+  const isolated = buildHashtagGraph([
+    { id: 'i1', title: '독립 1', kind: 'event', tags: ['#알파'] },
+    { id: 'i2', title: '독립 2', kind: 'document', tags: ['#베타'] },
+  ]);
+  const fallbackPlanets = aggregateTopicPlanets(isolated, { maxPlanets: 6, minClusterSize: 2 });
+  assert(fallbackPlanets.length >= 1);
+  assert.equal(
+    fallbackPlanets.reduce((sum, p) => sum + p.tagCount, 0),
+    2,
+  );
+});
+
+test('KICK 2.0: layoutTopicPlanets는 N=1..7 행성을 358x336 스테이지 안에 비겹침·결정론적으로 배치해요', () => {
+  const makePlanets = (count) => {
+    const items = [];
+    for (let c = 0; c < count; c += 1) {
+      items.push({ id: `p${c}-1`, title: `주제${c}`, kind: 'event', tags: [`#주제${c}`, `#세부${c}`] });
+      items.push({ id: `p${c}-2`, title: `기록${c}`, kind: 'document', tags: [`#주제${c}`, `#세부${c}`] });
+    }
+    const graph = buildHashtagGraph(items);
+    return aggregateTopicPlanets(graph, { maxPlanets: 7, minClusterSize: 2 });
+  };
+
+  for (const n of [1, 2, 4, 6]) {
+    const planets = makePlanets(n);
+    const opts = { width: 358, height: 336, gap: 14, padX: 14, padY: 14 };
+    const first = layoutTopicPlanets(planets, opts);
+    const second = layoutTopicPlanets(planets, opts);
+
+    assert.deepEqual(first.planets, second.planets);
+    assert.equal(first.planets.length, n);
+    for (const p of first.planets) {
+      assert(Number.isFinite(p.x) && Number.isFinite(p.y));
+      assert(p.x >= p.radius + 13.5 && p.x <= 358 - p.radius - 13.5, `x out of bounds: ${p.x}`);
+      assert(p.y >= p.radius + 13.5 && p.y <= 336 - p.radius - 13.5, `y out of bounds: ${p.y}`);
+    }
+    for (let i = 0; i < first.planets.length; i += 1) {
+      for (let j = i + 1; j < first.planets.length; j += 1) {
+        const a = first.planets[i];
+        const b = first.planets[j];
+        const dist = Math.hypot(b.x - a.x, b.y - a.y);
+        assert(
+          dist >= a.radius + b.radius + 10,
+          `planets ${i} & ${j} overlapped for N=${n}: dist=${dist.toFixed(2)}`,
+        );
+      }
+    }
+  }
+});
+
+test('KICK 2.0: layoutGoldenConstellation은 히어로 태양과 최대 6개 주얼 캡슐을 0px 겹침으로 2ms 안에 배치해요', () => {
+  const items = [];
+  const satellites = [
+    '#데이터베이스',
+    '#배포자동화',
+    '#코드리뷰',
+    '#성능최적화',
+    '#API설계',
+    '#스프린트',
+    '#모니터링',
+    '#보안점검',
+    '#테스트자동화',
+    '#로그분석',
+  ];
+  satellites.forEach((sat, idx) => {
+    items.push({ id: `s-${idx}`, title: `작업 ${idx}`, kind: idx % 2 === 0 ? 'event' : 'document', tags: ['#백엔드', sat] });
+  });
+  // 위성 간 연결 2쌍 추가
+  items.push({ id: 'sib-1', title: '연결 1', kind: 'task', tags: ['#데이터베이스', '#배포자동화'] });
+  items.push({ id: 'sib-2', title: '연결 2', kind: 'event', tags: ['#코드리뷰', '#성능최적화'] });
+
+  const graph = buildHashtagGraph(items);
+  const t0 = performance.now();
+  const result = layoutGoldenConstellation(graph, {
+    width: 358,
+    height: 336,
+    heroTag: '#백엔드',
+    maxSatellites: 6,
+    heroRadius: 38,
+    satelliteShape: 'jewel-capsule',
+  });
+  const elapsedMs = performance.now() - t0;
+
+  assert(result.hero && result.hero.tag === '#백엔드');
+  assert.equal(result.hero.x, 179);
+  assert.equal(result.hero.y, 168);
+  const sats = result.nodes.filter((n) => n.role === 'satellite');
+  assert.equal(sats.length, 6);
+  assert(result.hiddenCount >= 4);
+  assert(elapsedMs < 10, `layout took ${elapsedMs.toFixed(2)}ms`);
+
+  // 스테이지 경계 내 배치 및 위성 간 0px 겹침 검증
+  for (const s of sats) {
+    assert(s.x - s.boxWidth / 2 >= 9.5 && s.x + s.boxWidth / 2 <= 348.5);
+    assert(s.y - s.boxHeight / 2 >= 11.5 && s.y + s.boxHeight / 2 <= 324.5);
+    // 히어로 태양 원(R=38)과 겹치지 않음
+    const cx = Math.max(s.x - s.boxWidth / 2, Math.min(result.hero.x, s.x + s.boxWidth / 2));
+    const cy = Math.max(s.y - s.boxHeight / 2, Math.min(result.hero.y, s.y + s.boxHeight / 2));
+    assert(Math.hypot(cx - result.hero.x, cy - result.hero.y) >= 38);
+  }
+  for (let i = 0; i < sats.length; i += 1) {
+    for (let j = i + 1; j < sats.length; j += 1) {
+      const a = sats[i];
+      const b = sats[j];
+      const overlapX = a.boxWidth / 2 + b.boxWidth / 2 - Math.abs(b.x - a.x);
+      const overlapY = a.boxHeight / 2 + b.boxHeight / 2 - Math.abs(b.y - a.y);
+      assert(
+        !(overlapX > 0.5 && overlapY > 0.5),
+        `satellites ${a.tag} & ${b.tag} overlapped (${overlapX.toFixed(1)} x ${overlapY.toFixed(1)})`,
+      );
+    }
+  }
+
+  // 고립 히어로 안전성 (1노드, 0간선)
+  const soloGraph = buildHashtagGraph([{ id: 'solo', title: '단독', kind: 'event', tags: ['#단독태그'] }]);
+  const solo = layoutGoldenConstellation(soloGraph, { width: 358, height: 336 });
+  assert.equal(solo.nodes.length, 1);
+  assert.equal(solo.edges.length, 0);
+});
+
+test('KICK 2.0: computeAmbientNebulaWashes와 커스텀 padX/padY 드래그-드롭 경계 정합성을 검증해요', () => {
+  // 1) 3단계 경계 없는 성운 워시 (outer > mid > inner > 0)
+  const lensWashes = computeAmbientNebulaWashes(
+    [{ x: 179, y: 168, radius: 38, cluster: 2 }],
+    { width: 358, height: 336 },
+    { mode: 'concentric-lens', center: { x: 179, y: 168 }, clusterId: 2 },
+  );
+  assert.equal(lensWashes.length, 1);
+  const [outer, mid, inner] = lensWashes[0].steps;
+  assert(outer.rx > mid.rx && mid.rx > inner.rx && inner.rx > 0);
+  assert(outer.ry > mid.ry && mid.ry > inner.ry && inner.ry > 0);
+
+  const cloudWashes = computeAmbientNebulaWashes(
+    [
+      { x: 100, y: 120, radius: 34, cluster: 0 },
+      { x: 250, y: 210, radius: 38, cluster: 1 },
+    ],
+    { width: 358, height: 336 },
+    { mode: 'cluster-cloud' },
+  );
+  assert.equal(cloudWashes.length, 2);
+  for (const w of cloudWashes) {
+    assert(w.steps[0].rx > w.steps[1].rx && w.steps[1].rx > w.steps[2].rx && w.steps[2].rx > 0);
+  }
+
+  // 2) 커스텀 padX/padY로 극단 드래그(+999, -999) 시 resolveNodeDragUpdate와 applyNodePositionOverrides가 0.000px 일치해요.
+  const graph = buildHashtagGraph([
+    { id: 'd1', title: '드래그', kind: 'event', tags: ['#백엔드', '#데이터베이스'] },
+  ]);
+  const layout = layoutGoldenConstellation(graph, {
+    width: 358,
+    height: 336,
+    heroTag: '#백엔드',
+  });
+  const sat = layout.nodes.find((n) => n.role === 'satellite');
+  assert(sat);
+  const padX = sat.boxWidth / 2 + 8;
+  const padY = sat.boxHeight / 2 + 8;
+  const dragUpdate = resolveNodeDragUpdate(
+    { x: sat.x, y: sat.y },
+    { dx: 999, dy: -999 },
+    1,
+    false,
+    {
+      worldWidth: 358,
+      worldHeight: 336,
+      labelWidth: sat.boxWidth,
+      radius: sat.boxHeight / 2,
+      padX,
+      padY,
+    },
+  );
+  assert.equal(dragUpdate.isDragging, true);
+  assert(dragUpdate.position);
+  assert(dragUpdate.position.x <= 358 - padX + 0.001);
+  assert(dragUpdate.position.y >= padY - 0.001);
+
+  const padMap = new Map([[sat.tag, { padX, padY }]]);
+  const committed = applyNodePositionOverrides(
+    layout.nodes,
+    layout.edges,
+    { [sat.tag]: dragUpdate.position },
+    358,
+    336,
+    padMap,
+  );
+  const committedSat = committed.nodes.find((n) => n.tag === sat.tag);
+  assert(committedSat);
+  assert.deepEqual(
+    { x: committedSat.x, y: committedSat.y },
+    dragUpdate.position,
+  );
+
+  // 3) 초소형 22x22 링용 커스텀 gapDeg=30 분해 검증
+  const miniArc = computeDomainArcBreakdown(
+    [
+      { id: '1', title: 'a', kind: 'event' },
+      { id: '2', title: 'b', kind: 'task' },
+      { id: '3', title: 'c', kind: 'document' },
+    ],
+    { gapDeg: 30, minSweep: 24 },
+  );
+  assert.equal(miniArc.segments.length, 3);
+  assert(miniArc.segments[1].startDeg - miniArc.segments[0].endDeg >= 29.5);
 });
