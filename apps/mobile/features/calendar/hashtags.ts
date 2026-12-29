@@ -2617,3 +2617,209 @@ export function separatePillCollisions(
   });
   return { nodes: nextNodes, edges: nextEdges };
 }
+
+/**
+ * KICK 수채화 군집 연출을 위해 여러 연결 군집에서 허브와 핵심 이웃을 균형 있게 뽑아요.
+ * 각 군집이 3~4개 이상 멤버를 갖도록 구성해 풍성한 수채화 섬과 곡선 별자리를 만들어요.
+ */
+export function selectClusterBalancedNodes(
+  nodes: readonly TagNode[],
+  maxNodes = 20,
+): TagNode[] {
+  if (nodes.length <= maxNodes) return [...nodes];
+  const byTag = new Map(nodes.map((n) => [n.tag, n]));
+  const degreeOf = (n: TagNode) => n.links.size + (n.semanticLinks?.size ?? 0);
+
+  const byCluster = new Map<number, TagNode[]>();
+  for (const node of nodes) {
+    const list = byCluster.get(node.cluster) ?? [];
+    list.push(node);
+    byCluster.set(node.cluster, list);
+  }
+
+  const connectedGroups = [...byCluster.entries()]
+    .map(([cid, members]) => {
+      const sorted = [...members].sort(
+        (a, b) =>
+          b.items.length - a.items.length ||
+          b.weight - a.weight ||
+          degreeOf(b) - degreeOf(a) ||
+          a.tag.localeCompare(b.tag, 'ko'),
+      );
+      const totalItems = sorted.reduce((acc, n) => acc + n.items.length, 0);
+      return { cid, members: sorted, hub: sorted[0], totalItems };
+    })
+    .filter((g) => g.members.length >= 2 && g.members.some((m) => degreeOf(m) > 0))
+    .sort(
+      (a, b) =>
+        b.members.length - a.members.length ||
+        b.totalItems - a.totalItems ||
+        b.hub.weight - a.hub.weight ||
+        a.cid - b.cid,
+    );
+
+  const selected: TagNode[] = [];
+  const chosen = new Set<string>();
+  const add = (node: TagNode | undefined) => {
+    if (!node || chosen.has(node.tag) || selected.length >= maxNodes) return false;
+    chosen.add(node.tag);
+    selected.push(node);
+    return true;
+  };
+
+  // 상위 5개 연결 군집의 대표 허브를 먼저 확보해요.
+  const topGroups = connectedGroups.slice(0, Math.min(5, Math.max(2, Math.floor(maxNodes / 4))));
+  for (const g of topGroups) {
+    add(g.hub);
+  }
+
+  // 각 군집마다 허브와 연결된 같은 군집 핵심 이웃 2~3개씩을 라운드로빈으로 채워 수채화 섬을 구성해요.
+  for (let round = 0; round < 3 && selected.length < maxNodes; round += 1) {
+    for (const g of topGroups) {
+      if (selected.length >= maxNodes) break;
+      const candidate = g.members
+        .filter((m) => !chosen.has(m.tag))
+        .sort((a, b) => {
+          const aHubLink = (a.links.get(g.hub.tag) ?? 0) + (a.semanticLinks?.has(g.hub.tag) ? 0.5 : 0);
+          const bHubLink = (b.links.get(g.hub.tag) ?? 0) + (b.semanticLinks?.has(g.hub.tag) ? 0.5 : 0);
+          if (bHubLink !== aHubLink) return bHubLink - aHubLink;
+          const aChosenLink = [...a.links.keys()].some((t) => chosen.has(t)) ? 1 : 0;
+          const bChosenLink = [...b.links.keys()].some((t) => chosen.has(t)) ? 1 : 0;
+          if (bChosenLink !== aChosenLink) return bChosenLink - aChosenLink;
+          return b.items.length - a.items.length || b.weight - a.weight;
+        })[0];
+      if (candidate) add(candidate);
+    }
+  }
+
+  // 남은 자리는 선택된 노드들과 연결된 다리/이웃 우선, 그다음 전체 상위 빈도 순으로 채워요.
+  const remaining = [...nodes]
+    .filter((n) => !chosen.has(n.tag))
+    .sort((a, b) => {
+      const aLinksChosen = [...a.links.keys()].filter((t) => chosen.has(t)).length;
+      const bLinksChosen = [...b.links.keys()].filter((t) => chosen.has(t)).length;
+      if (bLinksChosen !== aLinksChosen) return bLinksChosen - aLinksChosen;
+      const aConn = degreeOf(a) > 0 ? 1 : 0;
+      const bConn = degreeOf(b) > 0 ? 1 : 0;
+      if (bConn !== aConn) return bConn - aConn;
+      return b.items.length - a.items.length || b.weight - a.weight || a.tag.localeCompare(b.tag, 'ko');
+    });
+
+  for (const node of remaining) {
+    if (selected.length >= maxNodes) break;
+    // 이미 연결된 노드의 이웃을 우선 포함하고, byTag 맵 활용으로 타입 일관성을 유지해요.
+    add(byTag.get(node.tag));
+  }
+
+  return selected;
+}
+
+/**
+ * KICK Dual-Arc 도넛 노드(상단 12시 교차 다이아몬드 + 하단 `#태그` 필)의 비대칭 크기를 반영해
+ * 노드 간 겹침을 밀어내어 라벨이 아래 노드의 도넛·다이아몬드를 가리지 않게 해요.
+ */
+export function separateDonutNodeCollisions(
+  nodes: readonly PositionedTagNode[],
+  edges: readonly PositionedTagEdge[],
+  worldWidth: number,
+  worldHeight: number,
+  options: { gap?: number; iterations?: number } = {},
+): { nodes: PositionedTagNode[]; edges: PositionedTagEdge[] } {
+  if (nodes.length <= 1 || worldWidth <= 0 || worldHeight <= 0) {
+    return { nodes: nodes as PositionedTagNode[], edges: edges as PositionedTagEdge[] };
+  }
+  const gap = options.gap ?? 10;
+  const iterations = options.iterations ?? 32;
+
+  const boxes = nodes.map((node) => {
+    const ringR = node.radius + 1.5;
+    const breakdown = computeDomainArcBreakdown(node.items);
+    const halfW = Math.max(ringR + 10, Math.ceil(node.labelWidth) / 2 + 15);
+    const extentTop = ringR + (breakdown.isCrossDomain ? 11 : 6);
+    const extentBottom = ringR + (breakdown.isCrossDomain ? 9 : 6) + 24;
+    return { node, x: node.x, y: node.y, halfW, extentTop, extentBottom };
+  });
+
+  const marginX = 14;
+  const marginTop = 22;
+  const marginBottom = 14;
+
+  for (let iter = 0; iter < iterations; iter += 1) {
+    let moved = false;
+    for (let i = 0; i < boxes.length; i += 1) {
+      const a = boxes[i];
+      for (let j = i + 1; j < boxes.length; j += 1) {
+        const b = boxes[j];
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const minDx = a.halfW + b.halfW + gap;
+        const minDy = (dy >= 0 ? a.extentBottom + b.extentTop : b.extentBottom + a.extentTop) + gap;
+        const overlapX = minDx - Math.abs(dx);
+        const overlapY = minDy - Math.abs(dy);
+        if (overlapX > 0 && overlapY > 0) {
+          moved = true;
+          if (overlapX < overlapY) {
+            const sign = dx === 0 ? (i % 2 === 0 ? 1 : -1) : Math.sign(dx);
+            const push = overlapX * 0.52;
+            a.x -= sign * push;
+            b.x += sign * push;
+          } else {
+            const sign = dy === 0 ? (j % 2 === 0 ? 1 : -1) : Math.sign(dy);
+            const push = overlapY * 0.52;
+            a.y -= sign * push;
+            b.y += sign * push;
+          }
+        }
+      }
+    }
+    for (const box of boxes) {
+      box.x = Math.max(
+        box.halfW + marginX,
+        Math.min(worldWidth - box.halfW - marginX, box.x),
+      );
+      box.y = Math.max(
+        box.extentTop + marginTop,
+        Math.min(worldHeight - box.extentBottom - marginBottom, box.y),
+      );
+    }
+    if (!moved) break;
+  }
+
+  const nextNodes = boxes.map((box) => ({
+    ...box.node,
+    x: roundCoord(box.x),
+    y: roundCoord(box.y),
+  }));
+  const nodeMap = new Map(nextNodes.map((n) => [n.tag, n]));
+  const nextEdges = edges.map((edge) => {
+    const s = nodeMap.get(edge.source);
+    const t = nodeMap.get(edge.target);
+    if (!s || !t) return edge;
+    return { ...edge, x1: s.x, y1: s.y, x2: t.x, y2: t.y };
+  });
+  return { nodes: nextNodes, edges: nextEdges };
+}
+
+/** KICK 수채화 군집 지도의 컴팩트 월드 크기를 계산해요(안드로이드 배경 SVG 비트맵 ~9MB 이내 유지). */
+export function computeKickMapWorldSize(
+  nodeCount: number,
+  viewportWidth: number,
+  viewportHeight: number,
+): { worldWidth: number; worldHeight: number } {
+  if (viewportWidth <= 0) return { worldWidth: 0, worldHeight: viewportHeight };
+  if (nodeCount <= 8) {
+    return {
+      worldWidth: Math.round(viewportWidth * 1.04),
+      worldHeight: Math.round(viewportHeight * 1.04),
+    };
+  }
+  const extra = Math.sqrt(Math.max(0, nodeCount - 8));
+  return {
+    worldWidth: Math.round(
+      Math.min(580, Math.max(viewportWidth * 1.12, viewportWidth + extra * 52)),
+    ),
+    worldHeight: Math.round(
+      Math.min(520, Math.max(viewportHeight * 1.06, viewportHeight + extra * 20)),
+    ),
+  };
+}

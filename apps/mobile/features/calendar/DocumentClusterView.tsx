@@ -30,7 +30,6 @@ import {
   saveDocumentClusterSnapshot,
 } from './documentClusterStore';
 import { useLocalDocumentEmbeddings } from './embeddingEngine';
-import { EmbeddingModelCard } from './EmbeddingModelCard';
 import { dayKey } from './model';
 
 const TEMPLATE_BY_ID = new Map(sharedTemplates.map((t) => [t.id, t]));
@@ -122,7 +121,7 @@ function DocumentClusterViewContent({
     [documents],
   );
 
-  const { embeddings, loading: embeddingLoading } = useLocalDocumentEmbeddings(docInputs);
+  const { embeddings } = useLocalDocumentEmbeddings(docInputs);
 
   const denseVectors = useMemo(() => {
     if (!embeddings || embeddings.size < 2) return null;
@@ -223,10 +222,10 @@ function DocumentClusterViewContent({
         </View>
         <View className="items-center gap-1">
           <Text className="text-center text-sm font-semibold text-foreground">
-            아직 분석할 세션 문서가 없어요
+            아직 묶을 문서가 없어요
           </Text>
           <Text className="text-center text-xs text-muted-foreground">
-            세션 글을 작성하거나 마크다운 파일을 가져오면 해시태그 없이도 본문 주제별로 묶어 드려요.
+            세션 문서를 작성하거나 가져오면 비슷한 주제끼리 자동으로 묶어 드려요.
           </Text>
         </View>
       </View>
@@ -243,39 +242,30 @@ function DocumentClusterViewContent({
         <ActivityIndicator size="small" />
         <View className="items-center gap-1">
           <Text className="text-center text-sm font-semibold text-foreground">
-            문서 주제 묶음을 준비하고 있어요
+            문서 주제를 정리하고 있어요
           </Text>
           <Text className="text-center text-xs text-muted-foreground">
-            저장된 군집 기록을 확인한 뒤 비슷한 주제의 세션 글을 묶어 보여 드려요.
+            비슷한 주제의 문서를 묶어 보여 드릴게요.
           </Text>
         </View>
       </View>
     );
   }
 
-  const engineLabel =
-    result.mode === 'dual_view_rrf'
-      ? '이중뷰 분석 (BM25, 로컬 모델)'
-      : embeddingLoading
-        ? '로컬 모델 계산 중'
-        : '로컬 본문 분석 (BM25)';
-
   return (
     <View className="gap-4">
       <View className="gap-2.5 rounded-xl border border-border bg-card p-3.5">
         <View className="flex-row flex-wrap items-center justify-between gap-2">
-          <View className="rounded-full bg-primary-soft px-2.5 py-1">
-            <Text className="text-xs font-bold text-primary-soft-foreground">{engineLabel}</Text>
-          </View>
-          <Text className="text-xs font-semibold text-muted-foreground">
-            주제 묶음 {result.clusters.length}개, 전체 문서 {documents.length}건
-            {result.incrementalAddedCount > 0 ? `, 신규 ${result.incrementalAddedCount}건 고정` : ''}
+          <Text className="text-sm font-bold text-foreground">
+            주제 묶음 {result.clusters.length}개
+          </Text>
+          <Text className="text-xs font-semibold tabular-nums text-muted-foreground">
+            전체 문서 {documents.length}건
           </Text>
         </View>
 
         <Text className="text-xs leading-5 text-muted-foreground">
-          해시태그 없이 제목과 본문 전체를 분석해 비슷한 주제의 세션 글을 자동으로 묶어요. 기존
-          문서는 고정 유지되고, 필요할 때 전체 다시 묶기를 실행할 수 있어요.
+          제목과 본문 내용을 바탕으로 비슷한 주제의 문서를 자동으로 묶었어요.
         </Text>
 
         <View className="flex-row flex-wrap items-center gap-2">
@@ -440,7 +430,7 @@ function DocumentClusterViewContent({
 
       {!activeCluster && result.standaloneDocs.length > 0 ? (
         <View className="gap-2">
-          <DaySectionTitle label="독립 주제 문서" count={result.standaloneDocs.length} />
+          <DaySectionTitle label="따로 분류된 문서" count={result.standaloneDocs.length} />
           <View className="rounded-xl border border-border bg-card px-3.5 py-1">
             {result.standaloneDocs.map((item, idx) => {
               const doc = docById.get(item.medoidDocId);
@@ -481,8 +471,6 @@ function DocumentClusterViewContent({
           </View>
         </View>
       ) : null}
-
-      <EmbeddingModelCard compact />
     </View>
   );
 }

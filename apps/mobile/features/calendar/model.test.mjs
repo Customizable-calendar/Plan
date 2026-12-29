@@ -64,6 +64,7 @@ import {
   computeDomainArcBreakdown,
   computeHopDistances,
   computeInverseLabelScale,
+  computeKickMapWorldSize,
   computeNodeDisplayTiers,
   computeOverviewCamera,
   extractHashtags,
@@ -74,8 +75,10 @@ import {
   resolveEdgeFocusDepth,
   resolveGraphZoomTier,
   resolveNodeDragUpdate,
+  selectClusterBalancedNodes,
   selectConnectedTopTagNodes,
   selectVisibleTagNodes,
+  separateDonutNodeCollisions,
   separatePillCollisions,
   shouldShowGraphEdge,
   toCenterOriginTranslate,
@@ -3135,4 +3138,38 @@ test('selectConnectedTopTagNodes와 separatePillCollisions는 연결된 핵심 �
   const [n0, n1] = separated.nodes;
   const dist = Math.hypot(n1.x - n0.x, n1.y - n0.y);
   assert(dist >= 48, `expected separated pills to move apart, dist=${dist}`);
+});
+
+test('selectClusterBalancedNodes, separateDonutNodeCollisions, computeKickMapWorldSize는 KICK 군집 섬과 비겹침 도넛 배치를 보장해요', () => {
+  const items = [
+    { id: 'c1', title: 'a', kind: 'event', tags: ['#백엔드', '#배포', '#데이터베이스', '#서버'] },
+    { id: 'c2', title: 'b', kind: 'document', tags: ['#백엔드', '#api'] },
+    { id: 'c3', title: 'c', kind: 'event', tags: ['#스터디', '#영어', '#회화', '#독해'] },
+    { id: 'c4', title: 'd', kind: 'task', tags: ['#캘린더', '#디자인', '#토큰', '#다크모드'] },
+    { id: 'c5', title: 'e', kind: 'event', tags: ['#운동', '#러닝', '#스트레칭'] },
+    { id: 'c6', title: 'f', kind: 'event', tags: ['#단독1'] },
+    { id: 'c7', title: 'g', kind: 'event', tags: ['#단독2'] },
+  ];
+  const graph = buildHashtagGraph(items);
+  const picked = selectClusterBalancedNodes(graph, 12);
+  assert.equal(picked.length, 12);
+  // 여러 연결 군집에서 멤버를 고르게 뽑아 다중 수채화 섬을 형성하고 고립 노드를 배제해요.
+  const distinctClusters = new Set(picked.map((n) => n.cluster));
+  assert(distinctClusters.size >= 3, `expected >=3 clusters, got ${distinctClusters.size}`);
+  assert(picked.every((n) => !n.tag.startsWith('#단독')));
+
+  const ws = computeKickMapWorldSize(20, 358, 444);
+  assert(ws.worldWidth >= 358 && ws.worldWidth <= 580);
+  assert(ws.worldHeight >= 444 && ws.worldHeight <= 520);
+
+  const raw = layoutHashtagGraph(picked, { width: ws.worldWidth, height: ws.worldHeight });
+  const stacked = raw.nodes.map((n, idx) => (idx < 2 ? { ...n, x: 240, y: 220 } : n));
+  const separated = separateDonutNodeCollisions(stacked, raw.edges, ws.worldWidth, ws.worldHeight, {
+    gap: 10,
+  });
+  const [a, b] = separated.nodes;
+  assert(
+    Math.hypot(b.x - a.x, b.y - a.y) >= 48,
+    `expected donut+pill collision solver to separate stacked nodes, got dist=${Math.hypot(b.x - a.x, b.y - a.y)}`,
+  );
 });
