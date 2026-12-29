@@ -163,6 +163,9 @@ export function TagCategoryPanel({
             size="sm"
             variant={allowed ? 'outline' : 'default'}
             disabled={busy || tags.length === 0}
+            accessibilityState={{ disabled: busy || tags.length === 0, busy }}
+            hitSlop={4}
+            className="min-h-[40px]"
             onPress={() => void requestLocalSuggestions()}
           >
             <Icon as={SparklesIcon} size={14} />
@@ -172,6 +175,9 @@ export function TagCategoryPanel({
             <Button
               size="sm"
               disabled={busy || tags.length === 0}
+              accessibilityState={{ disabled: busy || tags.length === 0, busy }}
+              hitSlop={4}
+              className="min-h-[40px]"
               onPress={() => void requestAiSuggestions()}
             >
               <Icon as={SparklesIcon} size={14} />
@@ -181,7 +187,15 @@ export function TagCategoryPanel({
         </View>
       </View>
 
-      {error ? <Text className="text-xs leading-5 text-destructive">{error}</Text> : null}
+      {error ? (
+        <Text
+          accessibilityRole="alert"
+          accessibilityLiveRegion="polite"
+          className="text-xs leading-5 text-destructive"
+        >
+          {error}
+        </Text>
+      ) : null}
 
       {suggestions !== null ? (
         suggestions.length === 0 ? (
@@ -217,13 +231,31 @@ export function TagCategoryPanel({
                     </View>
                   )}
                   <View className="flex-row gap-2">
-                    <Button size="sm" disabled={pending} onPress={() => void handleAccept(s)}>
+                    <Button
+                      size="sm"
+                      disabled={pending}
+                      hitSlop={4}
+                      className="min-h-[40px]"
+                      accessibilityLabel={
+                        s.kind === 'assign'
+                          ? `${s.tag} 태그를 ${categoryNameById.get(s.categoryId) ?? '카테고리'}에 추가 수락`
+                          : `새 카테고리 ${s.name ?? '분류'} 수락`
+                      }
+                      onPress={() => void handleAccept(s)}
+                    >
                       <Text>수락</Text>
                     </Button>
                     <Button
                       size="sm"
                       variant="outline"
                       disabled={pending}
+                      hitSlop={4}
+                      className="min-h-[40px]"
+                      accessibilityLabel={
+                        s.kind === 'assign'
+                          ? `${s.tag} 태그를 ${categoryNameById.get(s.categoryId) ?? '카테고리'}에 추가 거절`
+                          : `새 카테고리 ${s.name ?? '분류'} 거절`
+                      }
                       onPress={() => void handleDismiss(s)}
                     >
                       <Text>거절</Text>
@@ -251,24 +283,37 @@ export function TagCategoryPanel({
                 </Text>
                 <Pressable
                   accessibilityRole="button"
+                  accessibilityLabel={`${cat.name} 카테고리 삭제`}
                   onPress={() => void handleRemoveCategory(cat.id)}
                   hitSlop={8}
+                  className="min-h-[36px] min-w-[44px] items-center justify-center rounded-md px-2 active:bg-destructive/10"
                 >
                   <Text className="text-xs text-muted-foreground">삭제</Text>
                 </Pressable>
               </View>
               {cat.tags.length > 0 ? (
                 <View className="flex-row flex-wrap gap-1.5">
-                  {cat.tags.map((tag) => (
-                    <Pressable
-                      key={tag}
-                      accessibilityRole="button"
-                      onPress={() => onSelectTag?.(tag)}
-                      className="rounded-full bg-muted px-2.5 py-1"
-                    >
-                      <Text className="text-xs font-medium text-foreground">{tag}</Text>
-                    </Pressable>
-                  ))}
+                  {cat.tags.map((tag) =>
+                    onSelectTag ? (
+                      <Pressable
+                        key={tag}
+                        accessibilityRole="button"
+                        accessibilityLabel={`${tag} 연결망에서 보기`}
+                        hitSlop={6}
+                        onPress={() => onSelectTag(tag)}
+                        className="min-h-[36px] items-center justify-center rounded-full border border-border bg-muted px-3 py-1.5 active:bg-accent"
+                      >
+                        <Text className="text-xs font-medium text-foreground">{tag}</Text>
+                      </Pressable>
+                    ) : (
+                      <View
+                        key={tag}
+                        className="min-h-[32px] items-center justify-center rounded-full bg-muted px-3 py-1"
+                      >
+                        <Text className="text-xs font-medium text-foreground">{tag}</Text>
+                      </View>
+                    ),
+                  )}
                 </View>
               ) : null}
             </View>

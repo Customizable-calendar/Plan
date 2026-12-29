@@ -1574,3 +1574,35 @@ export function suggestLocalTagCategories(
 
   return out;
 }
+
+
+/** 로컬 임베딩 인메모리 캐시 상한(장시간 문서 편집 시 Float32Array 누수 방지) */
+export const MAX_EMBEDDING_CACHE_ENTRIES = 256;
+
+export function lruMapGet<V>(cache: Map<string, V>, key: string): V | undefined {
+  const value = cache.get(key);
+  if (value !== undefined) {
+    cache.delete(key);
+    cache.set(key, value);
+  }
+  return value;
+}
+
+export function lruMapSet<V>(
+  cache: Map<string, V>,
+  key: string,
+  value: V,
+  maxEntries = MAX_EMBEDDING_CACHE_ENTRIES,
+): void {
+  if (maxEntries <= 0) return;
+  if (cache.has(key)) {
+    cache.delete(key);
+  } else {
+    while (cache.size >= maxEntries) {
+      const oldestKey = cache.keys().next().value;
+      if (oldestKey === undefined) break;
+      cache.delete(oldestKey);
+    }
+  }
+  cache.set(key, value);
+}

@@ -804,16 +804,21 @@ export function computeNodeDisplayTiers(
   nodes: readonly TagNode[],
   options: { macroLimit?: number; balancedLimit?: number } = {},
 ): Map<string, GraphZoomTier> {
-  const macroLimit = options.macroLimit ?? 10;
-  const balancedLimit = options.balancedLimit ?? 20;
+  const macroLimit = options.macroLimit ?? 18;
+  const balancedLimit = Math.max(macroLimit, options.balancedLimit ?? 36);
   const tiers = new Map<string, GraphZoomTier>();
   if (nodes.length === 0) return tiers;
 
-  const clusterHub = new Map<number, TagNode>();
+  const isConnected = (node: TagNode) =>
+    node.links.size > 0 || (node.semanticLinks?.size ?? 0) > 0 || Boolean(node.categoryName);
+
+  const clusterMembers = new Map<number, TagNode[]>();
   for (const node of nodes) {
-    const prev = clusterHub.get(node.cluster);
-    if (!prev || node.weight > prev.weight) clusterHub.set(node.cluster, node);
+    const list = clusterMembers.get(node.cluster) ?? [];
+    list.push(node);
+    clusterMembers.set(node.cluster, list);
   }
+
   const ranked = [...nodes].sort(
     (a, b) =>
       b.weight - a.weight ||
@@ -822,10 +827,74 @@ export function computeNodeDisplayTiers(
       a.tag.localeCompare(b.tag, 'ko'),
   );
 
+  // 연결된 군집의 허브를 군집 크기→가중치 순으로 먼저 확보해 성단 전체 조망에서 고립 점 쏠림을 막아요.
+  const connectedClusters = [...clusterMembers.entries()]
+    .map(([cid, members]) => {
+      const sorted = [...members].sort(
+        (a, b) =>
+          b.weight - a.weight ||
+          b.items.length - a.items.length ||
+          b.links.size - a.links.size ||
+          a.tag.localeCompare(b.tag, 'ko'),
+      );
+      return { cid, members: sorted, hub: sorted[0] };
+    })
+    .filter((g) => g.members.some(isConnected))
+    .sort(
+      (a, b) =>
+        b.members.length - a.members.length ||
+        b.hub.weight - a.hub.weight ||
+        a.cid - b.cid,
+    );
+
   const macroSet = new Set<string>();
-  for (const hub of clusterHub.values()) macroSet.add(hub.tag);
+  const clusterByTag = new Map(nodes.map((n) => [n.tag, n.cluster]));
+
+  if (connectedClusters.length > 0) {
+    for (const group of connectedClusters) {
+      if (options.macroLimit !== undefined && macroSet.size >= macroLimit) break;
+      macroSet.add(group.hub.tag);
+    }
+
+    // 상위 다중 멤버 군집에 허브와 직접 연결된 대표 위성(교차 군집 다리 보유 우선) 1개씩 승격해요.
+    for (const group of connectedClusters) {
+      if (macroSet.size >= macroLimit) break;
+      if (group.members.length < 2) continue;
+      const hubTag = group.hub.tag;
+      const satellite = group.members
+        .slice(1)
+        .filter((m) => !macroSet.has(m.tag) && (m.links.has(hubTag) || m.semanticLinks?.has(hubTag)))
+        .sort((a, b) => {
+          const crossBridge = (n: TagNode) => {
+            for (const nb of n.links.keys()) {
+              if (clusterByTag.get(nb) !== n.cluster) return 1;
+            }
+            return 0;
+          };
+          const bridgeDiff = crossBridge(b) - crossBridge(a);
+          if (bridgeDiff !== 0) return bridgeDiff;
+          const coDiff = (b.links.get(hubTag) ?? 0) - (a.links.get(hubTag) ?? 0);
+          if (coDiff !== 0) return coDiff;
+          return b.weight - a.weight || a.tag.localeCompare(b.tag, 'ko');
+        })[0];
+      if (satellite) macroSet.add(satellite.tag);
+    }
+  } else {
+    for (const members of clusterMembers.values()) {
+      const hub = [...members].sort((a, b) => b.weight - a.weight)[0];
+      if (hub && (options.macroLimit === undefined || macroSet.size < macroLimit)) {
+        macroSet.add(hub.tag);
+      }
+    }
+  }
+
+  const minMacroFloor =
+    options.macroLimit !== undefined ? macroLimit : Math.min(macroLimit, 8);
   for (const node of ranked) {
     if (macroSet.size >= macroLimit) break;
+    if (connectedClusters.length > 0 && !isConnected(node) && macroSet.size >= minMacroFloor) {
+      continue;
+    }
     macroSet.add(node.tag);
   }
 
@@ -834,7 +903,11 @@ export function computeNodeDisplayTiers(
     if (macroSet.has(node.tag)) {
       tiers.set(node.tag, 'macro');
       shown += 1;
-    } else if (shown < balancedLimit) {
+    }
+  }
+  for (const node of ranked) {
+    if (tiers.has(node.tag)) continue;
+    if (shown < balancedLimit) {
       tiers.set(node.tag, 'balanced');
       shown += 1;
     } else {
@@ -842,6 +915,161 @@ export function computeNodeDisplayTiers(
     }
   }
   return tiers;
+}
+
+export type GraphCameraSafeInsets = {
+  top?: number;
+  right?: number;
+  bottom?: number;
+  left?: number;
+};
+
+/** 상단 HUD·하단 줌 독 같은 안전 여백(safeInsets)을 보존하며 2D 그래프 카메라 좌표를 제한해요. */
+export function clampCameraWithSafeInsets(
+  tx: number,
+  ty: number,
+  scale: number,
+  worldWidth: number,
+  worldHeight: number,
+  viewportWidth: number,
+  viewportHeight: number,
+  safeInsets: GraphCameraSafeInsets = {},
+  minScale = GRAPH_MIN_SCALE,
+  maxScale = GRAPH_MAX_SCALE,
+): GraphCameraState {
+  if (viewportWidth <= 0 || viewportHeight <= 0 || worldWidth <= 0 || worldHeight <= 0) {
+    return { tx: 0, ty: 0, scale: 1 };
+  }
+  const left = Math.max(0, safeInsets.left ?? 0);
+  const rightInset = Math.max(0, safeInsets.right ?? 0);
+  const top = Math.max(0, safeInsets.top ?? 0);
+  const bottomInset = Math.max(0, safeInsets.bottom ?? 0);
+  const right = Math.max(left + 1, viewportWidth - rightInset);
+  const bottom = Math.max(top + 1, viewportHeight - bottomInset);
+  const safeW = right - left;
+  const safeH = bottom - top;
+
+  const safeScale = Math.max(minScale, Math.min(maxScale, scale));
+  const scaledW = worldWidth * safeScale;
+  const scaledH = worldHeight * safeScale;
+  const clampedX =
+    scaledW <= safeW
+      ? left + (safeW - scaledW) / 2
+      : Math.max(right - scaledW, Math.min(left, tx));
+  const clampedY =
+    scaledH <= safeH
+      ? top + (safeH - scaledH) / 2
+      : Math.max(bottom - scaledH, Math.min(top, ty));
+  return { tx: clampedX, ty: clampedY, scale: safeScale };
+}
+
+/** 안전 여백(상단 HUD, 하단 줌 독 등) 안에 그래프 전체가 가림 없이 들어오는 초기 카메라를 구해요. */
+export function computeOverviewCamera(
+  worldWidth: number,
+  worldHeight: number,
+  viewportWidth: number,
+  viewportHeight: number,
+  safeInsets: GraphCameraSafeInsets = {},
+  minScale = 0.35,
+): GraphCameraState {
+  if (viewportWidth <= 0 || viewportHeight <= 0 || worldWidth <= 0 || worldHeight <= 0) {
+    return { tx: 0, ty: 0, scale: 1 };
+  }
+  const left = Math.max(0, safeInsets.left ?? 0);
+  const rightInset = Math.max(0, safeInsets.right ?? 0);
+  const top = Math.max(0, safeInsets.top ?? 0);
+  const bottomInset = Math.max(0, safeInsets.bottom ?? 0);
+  const safeW = Math.max(1, viewportWidth - left - rightInset);
+  const safeH = Math.max(1, viewportHeight - top - bottomInset);
+  const fit = Math.min(safeW / worldWidth, safeH / worldHeight);
+  const effectiveMin = Math.max(0.35, Math.min(minScale, fit));
+  const targetScale = Math.max(effectiveMin, Math.min(1, fit));
+  return clampCameraWithSafeInsets(
+    left + (safeW - worldWidth * targetScale) / 2,
+    top + (safeH - worldHeight * targetScale) / 2,
+    targetScale,
+    worldWidth,
+    worldHeight,
+    viewportWidth,
+    viewportHeight,
+    safeInsets,
+    effectiveMin,
+  );
+}
+
+/** 카메라 배율(scale)에 반비례하는 노드·라벨 역스케일 보정값을 안전한 구간으로 클램프해요. */
+export function computeInverseLabelScale(
+  cameraScale: number,
+  bounds: { min?: number; max?: number } = {},
+): number {
+  if (!Number.isFinite(cameraScale) || cameraScale <= 0) return 1;
+  const min = bounds.min ?? 0.74;
+  const max = bounds.max ?? 2.86;
+  return Math.max(min, Math.min(max, 1 / cameraScale));
+}
+
+/** 렌즈·줌 단계·포커스·드래그 상태에 따라 그래프 간선 표시 여부를 결정해요. */
+export function shouldShowGraphEdge(
+  edge: Pick<PositionedTagEdge, 'backbone' | 'sameCluster' | 'kind'>,
+  ctx: {
+    lens: 'map' | 'orbit';
+    zoomTier: GraphZoomTier;
+    hasFocus: boolean;
+    focusDepth: 0 | 1 | 2 | 3;
+    isDragEdge: boolean;
+  },
+): boolean {
+  if (ctx.lens === 'orbit') return true;
+  if (ctx.isDragEdge || ctx.focusDepth === 1) return true;
+  if (ctx.focusDepth === 2 && ctx.zoomTier !== 'macro') return true;
+  if (ctx.zoomTier === 'detail' && (!ctx.hasFocus || edge.backbone)) return true;
+  if (!ctx.hasFocus && ctx.zoomTier === 'balanced' && (edge.backbone || edge.sameCluster)) {
+    return true;
+  }
+  if (!ctx.hasFocus && ctx.zoomTier === 'macro' && (edge.backbone || !edge.sameCluster)) {
+    return true;
+  }
+  return false;
+}
+
+/** 군집 수채화 윤곽과 능선 라벨의 가시성 및 투명도를 결정해요(매크로 단일 허브 오라 포함). */
+export function resolveClusterHullVisibility(
+  cluster: {
+    memberCount: number;
+    totalClusterCount?: number;
+    hasCategoryName: boolean;
+    isFocusedCluster: boolean;
+  },
+  ctx: { lens: 'map' | 'orbit'; zoomTier: GraphZoomTier; hasFocus: boolean },
+): {
+  showHull: boolean;
+  showCrestLabel: boolean;
+  isSingleHub: boolean;
+  bodyOpacity: number;
+  crestOpacity: number;
+} {
+  if (ctx.lens === 'orbit') {
+    return {
+      showHull: false,
+      showCrestLabel: false,
+      isSingleHub: false,
+      bodyOpacity: 0,
+      crestOpacity: 0,
+    };
+  }
+  const totalCount = cluster.totalClusterCount ?? cluster.memberCount;
+  const isSingleHub = cluster.memberCount === 1;
+  const showHull = cluster.memberCount >= 2 || totalCount >= 2 || cluster.hasCategoryName;
+  const showCrestLabel = showHull && (!isSingleHub || cluster.hasCategoryName);
+  const bodyOpacity = ctx.hasFocus
+    ? cluster.isFocusedCluster
+      ? 0.72
+      : 0.2
+    : isSingleHub
+      ? 0.4
+      : 0.62;
+  const crestOpacity = ctx.hasFocus ? (cluster.isFocusedCluster ? 0.96 : 0.34) : 0.92;
+  return { showHull, showCrestLabel, isSingleHub, bodyOpacity, crestOpacity };
 }
 
 /** 선택 태그 기준 연결선의 시각적 깊이(0: 전체 조망, 1: 1촌, 2: 2촌, 3: 배경)를 판정해요. */
@@ -1046,10 +1274,17 @@ export function layoutHashtagGraph(
   }
   const clusterHubTag = new Map<number, string>();
   for (const [cid, members] of clusterMembers) {
+    const hasConnectedMember = members.some(
+      (m) => m.links.size > 0 || (m.semanticLinks?.size ?? 0) > 0 || Boolean(m.categoryName),
+    );
+    if (!hasConnectedMember) continue;
     const hub = [...members].sort(
       (a, b) => b.weight - a.weight || b.items.length - a.items.length,
     )[0];
     if (hub) clusterHubTag.set(cid, hub.tag);
+  }
+  if (clusterHubTag.size === 0 && ordered[0]) {
+    clusterHubTag.set(ordered[0].cluster, ordered[0].tag);
   }
 
   const [cx, cy, initAngle] = [width / 2, height / 2, Math.PI * (3 - Math.sqrt(5))];
@@ -1406,7 +1641,7 @@ export function resolveNodeDragUpdate(
   return { isDragging: true, position: next };
 }
 
-/** 사용자가 드래그해 옮긴 노드 좌표를 경계 안으로 보정하고, 연결선 끝점 좌표를 함께 다시 계산해요. */
+/** 사용자가 드래그해 옮긴 노드 좌표를 경계 안으로 보정하고, 변경되지 않은 노드·간선 참조를 보존해요. */
 export function applyNodePositionOverrides(
   nodes: readonly PositionedTagNode[],
   edges: readonly PositionedTagEdge[],
@@ -1416,9 +1651,10 @@ export function applyNodePositionOverrides(
 ): { nodes: PositionedTagNode[]; edges: PositionedTagEdge[] } {
   const overrideKeys = Object.keys(overrides);
   if (overrideKeys.length === 0) {
-    return { nodes: [...nodes], edges: [...edges] };
+    return { nodes: nodes as PositionedTagNode[], edges: edges as PositionedTagEdge[] };
   }
 
+  let anyNodeChanged = false;
   const nextNodes = nodes.map((node) => {
     const custom = overrides[node.tag];
     if (!custom) return node;
@@ -1428,15 +1664,73 @@ export function applyNodePositionOverrides(
       labelWidth: node.labelWidth,
       radius: node.radius,
     });
+    if (clamped.x === node.x && clamped.y === node.y) return node;
+    anyNodeChanged = true;
     return { ...node, x: clamped.x, y: clamped.y };
   });
+
+  if (!anyNodeChanged) {
+    return { nodes: nodes as PositionedTagNode[], edges: edges as PositionedTagEdge[] };
+  }
 
   const nodeMap = new Map(nextNodes.map((n) => [n.tag, n]));
   const nextEdges = edges.map((edge) => {
     const s = nodeMap.get(edge.source);
     const t = nodeMap.get(edge.target);
     if (!s || !t) return edge;
+    if (edge.x1 === s.x && edge.y1 === s.y && edge.x2 === t.x && edge.y2 === t.y) return edge;
     return { ...edge, x1: s.x, y1: s.y, x2: t.x, y2: t.y };
+  });
+
+  return { nodes: nextNodes, edges: nextEdges };
+}
+
+/** 60fps 단일 노드 드래그 중 이동한 1개 노드와 연결 간선만 새 객체로 만들고 나머지 N-1개 참조를 보존해요. */
+export function applySingleNodeOverride(
+  nodes: readonly PositionedTagNode[],
+  edges: readonly PositionedTagEdge[],
+  tag: string,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+): { nodes: PositionedTagNode[]; edges: PositionedTagEdge[] } {
+  let movedNode: PositionedTagNode | null = null;
+  let nodeChanged = false;
+  const nextNodes = nodes.map((node) => {
+    if (node.tag !== tag) return node;
+    const clamped = clampNodePosition(x, y, {
+      worldWidth: width,
+      worldHeight: height,
+      labelWidth: node.labelWidth,
+      radius: node.radius,
+    });
+    if (clamped.x === node.x && clamped.y === node.y) {
+      movedNode = node;
+      return node;
+    }
+    nodeChanged = true;
+    movedNode = { ...node, x: clamped.x, y: clamped.y };
+    return movedNode;
+  });
+
+  if (!nodeChanged || !movedNode) {
+    return { nodes: nodes as PositionedTagNode[], edges: edges as PositionedTagEdge[] };
+  }
+
+  const target: PositionedTagNode = movedNode;
+  const nextEdges = edges.map((edge) => {
+    if (edge.source === tag) {
+      return edge.x1 === target.x && edge.y1 === target.y
+        ? edge
+        : { ...edge, x1: target.x, y1: target.y };
+    }
+    if (edge.target === tag) {
+      return edge.x2 === target.x && edge.y2 === target.y
+        ? edge
+        : { ...edge, x2: target.x, y2: target.y };
+    }
+    return edge;
   });
 
   return { nodes: nextNodes, edges: nextEdges };

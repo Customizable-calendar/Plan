@@ -7,9 +7,11 @@ import {
   CheckIcon,
   CloudUploadIcon,
   GripHorizontalIcon,
+  MinusIcon,
   PartyPopperIcon,
   RefreshCwIcon,
   SparklesIcon,
+  XIcon,
   type LucideIcon,
 } from 'lucide-react-native';
 import * as React from 'react';
@@ -409,14 +411,17 @@ export function StatusPicker({
         return (
           <Pressable
             key={s}
+            accessibilityRole="button"
+            accessibilityState={{ selected: on }}
+            accessibilityLabel={`수행 상태 ${STATUS_LABEL[s]}`}
             onPress={() => onChange?.(s)}
             className={cn(
               'items-center justify-center border',
-              chip ? 'h-8 rounded-full px-3.5' : 'h-9 flex-1 rounded-md',
+              chip ? 'min-h-[40px] rounded-full px-3.5' : 'min-h-[44px] flex-1 rounded-lg',
               !on && 'border-border bg-background',
               on && s === 'done' && 'border-primary bg-primary',
-              on && s === 'partial' && 'border-primary/40 bg-primary-soft',
-              on && s === 'missed' && 'border-secondary/40 bg-secondary-soft',
+              on && s === 'partial' && 'border-primary bg-primary-soft',
+              on && s === 'missed' && 'border-secondary bg-secondary-soft',
               on && s === 'unknown' && 'border-input bg-muted',
             )}
           >
@@ -497,27 +502,64 @@ export function CompletionBar({
   done,
   partial,
   missed,
+  total,
+  unknown = 0,
 }: {
   done: number;
   partial: number;
   missed: number;
+  total?: number;
+  unknown?: number;
 }) {
+  const answered = done + partial + missed + unknown;
+  const effectiveTotal = total !== undefined ? Math.max(total, answered) : answered;
+  const pending = total !== undefined ? Math.max(0, effectiveTotal - answered) : 0;
+  const completionPct =
+    effectiveTotal > 0 ? Math.round(((done + partial * 0.5) / effectiveTotal) * 100) : 0;
+
+  const legendItems: { dotClass: string; label: string }[] = [
+    { dotClass: 'bg-primary', label: `완료 ${done}` },
+    { dotClass: 'bg-primary/45', label: `부분 ${partial}` },
+    { dotClass: 'bg-secondary', label: `못 함 ${missed}` },
+  ];
+  if (unknown > 0) {
+    legendItems.push({ dotClass: 'bg-muted-foreground/60', label: `모름 ${unknown}` });
+  }
+  if (total !== undefined) {
+    legendItems.push({
+      dotClass: 'border border-muted-foreground/60 bg-muted',
+      label: `미확인 ${pending}`,
+    });
+  }
+
   return (
-    <View className="gap-1.5">
+    <View
+      accessible
+      accessibilityLabel={`수행 현황 완료 ${done}개, 부분 ${partial}개, 못 함 ${missed}개${unknown > 0 ? `, 모름 ${unknown}개` : ''}${total !== undefined ? `, 미확인 ${pending}개` : ''}`}
+      className="gap-2 rounded-xl border border-border bg-card px-3.5 py-3"
+    >
+      {total !== undefined ? (
+        <View className="flex-row items-baseline justify-between gap-2">
+          <Text className="text-xs font-semibold text-muted-foreground">오늘 달성 현황</Text>
+          <Text className="text-sm font-bold tabular-nums text-foreground">{completionPct}%</Text>
+        </View>
+      ) : null}
       <View className="h-3 flex-row overflow-hidden rounded-full bg-muted">
-        <View className="bg-primary" style={{ flex: done }} />
-        <View className="bg-primary/40" style={{ flex: partial }} />
-        <View className="bg-secondary/60" style={{ flex: missed }} />
+        {done > 0 ? <View className="bg-primary" style={{ flex: done }} /> : null}
+        {partial > 0 ? <View className="bg-primary/45" style={{ flex: partial }} /> : null}
+        {missed > 0 ? <View className="bg-secondary" style={{ flex: missed }} /> : null}
+        {unknown > 0 ? (
+          <View className="bg-muted-foreground/45" style={{ flex: unknown }} />
+        ) : null}
+        {pending > 0 ? <View className="bg-transparent" style={{ flex: pending }} /> : null}
       </View>
-      <View className="flex-row gap-3">
-        {[
-          ['bg-primary', `완료 ${done}`],
-          ['bg-primary/40', `부분 ${partial}`],
-          ['bg-secondary/60', `못 함 ${missed}`],
-        ].map(([c, l]) => (
-          <View key={l} className="flex-row items-center gap-1">
-            <View className={cn('h-2 w-2 rounded-full', c)} />
-            <Text className="text-xs text-muted-foreground">{l}</Text>
+      <View className="flex-row flex-wrap gap-x-3.5 gap-y-1">
+        {legendItems.map((item) => (
+          <View key={item.label} className="flex-row items-center gap-1.5">
+            <View className={cn('h-2.5 w-2.5 rounded-full', item.dotClass)} />
+            <Text className="text-xs font-medium tabular-nums text-muted-foreground">
+              {item.label}
+            </Text>
           </View>
         ))}
       </View>
@@ -724,6 +766,8 @@ export function TaskCheckRow({
   meta,
   status,
   flat = false,
+  showStatusBadge = false,
+  expanded,
   onToggle,
   onPress,
 }: {
@@ -732,27 +776,53 @@ export function TaskCheckRow({
   status?: Status;
   /** 상자 없이 줄만. 목록 안에서 구분선과 같이 써요 */
   flat?: boolean;
+  /** 수행 확인 화면에서 완료·미확인까지 포함한 4상태 배지를 항상 표시해요 */
+  showStatusBadge?: boolean;
+  expanded?: boolean;
   onToggle?: () => void;
   onPress?: () => void;
 }) {
   const done = status === 'done';
+  const badgeText = status ? STATUS_LABEL[status] : '미확인';
   return (
     <Pressable
       onPress={onPress}
+      accessibilityRole="button"
+      accessibilityState={expanded !== undefined ? { expanded } : undefined}
+      accessibilityLabel={`${title}, 현재 상태 ${badgeText}`}
       className={cn(
-        'flex-row items-center gap-3',
-        flat ? 'min-h-[52px] py-2' : 'rounded-lg border border-border bg-card px-3.5 py-3',
+        'flex-row items-center gap-2',
+        flat ? 'min-h-[56px] py-2' : 'rounded-lg border border-border bg-card px-3.5 py-3',
       )}
     >
       <Pressable
         onPress={onToggle}
-        accessibilityLabel={done ? '완료 취소' : '완료'}
-        className={cn(
-          'h-6 w-6 items-center justify-center rounded-full border-2',
-          done ? 'border-primary bg-primary' : 'border-input bg-background',
-        )}
+        accessibilityRole="checkbox"
+        accessibilityState={{ checked: done }}
+        accessibilityLabel={`${title} ${done ? '완료 취소' : '완료 표시'}`}
+        className="-ml-2 h-11 w-11 items-center justify-center rounded-full"
       >
-        {done ? <Icon as={CheckIcon} size={14} className="text-primary-foreground" /> : null}
+        <View
+          className={cn(
+            'h-6 w-6 items-center justify-center rounded-full border-2',
+            done && 'border-primary bg-primary',
+            status === 'partial' && 'border-primary bg-primary-soft',
+            status === 'missed' && 'border-secondary bg-secondary-soft',
+            status === 'unknown' && 'border-input bg-muted',
+            !status && 'border-input bg-background',
+          )}
+        >
+          {done ? <Icon as={CheckIcon} size={14} className="text-primary-foreground" /> : null}
+          {status === 'partial' ? (
+            <Icon as={MinusIcon} size={14} className="text-primary-soft-foreground" />
+          ) : null}
+          {status === 'missed' ? (
+            <Icon as={XIcon} size={14} className="text-secondary-soft-foreground" />
+          ) : null}
+          {status === 'unknown' ? (
+            <Text className="text-xs font-bold leading-none text-muted-foreground">?</Text>
+          ) : null}
+        </View>
       </Pressable>
       <View className="flex-1 gap-0.5">
         <Text
@@ -765,7 +835,29 @@ export function TaskCheckRow({
         </Text>
         {meta ? <Text className="text-xs text-muted-foreground">{meta}</Text> : null}
       </View>
-      {status && status !== 'done' ? (
+      {showStatusBadge ? (
+        <View
+          className={cn(
+            'min-h-[26px] justify-center rounded-full px-2.5 py-0.5',
+            status === 'done' && 'bg-primary-soft',
+            status === 'partial' && 'border border-primary/40 bg-primary-soft/60',
+            status === 'missed' && 'bg-secondary-soft',
+            status === 'unknown' && 'bg-muted',
+            !status && 'border border-border bg-background',
+          )}
+        >
+          <Text
+            className={cn(
+              'text-xs font-bold',
+              (status === 'done' || status === 'partial') && 'text-primary-soft-foreground',
+              status === 'missed' && 'text-secondary-soft-foreground',
+              (status === 'unknown' || !status) && 'text-muted-foreground',
+            )}
+          >
+            {badgeText}
+          </Text>
+        </View>
+      ) : status && status !== 'done' ? (
         flat ? (
           <Text
             className={cn(
@@ -788,7 +880,7 @@ export function TaskCheckRow({
           >
             <Text
               className={cn(
-                'text-[11px] font-bold',
+                'text-xs font-bold',
                 status === 'partial' && 'text-primary-soft-foreground',
                 status === 'missed' && 'text-secondary-soft-foreground',
                 status === 'unknown' && 'text-muted-foreground',

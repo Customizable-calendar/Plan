@@ -10,7 +10,9 @@ import {
   XIcon,
 } from 'lucide-react-native';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Pressable, ScrollView, View } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, View } from 'react-native';
+
+import { useDataContextVersion } from '@/lib/local-first';
 
 import {
   canNameDocumentClustersWithAi,
@@ -50,6 +52,23 @@ const CLUSTER_ACCENTS = [
  * - 선택적 Tier-2: 팀 AI에 상위 5어 키워드와 대표 제목만 보내 한국어 이름 제안 받기
  */
 export function DocumentClusterView({
+  documents,
+  onOpenDocument,
+}: {
+  documents: readonly Document[];
+  onOpenDocument: (docId: string) => void;
+}) {
+  const dataContextVersion = useDataContextVersion();
+  return (
+    <DocumentClusterViewContent
+      key={dataContextVersion}
+      documents={documents}
+      onOpenDocument={onOpenDocument}
+    />
+  );
+}
+
+function DocumentClusterViewContent({
   documents,
   onOpenDocument,
 }: {
@@ -114,20 +133,19 @@ export function DocumentClusterView({
     return map;
   }, [embeddings]);
 
-  const result = useMemo(
-    () =>
-      clusterDocuments(docInputs, {
-        denseVectors,
-        previousSnapshot: reclusterNonce > 0 ? null : savedSnapshot,
-        forceRecluster: reclusterNonce > 0,
-      }),
-    [denseVectors, docInputs, reclusterNonce, savedSnapshot],
-  );
+  const result = useMemo(() => {
+    if (!snapshotLoaded || docInputs.length === 0) return null;
+    return clusterDocuments(docInputs, {
+      denseVectors,
+      previousSnapshot: reclusterNonce > 0 ? null : savedSnapshot,
+      forceRecluster: reclusterNonce > 0,
+    });
+  }, [denseVectors, docInputs, reclusterNonce, savedSnapshot, snapshotLoaded]);
 
   useEffect(() => {
-    if (!snapshotLoaded || docInputs.length === 0) return;
+    if (!snapshotLoaded || !result || docInputs.length === 0) return;
     void saveDocumentClusterSnapshot(result.snapshot);
-  }, [docInputs.length, result.snapshot, snapshotLoaded]);
+  }, [docInputs.length, result, snapshotLoaded]);
 
   const handleFullRecluster = useCallback(() => {
     setAiSuggestions(null);
@@ -139,7 +157,7 @@ export function DocumentClusterView({
   }, []);
 
   const handleRequestAiNames = useCallback(async () => {
-    if (aiNaming || result.clusters.length === 0) return;
+    if (aiNaming || !result || result.clusters.length === 0) return;
     setAiNaming(true);
     setAiNotice(null);
     try {
@@ -157,10 +175,10 @@ export function DocumentClusterView({
     } finally {
       setAiNaming(false);
     }
-  }, [aiNaming, result.clusters]);
+  }, [aiNaming, result]);
 
   const handleApplyAiNames = useCallback(() => {
-    if (!aiSuggestions) return;
+    if (!aiSuggestions || !result) return;
     const mergedLabels = {
       ...result.snapshot.customLabels,
       ...aiSuggestions,
@@ -178,20 +196,24 @@ export function DocumentClusterView({
     setAiSuggestions(null);
     setAiNotice({ text: '추천된 군집 이름을 반영했어요.', tone: 'ok' });
     void saveDocumentClusterSnapshot(nextSnapshot);
-  }, [aiSuggestions, result.snapshot]);
+  }, [aiSuggestions, result]);
 
   const activeCluster =
-    selectedClusterId && result.clusters.some((c) => c.id === selectedClusterId)
+    selectedClusterId && result?.clusters.some((c) => c.id === selectedClusterId)
       ? selectedClusterId
       : undefined;
 
-  const visibleClusters = useMemo(
-    () =>
-      activeCluster
-        ? result.clusters.filter((c) => c.id === activeCluster)
-        : result.clusters,
-    [activeCluster, result.clusters],
+  const clusterIndexById = useMemo(
+    () => new Map((result?.clusters ?? []).map((c, idx) => [c.id, idx])),
+    [result],
   );
+
+  const visibleClusters = useMemo(() => {
+    if (!result) return [];
+    return activeCluster
+      ? result.clusters.filter((c) => c.id === activeCluster)
+      : result.clusters;
+  }, [activeCluster, result]);
 
   if (documents.length === 0) {
     return (
@@ -211,6 +233,26 @@ export function DocumentClusterView({
     );
   }
 
+  if (!snapshotLoaded || !result) {
+    return (
+      <View
+        accessibilityRole="progressbar"
+        accessibilityLabel="문서 주제 묶음을 불러오는 중이에요"
+        className="items-center gap-3 rounded-xl border border-border bg-card px-5 py-8"
+      >
+        <ActivityIndicator size="small" />
+        <View className="items-center gap-1">
+          <Text className="text-center text-sm font-semibold text-foreground">
+            문서 주제 묶음을 준비하고 있어요
+          </Text>
+          <Text className="text-center text-xs text-muted-foreground">
+            저장된 군집 기록을 확인한 뒤 비슷한 주제의 세션 글을 묶어 보여 드려요.
+          </Text>
+        </View>
+      </View>
+    );
+  }
+
   const engineLabel =
     result.mode === 'dual_view_rrf'
       ? '이중뷰 분석 (BM25, 로컬 모델)'
@@ -222,39 +264,28 @@ export function DocumentClusterView({
     <View className="gap-4">
       <View className="gap-2.5 rounded-xl border border-border bg-card p-3.5">
         <View className="flex-row flex-wrap items-center justify-between gap-2">
-          <View className="flex-row flex-wrap items-center gap-1.5">
-            <View className="rounded-full bg-primary-soft px-2.5 py-1">
-              <Text className="text-[11px] font-bold text-primary-soft-foreground">
-                {engineLabel}
-              </Text>
-            </View>
-            <View className="rounded-full bg-muted px-2.5 py-1">
-              <Text className="text-[11px] font-semibold text-foreground">
-                주제 묶음 {result.clusters.length}개
-              </Text>
-            </View>
-            <View className="rounded-full bg-muted px-2.5 py-1">
-              <Text className="text-[11px] font-semibold text-muted-foreground">
-                전체 문서 {documents.length}건
-              </Text>
-            </View>
-            {result.incrementalAddedCount > 0 ? (
-              <View className="rounded-full bg-muted px-2.5 py-1">
-                <Text className="text-[11px] font-semibold text-primary">
-                  신규 {result.incrementalAddedCount}건 고정 배정
-                </Text>
-              </View>
-            ) : null}
+          <View className="rounded-full bg-primary-soft px-2.5 py-1">
+            <Text className="text-xs font-bold text-primary-soft-foreground">{engineLabel}</Text>
           </View>
+          <Text className="text-xs font-semibold text-muted-foreground">
+            주제 묶음 {result.clusters.length}개, 전체 문서 {documents.length}건
+            {result.incrementalAddedCount > 0 ? `, 신규 ${result.incrementalAddedCount}건 고정` : ''}
+          </Text>
         </View>
 
-        <Text className="text-xs leading-4 text-muted-foreground">
+        <Text className="text-xs leading-5 text-muted-foreground">
           해시태그 없이 제목과 본문 전체를 분석해 비슷한 주제의 세션 글을 자동으로 묶어요. 기존
           문서는 고정 유지되고, 필요할 때 전체 다시 묶기를 실행할 수 있어요.
         </Text>
 
         <View className="flex-row flex-wrap items-center gap-2">
-          <Button variant="outline" size="sm" onPress={handleFullRecluster}>
+          <Button
+            variant="outline"
+            size="sm"
+            hitSlop={4}
+            className="min-h-[40px]"
+            onPress={handleFullRecluster}
+          >
             <View className="flex-row items-center gap-1.5">
               <Icon as={RefreshCwIcon} size={13} className="text-foreground" />
               <Text>전체 다시 묶기</Text>
@@ -264,6 +295,8 @@ export function DocumentClusterView({
             <Button
               variant="outline"
               size="sm"
+              hitSlop={4}
+              className="min-h-[40px]"
               disabled={aiNaming}
               onPress={() => void handleRequestAiNames()}
             >
@@ -301,7 +334,7 @@ export function DocumentClusterView({
               <Icon as={SparklesIcon} size={14} className="text-ai" />
               <Text className="text-xs font-bold text-foreground">AI 주제 이름 제안</Text>
             </View>
-            <Text className="text-[11px] text-muted-foreground">
+            <Text className="text-xs text-muted-foreground">
               확인 후 적용해야 저장돼요
             </Text>
           </View>
@@ -346,16 +379,17 @@ export function DocumentClusterView({
           <Pressable
             accessibilityRole="button"
             accessibilityState={{ selected: activeCluster === undefined }}
+            hitSlop={4}
             onPress={() => setSelectedClusterId(undefined)}
-            className={`rounded-full border px-3 py-1.5 ${
+            className={`min-h-[38px] items-center justify-center rounded-full border px-3.5 ${
               activeCluster === undefined
                 ? 'border-foreground bg-foreground'
-                : 'border-border bg-muted'
+                : 'border-border bg-card'
             }`}
           >
             <Text
               className={`text-xs font-semibold ${
-                activeCluster === undefined ? 'text-background' : 'text-muted-foreground'
+                activeCluster === undefined ? 'text-background' : 'text-foreground'
               }`}
             >
               전체 묶음 ({result.clusters.length})
@@ -369,15 +403,16 @@ export function DocumentClusterView({
                 key={cluster.id}
                 accessibilityRole="button"
                 accessibilityState={{ selected: isActive }}
+                hitSlop={4}
                 onPress={() => setSelectedClusterId(isActive ? undefined : cluster.id)}
-                className={`flex-row items-center gap-1.5 rounded-full border px-3 py-1.5 ${
-                  isActive ? `${accent.soft} ${accent.border}` : 'border-border bg-muted'
+                className={`min-h-[38px] flex-row items-center gap-1.5 rounded-full border px-3.5 ${
+                  isActive ? `${accent.soft} ${accent.border}` : 'border-border bg-card'
                 }`}
               >
                 <View className={`h-2 w-2 rounded-full ${accent.dot}`} />
                 <Text
                   className={`text-xs font-semibold ${
-                    isActive ? accent.text : 'text-muted-foreground'
+                    isActive ? accent.text : 'text-foreground'
                   }`}
                 >
                   {cluster.label} ({cluster.docIds.length})
@@ -395,7 +430,7 @@ export function DocumentClusterView({
             <ClusterGroupCard
               key={cluster.id}
               cluster={cluster}
-              accentIndex={idx}
+              accentIndex={clusterIndexById.get(cluster.id) ?? idx}
               docById={docById}
               onOpenDocument={onOpenDocument}
             />
@@ -422,8 +457,8 @@ export function DocumentClusterView({
                     onPress={() => onOpenDocument(doc.id)}
                     className="flex-row items-center gap-3 py-3 active:bg-muted/60"
                   >
-                    <View className="h-8 w-8 items-center justify-center rounded-lg bg-muted">
-                      <Icon as={FileTextIcon} size={15} className="text-muted-foreground" />
+                    <View className="h-8 w-8 items-center justify-center rounded-lg bg-idea-soft">
+                      <Icon as={FileTextIcon} size={15} className="text-idea" />
                     </View>
                     <View className="flex-1 gap-0.5">
                       <Text className="text-sm font-semibold text-foreground" numberOfLines={1}>
@@ -433,7 +468,12 @@ export function DocumentClusterView({
                         {sub}, {dayKey(doc.updatedAt)}
                       </Text>
                     </View>
-                    <Icon as={ChevronRightIcon} size={15} className="text-muted-foreground" />
+                    <View className="flex-row items-center gap-1.5">
+                      <View className="rounded-full bg-idea-soft px-2 py-0.5">
+                        <Text className="text-xs font-bold text-idea">세션 문서</Text>
+                      </View>
+                      <Icon as={ChevronRightIcon} size={15} className="text-muted-foreground" />
+                    </View>
                   </Pressable>
                 </View>
               );
@@ -476,8 +516,11 @@ function ClusterGroupCard({
       {cluster.keywords.length > 0 ? (
         <View className="flex-row flex-wrap gap-1.5">
           {cluster.keywords.map((kw) => (
-            <View key={kw} className="rounded-full bg-muted px-2.5 py-0.5">
-              <Text className="text-[11px] font-medium text-muted-foreground">{kw}</Text>
+            <View
+              key={kw}
+              className="rounded-full border border-border/70 bg-muted/70 px-2.5 py-1"
+            >
+              <Text className="text-xs font-medium text-foreground">{kw}</Text>
             </View>
           ))}
         </View>
@@ -510,9 +553,7 @@ function ClusterGroupCard({
                     </Text>
                     {isMedoid ? (
                       <View className="rounded-full bg-primary-soft px-2 py-0.5">
-                        <Text className="text-[10px] font-bold text-primary-soft-foreground">
-                          대표
-                        </Text>
+                        <Text className="text-xs font-bold text-primary-soft-foreground">대표</Text>
                       </View>
                     ) : null}
                   </View>
@@ -520,7 +561,12 @@ function ClusterGroupCard({
                     {sub}, {dayKey(doc.updatedAt)}
                   </Text>
                 </View>
-                <Icon as={ChevronRightIcon} size={15} className="text-muted-foreground" />
+                <View className="flex-row items-center gap-1.5">
+                  <View className="rounded-full bg-idea-soft px-2 py-0.5">
+                    <Text className="text-xs font-bold text-idea">세션 문서</Text>
+                  </View>
+                  <Icon as={ChevronRightIcon} size={15} className="text-muted-foreground" />
+                </View>
               </Pressable>
             </View>
           );

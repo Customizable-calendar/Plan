@@ -12,6 +12,8 @@ import { fromFixture, sourceFor } from '@/lib/data-source';
 import { isDevDummyMode, onDevDummyModeChange } from '@/lib/dev-mode';
 import { currentUserId, localFirstTable, onAccountChange } from '@/lib/local-first';
 
+import { removeExecutionRecordsByCardIds } from './model';
+
 export const isExecutionRemote = sourceFor('execution') === 'supabase';
 
 const recordTable = localFirstTable<ExecutionRecord>({
@@ -157,9 +159,11 @@ export async function listExecutionRecords(options?: {
     return next;
   })();
   loadPromise = run;
-  const result = await run;
-  if (loadPromise === run) loadPromise = undefined;
-  return result;
+  try {
+    return await run;
+  } finally {
+    if (loadPromise === run) loadPromise = undefined;
+  }
 }
 
 /** 수행 확인 기록을 저장하고 캘린더/수행 확인 구독자 전체에 즉시 반영해요. */
@@ -232,6 +236,48 @@ export async function saveExecutionRecords(records: ExecutionRecord[]): Promise<
   notifyAll();
 }
 
+/** 선택 해제된 카드의 수행 기록을 로컬·원격 저장소에서 삭제하고 구독자 전체에 즉시 반영해요. */
+export async function removeExecutionRecords(cardIds: readonly string[]): Promise<void> {
+  const uniqueIds = [...new Set(cardIds.filter(Boolean))];
+  if (uniqueIds.length === 0) return;
+
+  const owner = await resolveOwner();
+  const testMode = isDevDummyMode();
+
+  if (testMode) {
+    const previous = await listExecutionRecords();
+    recordsState = await fromFixture(removeExecutionRecordsByCardIds(previous, uniqueIds));
+    loaded = true;
+    loadedOwner = owner;
+    loadedInTestMode = true;
+    notifyAll();
+    return;
+  }
+
+  if (isExecutionRemote) {
+    const existing = await recordTable.list();
+    const removeSet = new Set(uniqueIds);
+    const idsToRemove = existing.filter((r) => removeSet.has(r.cardId)).map((r) => r.id);
+    if (idsToRemove.length > 0) {
+      await recordTable.remove(idsToRemove);
+    }
+    recordsState = removeExecutionRecordsByCardIds(recordsState, uniqueIds);
+    loaded = true;
+    loadedOwner = owner;
+    loadedInTestMode = false;
+    notifyAll();
+    return;
+  }
+
+  const previous = await listExecutionRecords();
+  recordsState = await fromFixture(removeExecutionRecordsByCardIds(previous, uniqueIds));
+  loaded = true;
+  loadedOwner = owner;
+  loadedInTestMode = false;
+  await persistLocalRecords(owner, recordsState);
+  notifyAll();
+}
+
 /** 캘린더 목록의 원형 체크 토글을 `exec_records`와 양방향 동기화해요. */
 export async function recordQuickTaskDone(cardId: string, done: boolean): Promise<void> {
   const existing = recordsState.find((r) => r.cardId === cardId);
@@ -247,17 +293,23 @@ export async function recordQuickTaskDone(cardId: string, done: boolean): Promis
   ]);
 }
 
+function subscribeExecutionRecords(notify: () => void): () => void {
+  storeListeners.add(notify);
+  return () => {
+    storeListeners.delete(notify);
+  };
+}
+
+function getExecutionRecordsSnapshot(): readonly ExecutionRecord[] {
+  return recordsState;
+}
+
 /** 캘린더와 시간 잡기 시트가 수행 기록 변화를 실시간 구독하도록 제공해요. */
 export function useExecutionRecords(): readonly ExecutionRecord[] {
   const snapshot = useSyncExternalStore(
-    (notify) => {
-      storeListeners.add(notify);
-      return () => {
-        storeListeners.delete(notify);
-      };
-    },
-    () => recordsState,
-    () => recordsState,
+    subscribeExecutionRecords,
+    getExecutionRecordsSnapshot,
+    getExecutionRecordsSnapshot,
   );
 
   useEffect(() => {

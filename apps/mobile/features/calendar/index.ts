@@ -73,12 +73,17 @@ export {
   isExecutionRemote,
   listExecutionRecords,
   onExecutionAccountChange,
+  removeExecutionRecords,
   saveExecutionRecords,
   useExecutionRecords,
 } from './executionStore';
 export {
   dayKey,
+  diffExecutionRecordDrafts,
+  type ExecutionDraftDiff,
   filterExecutionTasksForDay,
+  formatKoreanDayHeader,
+  removeExecutionRecordsByCardIds,
   shiftDay,
   splitTitleAndTags,
   suggestSlotsAcrossDays,

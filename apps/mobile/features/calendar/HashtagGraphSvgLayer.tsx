@@ -8,6 +8,7 @@ import {
   buildCurvedEdgePath,
   buildSvgArcPath,
   computeDomainArcBreakdown,
+  type GraphZoomTier,
   type OrganicClusterHull,
   type PositionedTagEdge,
   type PositionedTagNode,
@@ -17,11 +18,13 @@ export type SvgClusterHullEntry = {
   id: number;
   label: string;
   count: number;
+  isSingleHub?: boolean;
   hull: OrganicClusterHull;
 };
 
 export type SvgVisibleEdge = PositionedTagEdge & {
   isDragEdge: boolean;
+  isMacroBridge?: boolean;
 };
 
 export type SvgOrbitRings = {
@@ -35,6 +38,7 @@ export type HashtagGraphSvgLayerProps = {
   worldWidth: number;
   worldHeight: number;
   mode: 'map' | 'orbit';
+  zoomTier?: GraphZoomTier;
   orbitRings?: SvgOrbitRings;
   clusterHulls: readonly SvgClusterHullEntry[];
   edges: readonly SvgVisibleEdge[];
@@ -57,6 +61,7 @@ export const HashtagGraphSvgLayer = memo(function HashtagGraphSvgLayer({
   worldWidth,
   worldHeight,
   mode,
+  zoomTier = 'balanced',
   orbitRings,
   clusterHulls,
   edges,
@@ -68,7 +73,7 @@ export const HashtagGraphSvgLayer = memo(function HashtagGraphSvgLayer({
   dragNeighbors,
   matchedTags,
 }: HashtagGraphSvgLayerProps) {
-  const { colors } = useThemeColors();
+  const { colors, dark } = useThemeColors();
 
   const clusterPalette = useMemo(
     () => [
@@ -171,9 +176,9 @@ export const HashtagGraphSvgLayer = memo(function HashtagGraphSvgLayer({
             cy={orbitRings.cy}
             r={orbitRings.r1}
             fill={colors.primarySoft}
-            fillOpacity={0.18}
+            fillOpacity={dark ? 0.24 : 0.18}
             stroke={colors.primary}
-            strokeOpacity={0.34}
+            strokeOpacity={dark ? 0.5 : 0.34}
             strokeWidth={1.25}
             strokeDasharray="4.5 4"
           />
@@ -199,17 +204,43 @@ export const HashtagGraphSvgLayer = memo(function HashtagGraphSvgLayer({
             if (!entry.hull.path) return null;
             const tone = clusterPalette[entry.id % clusterPalette.length];
             const isFocusedGroup = focusedCluster === entry.id;
-            const auraOpacity = hasFocus ? (isFocusedGroup ? 0.42 : 0.1) : 0.34;
-            const bodyOpacity = hasFocus ? (isFocusedGroup ? 0.78 : 0.24) : 0.68;
-            const strokeOpacity = hasFocus ? (isFocusedGroup ? 0.42 : 0.12) : 0.28;
+            const auraOpacity = entry.isSingleHub
+              ? dark
+                ? 0.2
+                : 0.26
+              : hasFocus
+                ? isFocusedGroup
+                  ? 0.38
+                  : 0.09
+                : dark
+                  ? 0.24
+                  : 0.34;
+            const bodyOpacity = entry.isSingleHub
+              ? dark
+                ? 0.28
+                : 0.42
+              : hasFocus
+                ? isFocusedGroup
+                  ? 0.72
+                  : 0.2
+                : dark
+                  ? 0.42
+                  : 0.62;
+            const strokeOpacity = entry.isSingleHub
+              ? dark
+                ? 0.42
+                : 0.34
+              : hasFocus
+                ? isFocusedGroup
+                  ? 0.48
+                  : 0.12
+                : dark
+                  ? 0.42
+                  : 0.3;
             return (
               <G key={`hull-${entry.id}`}>
                 {entry.hull.auraPath ? (
-                  <Path
-                    d={entry.hull.auraPath}
-                    fill={tone.soft}
-                    fillOpacity={auraOpacity}
-                  />
+                  <Path d={entry.hull.auraPath} fill={tone.soft} fillOpacity={auraOpacity} />
                 ) : null}
                 <Path
                   d={entry.hull.path}
@@ -217,7 +248,8 @@ export const HashtagGraphSvgLayer = memo(function HashtagGraphSvgLayer({
                   fillOpacity={bodyOpacity}
                   stroke={tone.accent}
                   strokeOpacity={strokeOpacity}
-                  strokeWidth={1.15}
+                  strokeWidth={entry.isSingleHub ? 1.35 : 1.15}
+                  strokeDasharray={entry.isSingleHub ? '4.5 4' : undefined}
                 />
               </G>
             );
@@ -242,14 +274,20 @@ export const HashtagGraphSvgLayer = memo(function HashtagGraphSvgLayer({
           });
           if (!d) return null;
 
+          const isMacroOverview = mode === 'map' && !hasFocus && zoomTier === 'macro';
+
           const strokeW =
             edge.focusDepth === 1 || edge.isDragEdge
               ? 2.2 + Math.min(1.8, edge.weight * 0.42)
-              : edge.focusDepth === 2
-                ? 1.5
-                : edge.sameCluster
-                  ? 1.45
-                  : 1.15;
+              : isMacroOverview
+                ? edge.sameCluster
+                  ? 2.1 + Math.min(1.2, edge.weight * 0.3)
+                  : 1.9 + Math.min(1.4, edge.weight * 0.32)
+                : edge.focusDepth === 2
+                  ? 1.5
+                  : edge.sameCluster
+                    ? 1.45
+                    : 1.15;
 
           const opacity = draggingTag
             ? edge.isDragEdge
@@ -265,11 +303,28 @@ export const HashtagGraphSvgLayer = memo(function HashtagGraphSvgLayer({
                   ? 0.56
                   : hasFocus
                     ? 0.16
-                    : isSemantic
-                      ? 0.52
-                      : edge.sameCluster
-                        ? 0.42
-                        : 0.26;
+                    : isMacroOverview
+                      ? isSemantic
+                        ? dark
+                          ? 0.62
+                          : 0.56
+                        : edge.sameCluster
+                          ? dark
+                            ? 0.66
+                            : 0.56
+                          : dark
+                            ? 0.58
+                            : 0.48
+                      : isSemantic
+                        ? 0.52
+                        : edge.sameCluster
+                          ? 0.42
+                          : 0.26;
+
+          const sourceAccent =
+            sourceCluster !== undefined
+              ? clusterPalette[sourceCluster % clusterPalette.length].accent
+              : colors.primary;
 
           const strokeColor = isSemantic
             ? colors.ai
@@ -277,14 +332,16 @@ export const HashtagGraphSvgLayer = memo(function HashtagGraphSvgLayer({
               ? mode === 'orbit'
                 ? colors.primary
                 : activeAccent
-              : !edge.sameCluster && !hasFocus
-                ? colors.primary
-                : colors.mutedForeground;
+              : isMacroOverview && edge.sameCluster
+                ? sourceAccent
+                : !edge.sameCluster && !hasFocus
+                  ? colors.primary
+                  : colors.mutedForeground;
 
           const showUnderlayGlow =
             edge.isDragEdge ||
             edge.focusDepth === 1 ||
-            (!hasFocus && !edge.sameCluster && mode === 'map');
+            (!hasFocus && (isMacroOverview || !edge.sameCluster) && mode === 'map');
 
           return (
             <G key={edge.key}>
@@ -293,8 +350,16 @@ export const HashtagGraphSvgLayer = memo(function HashtagGraphSvgLayer({
                   d={d}
                   fill="none"
                   stroke={strokeColor}
-                  strokeWidth={strokeW + 5}
-                  strokeOpacity={edge.focusDepth === 1 || edge.isDragEdge ? 0.15 : 0.08}
+                  strokeWidth={strokeW + (isMacroOverview ? 6 : 5)}
+                  strokeOpacity={
+                    edge.focusDepth === 1 || edge.isDragEdge
+                      ? 0.16
+                      : isMacroOverview
+                        ? dark
+                          ? 0.14
+                          : 0.09
+                        : 0.08
+                  }
                   strokeLinecap="round"
                 />
               ) : null}
@@ -304,7 +369,9 @@ export const HashtagGraphSvgLayer = memo(function HashtagGraphSvgLayer({
                 stroke={strokeColor}
                 strokeWidth={strokeW}
                 strokeOpacity={opacity}
-                strokeDasharray={isSemantic ? '4.5 3.5' : undefined}
+                strokeDasharray={
+                  isSemantic ? (isMacroOverview ? '6 4.5' : '4.5 3.5') : undefined
+                }
                 strokeLinecap="round"
               />
             </G>
@@ -382,10 +449,10 @@ export const HashtagGraphSvgLayer = memo(function HashtagGraphSvgLayer({
                     cy={node.y}
                     r={crossHaloR}
                     fill={colors.primarySoft}
-                    fillOpacity={0.32}
+                    fillOpacity={dark ? 0.42 : 0.32}
                     stroke={colors.primary}
                     strokeWidth={1.25}
-                    strokeOpacity={0.46}
+                    strokeOpacity={dark ? 0.62 : 0.46}
                   />
                   <Path
                     d={`M ${node.x} ${notchY - 3.6} L ${node.x + 3.6} ${notchY} L ${node.x} ${notchY + 3.6} L ${node.x - 3.6} ${notchY} Z`}
