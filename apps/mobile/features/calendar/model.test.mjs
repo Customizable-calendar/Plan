@@ -30,6 +30,9 @@ import {
   computeSemanticLinks,
   cosineSimilarity,
   createHybridTagSimilarity,
+  lruMapGet,
+  lruMapSet,
+  MAX_EMBEDDING_CACHE_ENTRIES,
   parseSafetensorsHeader,
   poolQuantizedRows,
   suggestLocalTagCategories,
@@ -47,25 +50,31 @@ import {
 } from './executionIntelligence.ts';
 import {
   applyNodePositionOverrides,
+  applySingleNodeOverride,
   buildCurvedEdgePath,
   buildHashtagEdges,
   buildHashtagGraph,
   buildOrganicClusterHullPath,
   buildSvgArcPath,
   centerCameraOnNode,
+  clampCameraWithSafeInsets,
   clampGraphCamera,
   computeCompactGraphWorldSize,
   computeDomainArcBreakdown,
   computeHopDistances,
+  computeInverseLabelScale,
   computeNodeDisplayTiers,
+  computeOverviewCamera,
   extractHashtags,
   layoutEgoOrbit,
   layoutHashtagGraph,
   NODE_DRAG_SLOP,
+  resolveClusterHullVisibility,
   resolveEdgeFocusDepth,
   resolveGraphZoomTier,
   resolveNodeDragUpdate,
   selectVisibleTagNodes,
+  shouldShowGraphEdge,
   toCenterOriginTranslate,
   zoomGraphCameraAtPoint,
 } from './hashtags.ts';
@@ -74,8 +83,10 @@ import {
   computeMonthCellAnchor,
   computeQuickMenuLayout,
   dayKey,
+  diffExecutionRecordDrafts,
   eventsOnDay,
   filterExecutionTasksForDay,
+  formatKoreanDayHeader,
   formatTimeRangeLabel,
   groupEventsByDay,
   hasEventOverlap,
@@ -83,6 +94,7 @@ import {
   MAX_EVENT_TITLE_LENGTH,
   overlaps,
   parseEventFormDefaults,
+  removeExecutionRecordsByCardIds,
   resetSheetTargetForTaskSelection,
   resolveEndDurationMinutes,
   shiftDay,
@@ -2819,4 +2831,216 @@ test('Daylight Organic Orbit Atlas 기하 유틸(Dual-Arc 도넛, 유기적 Catm
   assert.equal(isolatedOrbit.edges.length, 0);
   assert.equal(isolatedOrbit.ring1Count, 0);
   assert.equal(isolatedOrbit.ring2Count, 0);
+});
+
+test('shouldShowGraphEdge와 resolveClusterHullVisibility는 매크로 별자리 간선과 단일 허브 오라를 노출해요', () => {
+  const intraBackbone = { backbone: true, sameCluster: true, kind: 'cooccurrence' };
+  const intraSecondary = { backbone: false, sameCluster: true, kind: 'cooccurrence' };
+  const crossCluster = { backbone: false, sameCluster: false, kind: 'semantic' };
+
+  // 매크로 전체 조망: 척추선과 군집 간 브리지 선은 보이고, 군집 내부 보조선은 숨겨 깔끔함을 유지해요.
+  assert.equal(
+    shouldShowGraphEdge(intraBackbone, {
+      lens: 'map',
+      zoomTier: 'macro',
+      hasFocus: false,
+      focusDepth: 0,
+      isDragEdge: false,
+    }),
+    true,
+  );
+  assert.equal(
+    shouldShowGraphEdge(crossCluster, {
+      lens: 'map',
+      zoomTier: 'macro',
+      hasFocus: false,
+      focusDepth: 0,
+      isDragEdge: false,
+    }),
+    true,
+  );
+  assert.equal(
+    shouldShowGraphEdge(intraSecondary, {
+      lens: 'map',
+      zoomTier: 'macro',
+      hasFocus: false,
+      focusDepth: 0,
+      isDragEdge: false,
+    }),
+    false,
+  );
+  // 드래그 중인 간선과 1촌 포커스 간선, 오빗 렌즈 간선은 줌 단계와 무관하게 항상 표시해요.
+  assert.equal(
+    shouldShowGraphEdge(intraSecondary, {
+      lens: 'map',
+      zoomTier: 'macro',
+      hasFocus: true,
+      focusDepth: 3,
+      isDragEdge: true,
+    }),
+    true,
+  );
+  assert.equal(
+    shouldShowGraphEdge(intraSecondary, {
+      lens: 'orbit',
+      zoomTier: 'macro',
+      hasFocus: true,
+      focusDepth: 3,
+      isDragEdge: false,
+    }),
+    true,
+  );
+
+  // 군집 윤곽: 오빗 렌즈에서는 숨기고, 맵 매크로에서 멤버가 1개만 보이는 다중 태그 군집은 단일 허브 오라로 표시해요.
+  const orbitVis = resolveClusterHullVisibility(
+    { memberCount: 3, totalClusterCount: 5, hasCategoryName: true, isFocusedCluster: true },
+    { lens: 'orbit', zoomTier: 'balanced', hasFocus: true },
+  );
+  assert.equal(orbitVis.showHull, false);
+  const singleHubVis = resolveClusterHullVisibility(
+    { memberCount: 1, totalClusterCount: 4, hasCategoryName: true, isFocusedCluster: false },
+    { lens: 'map', zoomTier: 'macro', hasFocus: false },
+  );
+  assert.equal(singleHubVis.showHull, true);
+  assert.equal(singleHubVis.isSingleHub, true);
+  assert.equal(singleHubVis.showCrestLabel, true);
+  assert(singleHubVis.bodyOpacity > 0 && singleHubVis.bodyOpacity < 0.6);
+});
+
+test('computeOverviewCamera와 clampCameraWithSafeInsets는 상단 HUD와 하단 줌 독 안전 여백을 보존해요', () => {
+  const safeInsets = { top: 64, bottom: 68, left: 12, right: 12 };
+  const cam = computeOverviewCamera(960, 680, 390, 480, safeInsets);
+  assert(Number.isFinite(cam.tx) && Number.isFinite(cam.ty) && Number.isFinite(cam.scale));
+  assert(cam.scale >= 0.35 && cam.scale <= 1);
+  // 변환된 월드 상단·하단이 안전 여백 안쪽에 위치해 HUD와 하단 줌 독에 가리지 않아요.
+  const worldTop = cam.ty;
+  const worldBottom = cam.ty + 680 * cam.scale;
+  assert(worldTop >= safeInsets.top - 0.5, `worldTop=${worldTop} infringed top inset`);
+  assert(
+    worldBottom <= 480 - safeInsets.bottom + 0.5,
+    `worldBottom=${worldBottom} infringed bottom inset`,
+  );
+
+  // 확대 후 경계 클램핑도 상단·하단 안전 여백까지 끌어올릴 수 있어 최하단 노드가 독에 가리지 않아요.
+  const zoomed = clampCameraWithSafeInsets(200, -5000, 1.2, 960, 680, 390, 480, safeInsets);
+  assert.equal(zoomed.tx, safeInsets.left);
+  assert.equal(zoomed.ty, 480 - safeInsets.bottom - 680 * 1.2);
+
+  // 비정상 뷰포트 크기에도 NaN 없이 안전 폴백을 돌려줘요.
+  assert.deepEqual(computeOverviewCamera(960, 680, 0, 0, safeInsets), { tx: 0, ty: 0, scale: 1 });
+});
+
+test('computeInverseLabelScale은 카메라 배율에 반비례하되 최소·최대 한계 안으로 안전하게 제한해요', () => {
+  assert.equal(computeInverseLabelScale(1), 1);
+  assert(Math.abs(computeInverseLabelScale(0.5) - 2) < 1e-9);
+  assert.equal(computeInverseLabelScale(0.2), 2.86);
+  assert.equal(computeInverseLabelScale(3.0), 0.74);
+  assert.equal(computeInverseLabelScale(0), 1);
+  assert.equal(computeInverseLabelScale(Number.NaN), 1);
+});
+
+test('applySingleNodeOverride와 applyNodePositionOverrides는 움직이지 않은 노드와 간선의 참조를 유지해요', () => {
+  const items = [
+    { id: 'a1', title: '일정 1', kind: 'event', tags: ['#개발', '#캘린더'] },
+    { id: 'a2', title: '일정 2', kind: 'event', tags: ['#캘린더', '#디자인'] },
+    { id: 'a3', title: '일정 3', kind: 'event', tags: ['#운동', '#러닝'] },
+  ];
+  const graph = buildHashtagGraph(items);
+  const layout = layoutHashtagGraph(graph, { width: 800, height: 600 });
+  const target = layout.nodes.find((n) => n.tag === '#개발');
+  assert(target, 'target node #개발 missing');
+
+  // 1) 빈 오버라이드는 노드·간선 배열 참조 자체를 그대로 반환해요.
+  const noop = applyNodePositionOverrides(layout.nodes, layout.edges, {}, 800, 600);
+  assert.equal(noop.nodes, layout.nodes);
+  assert.equal(noop.edges, layout.edges);
+
+  // 2) 단일 노드 드래그 시 이동한 1개 노드와 연결 간선만 새 객체로 만들고, 무관한 노드·간선은 strict === 참조를 유지해요.
+  const moved = applySingleNodeOverride(
+    layout.nodes,
+    layout.edges,
+    '#개발',
+    target.x + 42,
+    target.y + 18,
+    800,
+    600,
+  );
+  const movedTarget = moved.nodes.find((n) => n.tag === '#개발');
+  assert(movedTarget && movedTarget !== target);
+  for (const orig of layout.nodes) {
+    if (orig.tag === '#개발') continue;
+    const after = moved.nodes.find((n) => n.tag === orig.tag);
+    assert.equal(after, orig, `untouched node ${orig.tag} reference should stay identical`);
+  }
+  const unrelatedOrigEdge = layout.edges.find(
+    (e) => e.source !== '#개발' && e.target !== '#개발',
+  );
+  if (unrelatedOrigEdge) {
+    const unrelatedAfterEdge = moved.edges.find(
+      (e) => e.source === unrelatedOrigEdge.source && e.target === unrelatedOrigEdge.target,
+    );
+    assert.equal(unrelatedAfterEdge, unrelatedOrigEdge);
+  }
+});
+
+test('lruMapGet과 lruMapSet은 최대 캐시 용량을 지키고 최근 조회 항목을 보존해요', () => {
+  assert.equal(MAX_EMBEDDING_CACHE_ENTRIES, 256);
+  const cache = new Map();
+  lruMapSet(cache, 'a', 1, 3);
+  lruMapSet(cache, 'b', 2, 3);
+  lruMapSet(cache, 'c', 3, 3);
+  // 'a'를 다시 조회해 MRU로 승격시키면 다음 삽입 시 가장 오래된 'b'가 축출돼요.
+  assert.equal(lruMapGet(cache, 'a'), 1);
+  lruMapSet(cache, 'd', 4, 3);
+  assert.equal(cache.size, 3);
+  assert.equal(cache.has('b'), false);
+  assert.deepEqual([...cache.keys()], ['c', 'a', 'd']);
+});
+
+test('diffExecutionRecordDrafts와 removeExecutionRecordsByCardIds는 마지막 완료 항목 체크 해제 삭제를 정확히 추적해요', () => {
+  const initial = {
+    c1: { id: 'exec-c1', cardId: 'c1', result: 'done', recordedAt: '2026-12-29T09:00:00Z' },
+    c2: {
+      id: 'exec-c2',
+      cardId: 'c2',
+      result: 'partial',
+      actualMinutes: 30,
+      memo: '절반쯤',
+      recordedAt: '2026-12-29T09:05:00Z',
+    },
+  };
+
+  // 변경 없음
+  assert.equal(diffExecutionRecordDrafts(initial, { ...initial }).hasChanges, false);
+
+  // 마지막 완료 항목(c1) 포함 전부 체크 해제 -> 삭제 대상과 hasChanges=true 감지
+  const clearedAll = diffExecutionRecordDrafts(
+    { c1: initial.c1 },
+    {},
+  );
+  assert.equal(clearedAll.hasChanges, true);
+  assert.deepEqual(clearedAll.toUpsert, []);
+  assert.deepEqual(clearedAll.toRemoveCardIds, ['c1']);
+  assert.deepEqual(clearedAll.toRemoveRecordIds, ['exec-c1']);
+
+  // 혼합 변경: c1 해제, c2 메모 변경, c3 신규 완료
+  const mixed = diffExecutionRecordDrafts(initial, {
+    c2: { ...initial.c2, memo: '거의 다' },
+    c3: { id: 'exec-c3', cardId: 'c3', result: 'done', recordedAt: '2026-12-29T10:00:00Z' },
+  });
+  assert.equal(mixed.hasChanges, true);
+  assert.deepEqual(
+    mixed.toUpsert.map((r) => r.cardId).sort(),
+    ['c2', 'c3'],
+  );
+  assert.deepEqual(mixed.toRemoveCardIds, ['c1']);
+
+  // removeExecutionRecordsByCardIds 필터 검증 및 한국어 날짜 헤더 포맷 검증
+  const remaining = removeExecutionRecordsByCardIds([initial.c1, initial.c2], ['c1']);
+  assert.deepEqual(
+    remaining.map((r) => r.cardId),
+    ['c2'],
+  );
+  assert.equal(formatKoreanDayHeader('2026-12-29'), '12월 29일 화요일');
+  assert.equal(formatKoreanDayHeader('invalid-day'), 'invalid-day');
 });

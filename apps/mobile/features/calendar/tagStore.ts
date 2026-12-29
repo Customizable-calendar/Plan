@@ -485,5 +485,5 @@ export function useResolvedCalendarTags<T extends { id: string; title: string }>
     });
 
     return { corpusFreq, byId, itemsWithTags };
-  }, [items, state]);
+  }, [items, state.overrides, state.preferredTags]);
 }

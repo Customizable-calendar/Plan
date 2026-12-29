@@ -7,6 +7,9 @@ import {
   blendTagAndContextVectors,
   buildUnigramIndex,
   createHybridTagSimilarity,
+  lruMapGet,
+  lruMapSet,
+  MAX_EMBEDDING_CACHE_ENTRIES,
   poolQuantizedRows,
   tokenizeUnigram,
   type UnigramVocabIndex,
@@ -150,13 +153,13 @@ export async function embedTagsWithLocalModel(
   for (const input of inputs) {
     const trimmedCtx = input.contextText.trim().slice(0, 120);
     const cacheKey = `${input.tag}::${trimmedCtx}`;
-    const hit = cachedVectors.get(cacheKey);
+    const hit = lruMapGet(cachedVectors, cacheKey);
     if (hit) {
       out.set(input.tag, hit);
       continue;
     }
 
-    const pureTagVec = cachedPureTagVectors.get(input.tag) ?? null;
+    const pureTagVec = lruMapGet(cachedPureTagVectors, input.tag) ?? null;
     let tagTokenIds: number[] = [];
     if (!pureTagVec) {
       const baseWord = input.tag.replace(/^#+/, '').replace(/_/g, ' ');
@@ -205,12 +208,12 @@ export async function embedTagsWithLocalModel(
     let tagVec = item.pureTagVec;
     if (!tagVec && item.tagTokenIds.length > 0) {
       tagVec = poolIds(item.tagTokenIds);
-      if (tagVec) cachedPureTagVectors.set(item.tag, tagVec);
+      if (tagVec) lruMapSet(cachedPureTagVectors, item.tag, tagVec, MAX_EMBEDDING_CACHE_ENTRIES);
     }
     const ctxVec = item.contextTokenIds.length > 0 ? poolIds(item.contextTokenIds) : null;
     const vec = blendTagAndContextVectors(tagVec, ctxVec, 0.72);
     if (vec) {
-      cachedVectors.set(item.cacheKey, vec);
+      lruMapSet(cachedVectors, item.cacheKey, vec, MAX_EMBEDDING_CACHE_ENTRIES);
       out.set(item.tag, vec);
     }
   }
@@ -244,7 +247,7 @@ export async function embedDocumentsWithLocalModel(
     const body = doc.body.trim().slice(0, 1400);
     const combined = title ? `${title} ${title} ${body}`.trim() : body;
     const cacheKey = `${doc.id}::${quickContentFingerprint(combined)}`;
-    const hit = cachedDocumentEmbeddings.get(cacheKey);
+    const hit = lruMapGet(cachedDocumentEmbeddings, cacheKey);
     if (hit) {
       out.set(doc.id, hit);
       continue;
@@ -277,7 +280,7 @@ export async function embedDocumentsWithLocalModel(
     if (rows.length === 0) continue;
     const vec = poolQuantizedRows(rows, dim);
     const entry: LocalDocumentEmbedding = { vec, tokenIds: item.tokenIds };
-    cachedDocumentEmbeddings.set(item.cacheKey, entry);
+    lruMapSet(cachedDocumentEmbeddings, item.cacheKey, entry, MAX_EMBEDDING_CACHE_ENTRIES);
     out.set(item.id, entry);
   }
 
@@ -434,6 +437,17 @@ export function useCalendarTagSimilarity(
   };
 }
 
+function subscribeEmbeddingModel(notify: () => void): () => void {
+  listeners.add(notify);
+  return () => {
+    listeners.delete(notify);
+  };
+}
+
+function getEmbeddingModelSnapshot(): LocalEmbeddingState {
+  return storeState;
+}
+
 export function useLocalEmbeddingModel(): LocalEmbeddingState & {
   download: () => Promise<void>;
   stop: () => void;
@@ -441,13 +455,9 @@ export function useLocalEmbeddingModel(): LocalEmbeddingState & {
   refresh: () => Promise<void>;
 } {
   const snapshot = useSyncExternalStore(
-    (notify) => {
-      listeners.add(notify);
-      return () => {
-        listeners.delete(notify);
-      };
-    },
-    () => storeState,
+    subscribeEmbeddingModel,
+    getEmbeddingModelSnapshot,
+    getEmbeddingModelSnapshot,
   );
 
   useEffect(() => {

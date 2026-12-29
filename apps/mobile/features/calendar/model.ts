@@ -1,4 +1,4 @@
-import type { CalendarEvent, Card } from '@noteapp/shared';
+import type { CalendarEvent, Card, ExecutionRecord } from '@noteapp/shared';
 
 // M1 예시 화면의 표시 시간대. 저장은 항상 UTC ISO 문자열을 사용해요.
 export const TIMEZONE = 'Asia/Seoul';
@@ -1329,4 +1329,74 @@ export function resetSheetTargetForTaskSelection(
 ): DaySheetTargetState | undefined {
   if (!target) return undefined;
   return { day: target.day, initialTab: 'agenda' };
+}
+
+const KOREAN_WEEKDAYS = ['일', '월', '화', '수', '목', '금', '토'] as const;
+
+/** `YYYY-MM-DD` 날짜 문자열을 한국어 헤더 표기(`12월 29일 화요일`)로 바꿔요. */
+export function formatKoreanDayHeader(day: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
+  if (!match) return day;
+  const date = new Date(`${day}T12:00:00+09:00`);
+  if (!Number.isFinite(date.getTime())) return day;
+  const month = Number(match[2]);
+  const dayOfMonth = Number(match[3]);
+  const weekday = KOREAN_WEEKDAYS[date.getUTCDay()];
+  return `${month}월 ${dayOfMonth}일 ${weekday}요일`;
+}
+
+export interface ExecutionDraftDiff {
+  toUpsert: ExecutionRecord[];
+  toRemoveRecordIds: string[];
+  toRemoveCardIds: string[];
+  hasChanges: boolean;
+}
+
+/**
+ * 수행 확인 화면의 초기 스냅샷과 현재 초안을 비교해 추가·수정할 기록과 선택 해제된 기록을 분리해요.
+ * 마지막 완료 항목을 체크 해제했을 때도 삭제 대상이 정확히 감지돼 저장 버튼이 활성화돼요.
+ */
+export function diffExecutionRecordDrafts(
+  initialByCard: Readonly<Record<string, ExecutionRecord>>,
+  draftsByCard: Readonly<Record<string, ExecutionRecord>>,
+): ExecutionDraftDiff {
+  const toUpsert: ExecutionRecord[] = [];
+  const toRemoveRecordIds: string[] = [];
+  const toRemoveCardIds: string[] = [];
+
+  for (const [cardId, draft] of Object.entries(draftsByCard)) {
+    const prev = initialByCard[cardId];
+    if (
+      !prev ||
+      prev.result !== draft.result ||
+      (prev.actualMinutes ?? undefined) !== (draft.actualMinutes ?? undefined) ||
+      (prev.memo ?? '') !== (draft.memo ?? '')
+    ) {
+      toUpsert.push(draft);
+    }
+  }
+
+  for (const [cardId, prev] of Object.entries(initialByCard)) {
+    if (!draftsByCard[cardId]) {
+      toRemoveCardIds.push(cardId);
+      toRemoveRecordIds.push(prev.id);
+    }
+  }
+
+  return {
+    toUpsert,
+    toRemoveRecordIds,
+    toRemoveCardIds,
+    hasChanges: toUpsert.length > 0 || toRemoveCardIds.length > 0,
+  };
+}
+
+/** 특정 카드 ID 목록에 해당하는 수행 기록을 제외한 새 배열을 돌려줘요. */
+export function removeExecutionRecordsByCardIds(
+  records: readonly ExecutionRecord[],
+  cardIds: readonly string[],
+): ExecutionRecord[] {
+  if (cardIds.length === 0) return [...records];
+  const removeSet = new Set(cardIds);
+  return records.filter((record) => !removeSet.has(record.cardId));
 }
