@@ -198,25 +198,38 @@ object QuickLaunchHelper {
     }
   }
 
+  /**
+   * 구버전 APK에서 켜 두었을 수 있는 '막쓰기'/'바로 녹음' 보조 런처 액티비티를 강제 비활성화해
+   * 앱 서랍에 noteApp 외 아이콘 없는 별도 앱이 남지 않도록 정리해요.
+   */
+  fun ensureLegacyLaunchersDisabled(context: Context) {
+    val pm = context.packageManager
+    for (target in listOf("memo", "record")) {
+      try {
+        val component = componentFor(context, target)
+        val state = pm.getComponentEnabledSetting(component)
+        if (state != PackageManager.COMPONENT_ENABLED_STATE_DISABLED) {
+          pm.setComponentEnabledSetting(
+            component,
+            PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+            PackageManager.DONT_KILL_APP,
+          )
+        }
+      } catch (_: Exception) {
+        // 기기 정책상 변경할 수 없으면 조용히 넘어가요.
+      }
+    }
+  }
+
   fun isEnabled(context: Context, target: String): Boolean {
-    val state = context.packageManager.getComponentEnabledSetting(componentFor(context, target))
-    return state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+    ensureLegacyLaunchersDisabled(context)
+    return false
   }
 
   fun setEnabled(context: Context, target: String, enabled: Boolean): Boolean {
-    val nextState =
-      if (enabled) PackageManager.COMPONENT_ENABLED_STATE_ENABLED
-      else PackageManager.COMPONENT_ENABLED_STATE_DISABLED
-    return try {
-      context.packageManager.setComponentEnabledSetting(
-        componentFor(context, target),
-        nextState,
-        PackageManager.DONT_KILL_APP,
-      )
-      true
-    } catch (_: Exception) {
-      false
-    }
+    // 앱 서랍에 아이콘 없는 별도 앱('막쓰기'/'바로 녹음')이 생기지 않도록 항상 비활성화만 허용해요.
+    ensureLegacyLaunchersDisabled(context)
+    return !enabled
   }
 
   /** noteApp이 현재 기기의 기본 디지털 어시스턴트(ROLE_ASSISTANT)인지 확인해요. */

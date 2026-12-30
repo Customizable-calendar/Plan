@@ -69,6 +69,7 @@ import {
   type GoldenConstellationNode,
   layoutGoldenConstellation,
   layoutTopicPlanets,
+  partitionConstellationNeighbors,
   type PositionedTagEdge,
   type PositionedTopicPlanet,
   resolveNodeDragUpdate,
@@ -490,43 +491,24 @@ export function HashtagGraphSheet({
     return computeDomainArcBreakdown([...dedup.values()]);
   }, [graph]);
 
-  // 현재 히어로 태그의 전체 연결 이웃 목록(스테이지 6개 초과 시 하단 보조 탐색용)
-  const allHeroNeighbors = useMemo(() => {
-    if (!focusedNode) return [];
-    const seen = new Set<string>([focusedNode.tag]);
-    const list: { tag: string; isSemantic: boolean }[] = [];
-    const direct = [...focusedNode.links.entries()].sort(
-      ([a, ac], [b, bc]) => bc - ac || a.localeCompare(b, 'ko'),
-    );
-    for (const [tag] of direct) {
-      if (!seen.has(tag)) {
-        seen.add(tag);
-        list.push({ tag, isSemantic: false });
-      }
+  // 스테이지 위성 선별과 100% 동일한 정렬·previousHeroTag 규칙으로 하단 '더 연결된 태그'를 상호 배타적으로 계산해요.
+  const neighborPartition = useMemo(() => {
+    if (!focusedNode) {
+      return { overflowNeighbors: [] as { tag: string; isSemantic: boolean }[], totalDirectAndSemantic: 0 };
     }
-    if (focusedNode.semanticLinks) {
-      const semantic = [...focusedNode.semanticLinks.entries()].sort(
-        ([a, am], [b, bm]) => bm.similarity - am.similarity || a.localeCompare(b, 'ko'),
-      );
-      for (const [tag] of semantic) {
-        if (!seen.has(tag)) {
-          seen.add(tag);
-          list.push({ tag, isSemantic: true });
-        }
-      }
-    }
-    return list;
-  }, [focusedNode]);
+    return partitionConstellationNeighbors(graph, focusedNode, {
+      previousHeroTag,
+      maxSatellites: MAX_STAGE_SATELLITES,
+      maxOverflow: 12,
+    });
+  }, [focusedNode, graph, previousHeroTag]);
 
-  const overflowNeighbors = useMemo(
-    () => allHeroNeighbors.slice(MAX_STAGE_SATELLITES, MAX_STAGE_SATELLITES + 12),
-    [allHeroNeighbors],
-  );
+  const overflowNeighbors = neighborPartition.overflowNeighbors;
 
   const fallbackExploreTags = useMemo(() => {
-    if (!focusedNode || allHeroNeighbors.length > 0) return [];
+    if (!focusedNode || neighborPartition.totalDirectAndSemantic > 0) return [];
     return sortedGraphTags.filter((n) => n.tag !== focusedNode.tag).slice(0, 8);
-  }, [allHeroNeighbors.length, focusedNode, sortedGraphTags]);
+  }, [focusedNode, neighborPartition.totalDirectAndSemantic, sortedGraphTags]);
 
   const focusedBreakdown = useMemo(() => {
     if (!focusedNode) {
@@ -2030,12 +2012,14 @@ function createStageNodeDragController(initial: StageNodeDragProps) {
     startX: number;
     startY: number;
     didDrag: boolean;
+    aborted: boolean;
     lastPos: { x: number; y: number } | null;
     peers: IncidentPeer[];
   } = {
     startX: 0,
     startY: 0,
     didDrag: false,
+    aborted: false,
     lastPos: null,
     peers: [],
   };
@@ -2052,12 +2036,15 @@ function createStageNodeDragController(initial: StageNodeDragProps) {
       gesture.startX = startPos.x;
       gesture.startY = startPos.y;
       gesture.didDrag = false;
+      gesture.aborted = false;
       gesture.lastPos = null;
       gesture.peers = latest.getIncidentPeers(latest.id);
       latest.onTouchStart(latest.id);
     },
     onPanResponderMove: (e, g) => {
+      if (gesture.aborted) return;
       if (getActiveTouchCount(e, g) >= 2) {
+        gesture.aborted = true;
         const finalPos = gesture.didDrag ? gesture.lastPos : null;
         gesture.didDrag = false;
         gesture.lastPos = null;
@@ -2095,6 +2082,12 @@ function createStageNodeDragController(initial: StageNodeDragProps) {
       }
     },
     onPanResponderRelease: () => {
+      if (gesture.aborted) {
+        gesture.aborted = false;
+        gesture.didDrag = false;
+        gesture.lastPos = null;
+        return;
+      }
       const wasTap = !gesture.didDrag;
       const finalPos = gesture.didDrag ? gesture.lastPos : null;
       gesture.didDrag = false;
@@ -2104,6 +2097,12 @@ function createStageNodeDragController(initial: StageNodeDragProps) {
       if (wasTap) latest.onTap();
     },
     onPanResponderTerminate: () => {
+      if (gesture.aborted) {
+        gesture.aborted = false;
+        gesture.didDrag = false;
+        gesture.lastPos = null;
+        return;
+      }
       const finalPos = gesture.didDrag ? gesture.lastPos : null;
       gesture.didDrag = false;
       gesture.lastPos = null;

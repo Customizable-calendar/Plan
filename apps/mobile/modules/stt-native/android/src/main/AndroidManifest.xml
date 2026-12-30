@@ -14,52 +14,39 @@
       android:exported="false"
       android:foregroundServiceType="microphone|mediaProjection" />
 
-    <!-- 갤럭시 측면(전원) 버튼 두 번 누르기 → 앱 열기용 전용 진입점 (taskAffinity 분리로 본 앱 전체 화면 강제 전면화 방지) -->
+    <!-- 구버전 APK 호환용 비활성 컴포넌트 (LAUNCHER intent-filter 제거로 앱 서랍에 '막쓰기'/'바로 녹음' 별도 앱 생성 원천 차단) -->
     <activity
       android:name=".QuickMemoLauncherActivity"
       android:allowTaskReparenting="false"
       android:enabled="false"
       android:excludeFromRecents="true"
-      android:exported="true"
-      android:icon="@drawable/stt_tile_memo"
-      android:label="막쓰기"
+      android:exported="false"
       android:launchMode="singleInstance"
       android:noHistory="true"
       android:taskAffinity=""
-      android:theme="@style/Theme.Noteapp.AssistOverlay">
-      <intent-filter>
-        <action android:name="android.intent.action.MAIN" />
-        <category android:name="android.intent.category.LAUNCHER" />
-      </intent-filter>
-    </activity>
+      android:theme="@style/Theme.Noteapp.AssistOverlay" />
     <activity
       android:name=".QuickRecordLauncherActivity"
       android:allowTaskReparenting="false"
       android:enabled="false"
       android:excludeFromRecents="true"
-      android:exported="true"
-      android:icon="@drawable/stt_tile_mic"
-      android:label="바로 녹음"
+      android:exported="false"
       android:launchMode="singleInstance"
       android:noHistory="true"
       android:taskAffinity=""
-      android:theme="@style/Theme.Noteapp.AssistOverlay">
-      <intent-filter>
-        <action android:name="android.intent.action.MAIN" />
-        <category android:name="android.intent.category.LAUNCHER" />
-      </intent-filter>
-    </activity>
-    <!-- Android ACTION_ASSIST 진입점 및 플로팅 오버레이 액티비티 (taskAffinity="" + singleInstance로 본 앱 MainActivity 미실행) -->
+      android:theme="@style/Theme.Noteapp.AssistOverlay" />
+
+    <!-- Android ACTION_ASSIST 진입점 및 플로팅 오버레이 액티비티 (:assist 전용 경량 프로세스로 즉시 실행, 앱 기본 아이콘 상속) -->
     <activity
       android:name=".QuickMemoAssistActivity"
       android:allowTaskReparenting="false"
       android:excludeFromRecents="true"
       android:exported="true"
       android:finishOnTaskLaunch="true"
-      android:icon="@drawable/stt_tile_memo"
       android:label="noteApp 빠른 기록"
       android:launchMode="singleInstance"
       android:noHistory="true"
+      android:process=":assist"
       android:taskAffinity=""
       android:theme="@style/Theme.Noteapp.AssistOverlay"
       android:windowSoftInputMode="adjustResize">
@@ -79,12 +66,13 @@
       android:taskAffinity=""
       android:theme="@style/Theme.Noteapp.AssistOverlay" />
 
-    <!-- Android 기본 디지털 어시스턴트(전원 버튼 길게 누르기) 오버레이 서비스 -->
+    <!-- Android 기본 디지털 어시스턴트(전원 버튼 길게 누르기) 오버레이 서비스 (:assist 경량 프로세스 격리) -->
     <service
       android:name=".NoteappAssistantService"
       android:exported="true"
       android:label="noteApp 빠른 기록"
-      android:permission="android.permission.BIND_VOICE_INTERACTION">
+      android:permission="android.permission.BIND_VOICE_INTERACTION"
+      android:process=":assist">
       <meta-data
         android:name="android.voice_interaction"
         android:resource="@xml/noteapp_voice_interaction" />
@@ -95,11 +83,13 @@
     <service
       android:name=".NoteappAssistantSessionService"
       android:exported="true"
-      android:permission="android.permission.BIND_VOICE_INTERACTION" />
+      android:permission="android.permission.BIND_VOICE_INTERACTION"
+      android:process=":assist" />
     <service
       android:name=".NoteappRecognitionService"
       android:exported="true"
-      android:permission="android.permission.BIND_RECOGNITION_SERVICE">
+      android:permission="android.permission.BIND_RECOGNITION_SERVICE"
+      android:process=":assist">
       <meta-data
         android:name="android.speech"
         android:resource="@xml/noteapp_recognition_service" />

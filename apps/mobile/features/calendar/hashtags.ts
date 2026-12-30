@@ -2909,10 +2909,16 @@ function evenCeilInt(value: number): number {
   return Math.ceil(value / 2) * 2;
 }
 
+/** 연결(동시 출현·의미 유사)과 사용자 카테고리가 모두 없는 0차수 고립 태그 여부예요. */
+export function isIsolatedTagNode(node: TagNode): boolean {
+  return node.links.size === 0 && (node.semanticLinks?.size ?? 0) === 0 && !node.categoryName;
+}
+
 /**
  * 해시태그 그래프를 '전체' 은하 뷰 및 엄지 주제 레일용 Topic Planet 목록으로 집계해요.
  * - 항목은 `${item.kind ?? 'event'}:${item.id}` 복합 키로 중복 제거해 일정·문서 간 ID 충돌과
  *   다중 태그 중복 집계를 모두 막아요.
+ * - `assignClusters`가 공용 `isolatedSlot`에 모아 둔 0차수 고립 태그는 가짜 주제로 합치지 않고 제외해요.
  */
 export function aggregateTopicPlanets(
   nodes: readonly TagNode[],
@@ -2930,6 +2936,7 @@ export function aggregateTopicPlanets(
   const byCluster = new Map<number, TagNode[]>();
   const clusterOfTag = new Map<string, number>();
   for (const node of nodes) {
+    if (isIsolatedTagNode(node)) continue;
     clusterOfTag.set(node.tag, node.cluster);
     const list = byCluster.get(node.cluster) ?? [];
     list.push(node);
@@ -3015,9 +3022,23 @@ export function aggregateTopicPlanets(
     };
   };
 
-  const allEntries = [...byCluster.entries()];
-  const multiEntries = allEntries.filter(([, members]) => members.length >= minClusterSize);
-  const chosenEntries = multiEntries.length > 0 ? multiEntries : allEntries;
+  const allConnectedEntries = [...byCluster.entries()];
+  const multiEntries = allConnectedEntries.filter(([, members]) => members.length >= minClusterSize);
+  const chosenEntries: [number, TagNode[]][] =
+    multiEntries.length > 0
+      ? multiEntries
+      : allConnectedEntries.length > 0
+        ? allConnectedEntries
+        : // 그래프 전체가 0차수 고립 태그뿐일 때만 개별 단독 태그 단위로 안전 폴백해요(무관한 태그 병합 금지).
+          [...nodes]
+            .sort(
+              (a, b) =>
+                b.items.length - a.items.length ||
+                b.weight - a.weight ||
+                a.tag.localeCompare(b.tag, 'ko'),
+            )
+            .slice(0, maxPlanets)
+            .map((node, idx) => [idx, [node]]);
 
   return chosenEntries
     .map(([cid, members]) => buildPlanet(cid, members))
@@ -3334,6 +3355,102 @@ const CONSTELLATION_POCKETS: Readonly<Record<number, readonly (readonly [number,
   ],
 };
 
+export type ConstellationNeighborEntry = {
+  node: TagNode;
+  linkKind: 'direct' | 'semantic' | 'sibling';
+  strength: number;
+};
+
+/**
+ * KICK 2.0 별자리 스테이지 위성(최대 maxSatellites개)과 하단 '더 연결된 태그' 목록을
+ * 동일한 정렬 기준(previousHeroTag 우선 -> direct > semantic > sibling -> strength -> items.length -> 사전순)으로
+ * 상호 배타적으로 분할해 중복·누락을 막아요.
+ */
+export function partitionConstellationNeighbors(
+  nodes: readonly TagNode[],
+  heroRaw: TagNode,
+  options: {
+    previousHeroTag?: string;
+    maxSatellites?: number;
+    maxOverflow?: number;
+  } = {},
+): {
+  stageSatellites: ConstellationNeighborEntry[];
+  overflowNeighbors: { tag: string; isSemantic: boolean }[];
+  totalDirectAndSemantic: number;
+  hiddenCount: number;
+} {
+  const maxSatellites = Math.max(1, Math.min(7, options.maxSatellites ?? 6));
+  const maxOverflow = Math.max(0, options.maxOverflow ?? 12);
+  const byTag = new Map(nodes.map((n) => [n.tag, n]));
+  const heroCluster = heroRaw.cluster;
+  const candidatePool: ConstellationNeighborEntry[] = [];
+  const added = new Set<string>([heroRaw.tag]);
+
+  for (const [peerTag, strength] of heroRaw.links.entries()) {
+    const peer = byTag.get(peerTag);
+    if (!peer || added.has(peer.tag)) continue;
+    added.add(peer.tag);
+    candidatePool.push({ node: peer, linkKind: 'direct', strength });
+  }
+  if (heroRaw.semanticLinks) {
+    for (const [peerTag, meta] of heroRaw.semanticLinks.entries()) {
+      const peer = byTag.get(peerTag);
+      if (!peer || added.has(peer.tag)) continue;
+      added.add(peer.tag);
+      candidatePool.push({ node: peer, linkKind: 'semantic', strength: meta.similarity });
+    }
+  }
+  const totalDirectAndSemantic = candidatePool.length;
+
+  // 0차수 고립 히어로가 아닐 때만 같은 실제 군집의 비고립 태그를 보강해요.
+  if (!isIsolatedTagNode(heroRaw) && candidatePool.length < maxSatellites) {
+    const siblings = nodes
+      .filter((n) => !added.has(n.tag) && !isIsolatedTagNode(n) && n.cluster === heroCluster)
+      .sort(
+        (a, b) =>
+          b.items.length - a.items.length ||
+          b.weight - a.weight ||
+          a.tag.localeCompare(b.tag, 'ko'),
+      );
+    for (const sib of siblings) {
+      added.add(sib.tag);
+      candidatePool.push({ node: sib, linkKind: 'sibling', strength: sib.weight * 0.2 });
+    }
+  }
+
+  candidatePool.sort((a, b) => {
+    const aPrev = options.previousHeroTag && a.node.tag === options.previousHeroTag ? 1 : 0;
+    const bPrev = options.previousHeroTag && b.node.tag === options.previousHeroTag ? 1 : 0;
+    if (aPrev !== bPrev) return bPrev - aPrev;
+    const rankOf = (kind: 'direct' | 'semantic' | 'sibling') =>
+      kind === 'direct' ? 3 : kind === 'semantic' ? 2 : 1;
+    if (rankOf(a.linkKind) !== rankOf(b.linkKind)) return rankOf(b.linkKind) - rankOf(a.linkKind);
+    if (b.strength !== a.strength) return b.strength - a.strength;
+    return (
+      b.node.items.length - a.node.items.length ||
+      a.node.tag.localeCompare(b.node.tag, 'ko')
+    );
+  });
+
+  const stageSatellites = candidatePool.slice(0, maxSatellites);
+  const overflowNeighbors = candidatePool
+    .slice(maxSatellites)
+    .filter((entry) => entry.linkKind !== 'sibling')
+    .slice(0, maxOverflow)
+    .map((entry) => ({
+      tag: entry.node.tag,
+      isSemantic: entry.linkKind === 'semantic',
+    }));
+
+  return {
+    stageSatellites,
+    overflowNeighbors,
+    totalDirectAndSemantic,
+    hiddenCount: Math.max(0, candidatePool.length - stageSatellites.length),
+  };
+}
+
 /**
  * KICK 2.0 1:1 별자리 스테이지 레이아웃:
  * - 중앙에 통합 타이포그래피 히어로 태양 1개(`R = 38px`)를 두고,
@@ -3384,13 +3501,13 @@ export function layoutGoldenConstellation(
   const satelliteShape = options.satelliteShape ?? 'jewel-capsule';
   const byTag = new Map(nodes.map((n) => [n.tag, n]));
 
-  // 히어로 선택: 명시된 heroTag -> activeCluster 최상위 -> 전체 최상위 허브
+  // 히어로 선택: 명시된 heroTag -> activeCluster 최상위 -> 연결 노드 우선 최상위 허브
   let heroRaw: TagNode | undefined = options.heroTag ? byTag.get(options.heroTag) : undefined;
   if (!heroRaw) {
     const pool =
       options.activeCluster !== undefined
-        ? nodes.filter((n) => n.cluster === options.activeCluster)
-        : nodes;
+        ? nodes.filter((n) => n.cluster === options.activeCluster && !isIsolatedTagNode(n))
+        : nodes.filter((n) => !isIsolatedTagNode(n));
     const candidates = pool.length > 0 ? pool : nodes;
     heroRaw = [...candidates].sort((a, b) => {
       const aDeg = a.links.size + (a.semanticLinks?.size ?? 0);
@@ -3416,59 +3533,10 @@ export function layoutGoldenConstellation(
   }
 
   const heroCluster = heroRaw.cluster;
-  const candidatePool: {
-    node: TagNode;
-    linkKind: 'direct' | 'semantic' | 'sibling';
-    strength: number;
-  }[] = [];
-  const added = new Set<string>([heroRaw.tag]);
-
-  for (const [peerTag, strength] of heroRaw.links.entries()) {
-    const peer = byTag.get(peerTag);
-    if (!peer || added.has(peer.tag)) continue;
-    added.add(peer.tag);
-    candidatePool.push({ node: peer, linkKind: 'direct', strength });
-  }
-  if (heroRaw.semanticLinks) {
-    for (const [peerTag, meta] of heroRaw.semanticLinks.entries()) {
-      const peer = byTag.get(peerTag);
-      if (!peer || added.has(peer.tag)) continue;
-      added.add(peer.tag);
-      candidatePool.push({ node: peer, linkKind: 'semantic', strength: meta.similarity });
-    }
-  }
-  // 직접·의미 연결이 적을 때는 같은 주제의 다른 태그를 보강해 별자리가 허전하지 않게 해요.
-  if (candidatePool.length < maxSatellites) {
-    const siblings = nodes
-      .filter((n) => !added.has(n.tag) && n.cluster === heroCluster)
-      .sort(
-        (a, b) =>
-          b.items.length - a.items.length ||
-          b.weight - a.weight ||
-          a.tag.localeCompare(b.tag, 'ko'),
-      );
-    for (const sib of siblings) {
-      added.add(sib.tag);
-      candidatePool.push({ node: sib, linkKind: 'sibling', strength: sib.weight * 0.2 });
-    }
-  }
-
-  candidatePool.sort((a, b) => {
-    const aPrev = options.previousHeroTag && a.node.tag === options.previousHeroTag ? 1 : 0;
-    const bPrev = options.previousHeroTag && b.node.tag === options.previousHeroTag ? 1 : 0;
-    if (aPrev !== bPrev) return bPrev - aPrev;
-    const rankOf = (kind: 'direct' | 'semantic' | 'sibling') =>
-      kind === 'direct' ? 3 : kind === 'semantic' ? 2 : 1;
-    if (rankOf(a.linkKind) !== rankOf(b.linkKind)) return rankOf(b.linkKind) - rankOf(a.linkKind);
-    if (b.strength !== a.strength) return b.strength - a.strength;
-    return (
-      b.node.items.length - a.node.items.length ||
-      a.node.tag.localeCompare(b.node.tag, 'ko')
-    );
+  const { stageSatellites: chosen, hiddenCount } = partitionConstellationNeighbors(nodes, heroRaw, {
+    previousHeroTag: options.previousHeroTag,
+    maxSatellites,
   });
-
-  const chosen = candidatePool.slice(0, maxSatellites);
-  const hiddenCount = Math.max(0, candidatePool.length - chosen.length);
   const heroBoxSize = evenCeilInt((heroRadius + 10) * 2);
 
   const heroNode: GoldenConstellationNode = {
