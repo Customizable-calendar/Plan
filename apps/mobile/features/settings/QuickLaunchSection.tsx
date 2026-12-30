@@ -2,11 +2,10 @@ import { BottomSheet, Button, Icon, Input, Scrim, Text } from '@noteapp/ui';
 import { router } from 'expo-router';
 import { MicIcon, PenLineIcon, SearchIcon, XIcon } from 'lucide-react-native';
 import { useEffect, useState } from 'react';
-import { AppState, Modal, Platform, Pressable, Share, Switch, View } from 'react-native';
+import { AppState, Modal, Platform, Pressable, Share, View } from 'react-native';
 
 import { findCardsFromMemo } from '@/features/cards';
 import { saveNote } from '@/features/notes';
-import { useThemeColors } from '@/lib/theme';
 import {
   ASSIST_ACTION_OPTIONS,
   type AssistAction,
@@ -16,7 +15,6 @@ import {
   hasOverlaySupport,
   hasQuickLaunchSupport,
   isDefaultAssistant,
-  isQuickLauncherEnabled,
   openAssistantSettings,
   openAssistOverlayPreview,
   openSideButtonSettings,
@@ -24,7 +22,6 @@ import {
   requestOverlayPermission,
   setAssistAction,
   setKeepAliveOverlay,
-  setQuickLauncherEnabled,
 } from '@/modules/stt-native';
 
 // 전원(측면) 버튼 길게 누르기(디지털 어시스턴트 오버레이), 측면 버튼 두 번 누르기,
@@ -37,7 +34,6 @@ const MEMO_LINK = 'noteapp://cards?focus=memo';
 const RECORD_LINK = 'noteapp://stt?start=1';
 
 export function QuickLaunchSection() {
-  const { colors } = useThemeColors();
   const assistSupported = hasAssistOverlaySupport();
   const quickSupported = hasQuickLaunchSupport();
   const overlaySupported = hasOverlaySupport();
@@ -48,12 +44,6 @@ export function QuickLaunchSection() {
   const [assistAction, setAssistActionState] = useState<AssistAction>(() =>
     assistSupported ? getAssistAction() : 'overlay',
   );
-  const [memoLauncher, setMemoLauncher] = useState(() =>
-    quickSupported ? isQuickLauncherEnabled('memo') : false,
-  );
-  const [recordLauncher, setRecordLauncher] = useState(() =>
-    quickSupported ? isQuickLauncherEnabled('record') : false,
-  );
   const [overlayPermitted, setOverlayPermitted] = useState(() =>
     overlaySupported ? canDrawOverlay() : false,
   );
@@ -63,16 +53,12 @@ export function QuickLaunchSection() {
   const [notice, setNotice] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!assistSupported && !quickSupported && !overlaySupported) return;
+    if (!assistSupported && !overlaySupported) return;
     const sub = AppState.addEventListener('change', (state) => {
       if (state !== 'active') return;
       if (assistSupported) {
         setDefaultAssistant(isDefaultAssistant());
         setAssistActionState(getAssistAction());
-      }
-      if (quickSupported) {
-        setMemoLauncher(isQuickLauncherEnabled('memo'));
-        setRecordLauncher(isQuickLauncherEnabled('record'));
       }
       if (overlaySupported) {
         const ok = canDrawOverlay();
@@ -81,7 +67,7 @@ export function QuickLaunchSection() {
       }
     });
     return () => sub.remove();
-  }, [assistSupported, quickSupported, overlaySupported]);
+  }, [assistSupported, overlaySupported]);
 
   const handleSelectAssistAction = (next: AssistAction) => {
     setAssistActionState(next);
@@ -144,28 +130,6 @@ export function QuickLaunchSection() {
     router.push(href);
   };
 
-  const toggleMemoLauncher = (next: boolean) => {
-    if (setQuickLauncherEnabled('memo', next)) {
-      setMemoLauncher(next);
-      setNotice(
-        next
-          ? '막쓰기 바로가기 아이콘을 켰어요. 아래 버튼을 눌러 측면 버튼 두 번 누르기에 연결해 보세요.'
-          : '막쓰기 바로가기 아이콘을 숨겼어요.',
-      );
-    }
-  };
-
-  const toggleRecordLauncher = (next: boolean) => {
-    if (setQuickLauncherEnabled('record', next)) {
-      setRecordLauncher(next);
-      setNotice(
-        next
-          ? '바로 녹음 아이콘을 켰어요. 측면 버튼 두 번 누르기 앱 열기에서 고를 수 있어요.'
-          : '바로 녹음 아이콘을 숨겼어요.',
-      );
-    }
-  };
-
   const shareDeepLink = async (label: string, url: string) => {
     if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.clipboard) {
       try {
@@ -189,7 +153,7 @@ export function QuickLaunchSection() {
         <Text className="text-[13px] font-semibold text-primary">빠른 실행</Text>
         <Text className="text-[13px] leading-5 text-muted-foreground">
           {assistSupported || quickSupported
-            ? '전원(측면) 버튼을 길게 눌러 홈 화면이나 다른 앱 위에서 빠른 메모와 녹음을 바로 띄우고, 두 번 누르기와 녹음 중 플로팅 아이콘도 함께 설정할 수 있어요.'
+            ? '전원(측면) 버튼을 길게 눌러 홈 화면이나 다른 앱 위에서 빠른 메모와 녹음을 바로 띄우고, 녹음 중 플로팅 아이콘도 함께 설정할 수 있어요.'
             : '안드로이드 앱에서는 전원 버튼 길게 누르기 디지털 어시스턴트 오버레이를 지원해요. 아이폰 단축어나 웹에서는 아래 빠른 링크와 오버레이 미리보기를 쓸 수 있어요.'}
         </Text>
       </View>
@@ -314,59 +278,17 @@ export function QuickLaunchSection() {
         </View>
       </View>
 
-      {quickSupported ? (
-        <>
-          <View className="h-px bg-border" />
-          <View className="flex-row items-center justify-between gap-3">
-            <View className="flex-1 gap-1">
-              <Text className="text-[15px] font-semibold text-foreground">
-                측면 버튼 두 번 누르기 막쓰기 아이콘
-              </Text>
-              <Text className="text-[13px] leading-5 text-muted-foreground">
-                켜면 갤럭시 설정, 유용한 기능, 측면 버튼, 두 번 누르기, 앱 열기에서 막쓰기를 고를 수
-                있어요.
-              </Text>
-            </View>
-            <Switch
-              accessibilityLabel="측면 버튼 두 번 누르기 막쓰기 아이콘"
-              value={memoLauncher}
-              onValueChange={toggleMemoLauncher}
-              trackColor={{ false: colors.muted, true: colors.primary }}
-              thumbColor={colors.background}
-            />
-          </View>
-
-          <View className="h-px bg-border" />
-
-          <View className="flex-row items-center justify-between gap-3">
-            <View className="flex-1 gap-1">
-              <Text className="text-[15px] font-semibold text-foreground">
-                측면 버튼 두 번 누르기 바로 녹음 아이콘
-              </Text>
-              <Text className="text-[13px] leading-5 text-muted-foreground">
-                켜면 측면 버튼 두 번 누르기로 바로 받아쓰기 녹음을 시작할 수 있어요.
-              </Text>
-            </View>
-            <Switch
-              accessibilityLabel="측면 버튼 두 번 누르기 바로 녹음 아이콘"
-              value={recordLauncher}
-              onValueChange={toggleRecordLauncher}
-              trackColor={{ false: colors.muted, true: colors.primary }}
-              thumbColor={colors.background}
-            />
-          </View>
-
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="기기 측면 버튼 설정 열기"
-            onPress={() => openSideButtonSettings()}
-            className="items-center rounded-lg border border-border bg-muted/60 px-4 py-3 active:opacity-80"
-          >
-            <Text className="text-[14px] font-semibold text-foreground">
-              기기 측면 버튼 설정 열기
-            </Text>
-          </Pressable>
-        </>
+      {assistSupported || quickSupported ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="기기 측면 버튼 설정 열기"
+          onPress={() => openSideButtonSettings()}
+          className="items-center rounded-lg border border-border bg-muted/60 px-4 py-3 active:opacity-80"
+        >
+          <Text className="text-[14px] font-semibold text-foreground">
+            기기 측면 버튼 설정 열기
+          </Text>
+        </Pressable>
       ) : (
         <View className="gap-2">
           <Pressable

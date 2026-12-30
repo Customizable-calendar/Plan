@@ -314,13 +314,16 @@ class QuickAssistOverlayView(
   fun resetAndAnimateIn() {
     memoInput.setText("")
     requestApplyInsets()
-    sheetCard.translationY = dp(80f).toFloat()
-    sheetCard.alpha = 0f
+    // 첫 프레임부터 즉시 보이도록 alpha 0.92에서 짧고 경쾌하게(110ms) 올라와요.
+    sheetCard.animate().cancel()
+    sheetCard.translationY = dp(20f).toFloat()
+    sheetCard.alpha = 0.92f
     sheetCard.animate()
       .translationY(0f)
       .alpha(1f)
-      .setDuration(200L)
+      .setDuration(110L)
       .setInterpolator(DecelerateInterpolator())
+      .withLayer()
       .start()
   }
 

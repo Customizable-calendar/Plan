@@ -1,8 +1,11 @@
 package expo.modules.sttnative
 
 import android.content.Context
+import android.content.Intent
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.io.RandomAccessFile
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -11,38 +14,87 @@ import java.util.UUID
 
 /**
  * 전원(측면) 버튼 길게 누르기 디지털 어시스턴트 설정과 오버레이 빠른 메모 대기열을 보관해요.
- * 앱이 꺼진 상태에서도 홈 화면 오버레이에서 쓴 메모를 잃지 않고 기기 저장소에 안전하게 쌓아 두었다가
- * 앱이 열리거나 포그라운드로 돌아올 때 notes_notes로 자동 동기화해요.
+ * - `:assist` 경량 프로세스와 메인 React Native 프로세스 간 캐시 불일치를 없애기 위해
+ *   `filesDir` 기반 원자적 파일 + `FileChannel.lock()`과 앱 내부 브로드캐스트로 동기화해요.
+ * - 구버전 SharedPreferences에 남아 있던 설정·대기 메모도 자동으로 이어받아 유실이 없어요.
  */
 object QuickAssistPrefs {
   const val ACTION_OVERLAY = "overlay"
   const val ACTION_RECORD = "record"
   const val ACTION_MEMO = "memo"
 
-  private const val PREF_NAME = "noteapp_quick_assist"
+  const val ACTION_QUICK_MEMO_SAVED = "expo.modules.sttnative.ACTION_QUICK_MEMO_SAVED"
+  const val EXTRA_MEMO_ID = "memo_id"
+  const val EXTRA_MEMO_TEXT = "memo_text"
+  const val EXTRA_MEMO_CREATED_AT = "memo_created_at"
+
+  private const val LEGACY_PREF_NAME = "noteapp_quick_assist"
   private const val KEY_ASSIST_ACTION = "assist_action"
   private const val KEY_PENDING_MEMOS = "pending_quick_memos"
+  private const val ACTION_FILE_NAME = "noteapp_quick_assist_action.txt"
+  private const val MEMOS_FILE_NAME = "noteapp_quick_memos.json"
+  private const val MEMOS_LOCK_FILE_NAME = "noteapp_quick_memos.lock"
   private const val MAX_PENDING_MEMOS = 50
 
   private val VALID_ACTIONS = setOf(ACTION_OVERLAY, ACTION_RECORD, ACTION_MEMO)
 
-  /** 앱 JS 런타임이 살아 있을 때 오버레이에서 새 메모가 저장되면 즉시 알려 줘요. */
+  /** 동일 프로세스 내 리스너 콜백(미리보기 등 동일 프로세스 호출 호환용). */
   @Volatile
   var onQuickMemoEnqueued: ((id: String, text: String, createdAt: String) -> Unit)? = null
 
-  private fun prefs(context: Context) =
-    context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+  private fun legacyPrefs(context: Context) =
+    context.applicationContext.getSharedPreferences(LEGACY_PREF_NAME, Context.MODE_PRIVATE)
+
+  private fun actionFile(context: Context): File =
+    File(context.applicationContext.filesDir, ACTION_FILE_NAME)
+
+  private fun memosFile(context: Context): File =
+    File(context.applicationContext.filesDir, MEMOS_FILE_NAME)
+
+  private fun memosLockFile(context: Context): File =
+    File(context.applicationContext.filesDir, MEMOS_LOCK_FILE_NAME)
+
+  private fun writeAtomically(target: File, content: String) {
+    target.parentFile?.mkdirs()
+    val tmp = File(target.parentFile, "${target.name}.${android.os.Process.myPid()}.tmp")
+    tmp.writeText(content, Charsets.UTF_8)
+    if (!tmp.renameTo(target)) {
+      target.writeText(content, Charsets.UTF_8)
+      tmp.delete()
+    }
+  }
+
+  private fun <T> withMemoFileLock(context: Context, block: () -> T): T {
+    val lockFile = memosLockFile(context)
+    lockFile.parentFile?.mkdirs()
+    RandomAccessFile(lockFile, "rw").use { raf ->
+      raf.channel.lock().use {
+        return block()
+      }
+    }
+  }
 
   fun normalizeAction(raw: String?): String =
     if (raw != null && raw in VALID_ACTIONS) raw else ACTION_OVERLAY
 
-  fun getAssistAction(context: Context): String =
-    normalizeAction(prefs(context).getString(KEY_ASSIST_ACTION, ACTION_OVERLAY))
+  fun getAssistAction(context: Context): String {
+    val file = actionFile(context)
+    if (file.exists()) {
+      val raw = try {
+        file.readText(Charsets.UTF_8).trim()
+      } catch (_: Exception) {
+        null
+      }
+      if (!raw.isNullOrEmpty()) return normalizeAction(raw)
+    }
+    return normalizeAction(legacyPrefs(context).getString(KEY_ASSIST_ACTION, ACTION_OVERLAY))
+  }
 
   fun setAssistAction(context: Context, action: String): Boolean {
     val normalized = normalizeAction(action)
     return try {
-      prefs(context).edit().putString(KEY_ASSIST_ACTION, normalized).apply()
+      writeAtomically(actionFile(context), normalized)
+      legacyPrefs(context).edit().putString(KEY_ASSIST_ACTION, normalized).apply()
       true
     } catch (_: Exception) {
       false
@@ -61,9 +113,16 @@ object QuickAssistPrefs {
     return fmt.format(Date())
   }
 
+  private fun readJsonArraySafe(raw: String?): JSONArray =
+    try {
+      JSONArray(raw?.ifBlank { "[]" } ?: "[]")
+    } catch (_: Exception) {
+      JSONArray()
+    }
+
   /**
-   * 오버레이에서 입력한 빠른 메모를 대기열에 동기 기록해요.
-   * 프로세스가 바로 종료되어도 유실되지 않도록 commit()을 사용해요.
+   * 오버레이(`:assist` 프로세스)에서 입력한 빠른 메모를 파일 잠금으로 안전하게 기록하고
+   * 앱 내부 브로드캐스트로 메인 React Native 프로세스에 즉시 알려 줘요.
    */
   @Synchronized
   fun enqueueQuickMemo(context: Context, rawText: String): JSONObject? {
@@ -78,40 +137,84 @@ object QuickAssistPrefs {
       put("createdAt", createdAt)
     }
 
-    val existing = try {
-      JSONArray(prefs(context).getString(KEY_PENDING_MEMOS, "[]") ?: "[]")
-    } catch (_: Exception) {
-      JSONArray()
-    }
-    existing.put(item)
-
-    // 대기열이 과도하게 커지지 않도록 최신 MAX_PENDING_MEMOS건만 유지해요.
-    val bounded = if (existing.length() > MAX_PENDING_MEMOS) {
-      val trimmedArr = JSONArray()
-      val start = existing.length() - MAX_PENDING_MEMOS
-      for (i in start until existing.length()) {
-        trimmedArr.put(existing.get(i))
+    withMemoFileLock(context) {
+      val file = memosFile(context)
+      val existing = if (file.exists()) {
+        readJsonArraySafe(
+          try {
+            file.readText(Charsets.UTF_8)
+          } catch (_: Exception) {
+            "[]"
+          },
+        )
+      } else {
+        JSONArray()
       }
-      trimmedArr
-    } else {
-      existing
+      existing.put(item)
+
+      val bounded = if (existing.length() > MAX_PENDING_MEMOS) {
+        val trimmedArr = JSONArray()
+        val start = existing.length() - MAX_PENDING_MEMOS
+        for (i in start until existing.length()) {
+          trimmedArr.put(existing.get(i))
+        }
+        trimmedArr
+      } else {
+        existing
+      }
+
+      writeAtomically(file, bounded.toString())
     }
 
-    prefs(context).edit().putString(KEY_PENDING_MEMOS, bounded.toString()).commit()
     onQuickMemoEnqueued?.invoke(id, trimmed, createdAt)
+    try {
+      val broadcast = Intent(ACTION_QUICK_MEMO_SAVED)
+        .setPackage(context.packageName)
+        .putExtra(EXTRA_MEMO_ID, id)
+        .putExtra(EXTRA_MEMO_TEXT, trimmed)
+        .putExtra(EXTRA_MEMO_CREATED_AT, createdAt)
+      context.applicationContext.sendBroadcast(broadcast)
+    } catch (_: Exception) {
+      // 메인 앱이 종료돼 있으면 다음 앱 실행 시 drainPendingQuickMemos가 자동 반영해요.
+    }
     return item
   }
 
-  /** 대기 중인 빠른 메모 JSON 배열을 반환하고 대기열을 비워요(중복 저장 방지). */
+  /** 대기 중인 빠른 메모 JSON 배열을 반환하고 대기열을 비워요(구버전 SharedPreferences 잔여분 포함). */
   @Synchronized
   fun drainPendingQuickMemos(context: Context): String {
-    val shared = prefs(context)
-    val raw = shared.getString(KEY_PENDING_MEMOS, "[]") ?: "[]"
-    shared.edit().putString(KEY_PENDING_MEMOS, "[]").commit()
-    return try {
-      JSONArray(raw).toString()
-    } catch (_: Exception) {
-      "[]"
+    return withMemoFileLock(context) {
+      val merged = JSONArray()
+      val seenIds = HashSet<String>()
+
+      fun appendFrom(arr: JSONArray) {
+        for (i in 0 until arr.length()) {
+          val obj = arr.optJSONObject(i) ?: continue
+          val id = obj.optString("id", "")
+          if (id.isNotEmpty() && !seenIds.add(id)) continue
+          merged.put(obj)
+        }
+      }
+
+      val shared = legacyPrefs(context)
+      val legacyRaw = shared.getString(KEY_PENDING_MEMOS, "[]")
+      if (!legacyRaw.isNullOrBlank() && legacyRaw != "[]") {
+        appendFrom(readJsonArraySafe(legacyRaw))
+        shared.edit().putString(KEY_PENDING_MEMOS, "[]").commit()
+      }
+
+      val file = memosFile(context)
+      if (file.exists()) {
+        val fileRaw = try {
+          file.readText(Charsets.UTF_8)
+        } catch (_: Exception) {
+          "[]"
+        }
+        appendFrom(readJsonArraySafe(fileRaw))
+        writeAtomically(file, "[]")
+      }
+
+      merged.toString()
     }
   }
 }

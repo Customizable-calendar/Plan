@@ -17,10 +17,18 @@ import android.view.WindowManager
 
 /**
  * Android 기본 디지털 어시스턴트(ROLE_ASSISTANT) 진입 서비스예요.
- * 사용자가 기기 설정에서 기본 디지털 어시스턴트 앱을 noteApp으로 지정하고 전원(측면) 버튼을 길게 누르면
- * Android VoiceInteractionManagerService가 본 앱(MainActivity)을 켜지 않고 이 세션 오버레이만 바로 띄워요.
+ * - `:assist` 경량 프로세스에서 동작하고, `onReady()`에서 `SHOW_WITH_ASSIST | SHOW_WITH_SCREENSHOT`
+ *   수집을 비활성화해 측면(전원) 버튼 길게 누르기 시 화면 트리 덤프·스크린샷 대기 지연 없이 즉시 열려요.
  */
-class NoteappAssistantService : VoiceInteractionService()
+class NoteappAssistantService : VoiceInteractionService() {
+  override fun onReady() {
+    super.onReady()
+    setDisabledShowContext(
+      VoiceInteractionSession.SHOW_WITH_ASSIST or
+        VoiceInteractionSession.SHOW_WITH_SCREENSHOT,
+    )
+  }
+}
 
 /** 디지털 어시스턴트 오버레이 세션(NoteappAssistantSession)을 생성해요. */
 class NoteappAssistantSessionService : VoiceInteractionSessionService() {
@@ -37,6 +45,8 @@ class NoteappAssistantSession(context: Context) : VoiceInteractionSession(contex
 
   override fun onCreate() {
     super.onCreate()
+    // 화면 구조(AssistStructure)·스크린샷 수집 대기를 꺼서 길게 누르기 응답 속도를 극대화해요.
+    setDisabledShowContext(SHOW_WITH_ASSIST or SHOW_WITH_SCREENSHOT)
     configureFloatingWindow()
   }
 
@@ -51,15 +61,26 @@ class NoteappAssistantSession(context: Context) : VoiceInteractionSession(contex
     return view
   }
 
+  override fun onPrepareShow(args: Bundle?, showFlags: Int) {
+    super.onPrepareShow(args, showFlags)
+    val action = QuickAssistPrefs.getAssistAction(context)
+    if (action != QuickAssistPrefs.ACTION_OVERLAY) {
+      // 바로 녹음/막쓰기 직행 설정이면 불필요한 오버레이 창 생성을 건너뛰어 지연을 없애요.
+      setUiEnabled(false)
+      return
+    }
+    setUiEnabled(true)
+    configureFloatingWindow()
+  }
+
   override fun onShow(args: Bundle?, showFlags: Int) {
     super.onShow(args, showFlags)
-    configureFloatingWindow()
-
     val action = QuickAssistPrefs.getAssistAction(context)
     if (action != QuickAssistPrefs.ACTION_OVERLAY) {
       launchAppLink(QuickAssistPrefs.linkForAction(action))
       return
     }
+    configureFloatingWindow()
     overlayView?.resetAndAnimateIn()
   }
 

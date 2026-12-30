@@ -1,8 +1,10 @@
 package expo.modules.sttnative
 
 import android.app.Activity
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaExtractor
@@ -42,12 +44,16 @@ class SttNativeModule : Module() {
   /** 기본 디지털 어시스턴트 역할 선택 창을 띄우고 답을 기다리는 중 */
   private var assistantRolePromise: Promise? = null
 
+  /** `:assist` 경량 프로세스에서 저장한 빠른 메모를 메인 프로세스로 즉시 전달받는 브로드캐스트 수신기 */
+  private var quickMemoReceiver: BroadcastReceiver? = null
+
   override fun definition() = ModuleDefinition {
     Name("SttNative")
 
     Events("onKeepAliveAction", "onSystemAudio", "onSystemAudioError", "onQuickMemoSaved")
 
     OnCreate {
+      QuickLaunchHelper.ensureLegacyLaunchersDisabled(context)
       SttRecordingService.onAction = { sendEvent("onKeepAliveAction", mapOf("action" to it)) }
       SttRecordingService.onPcm = {
         sendEvent("onSystemAudio", mapOf("data" to Base64.encodeToString(it, Base64.NO_WRAP)))
@@ -56,6 +62,26 @@ class SttNativeModule : Module() {
       QuickAssistPrefs.onQuickMemoEnqueued = { id, text, createdAt ->
         sendEvent("onQuickMemoSaved", mapOf("id" to id, "text" to text, "createdAt" to createdAt))
       }
+      val receiver = object : BroadcastReceiver() {
+        override fun onReceive(ctx: Context?, intent: Intent?) {
+          if (intent?.action != QuickAssistPrefs.ACTION_QUICK_MEMO_SAVED) return
+          val id = intent.getStringExtra(QuickAssistPrefs.EXTRA_MEMO_ID) ?: return
+          val text = intent.getStringExtra(QuickAssistPrefs.EXTRA_MEMO_TEXT) ?: return
+          val createdAt = intent.getStringExtra(QuickAssistPrefs.EXTRA_MEMO_CREATED_AT) ?: ""
+          sendEvent("onQuickMemoSaved", mapOf("id" to id, "text" to text, "createdAt" to createdAt))
+        }
+      }
+      quickMemoReceiver = receiver
+      try {
+        ContextCompat.registerReceiver(
+          context.applicationContext,
+          receiver,
+          IntentFilter(QuickAssistPrefs.ACTION_QUICK_MEMO_SAVED),
+          ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+      } catch (_: Exception) {
+        quickMemoReceiver = null
+      }
     }
 
     OnDestroy {
@@ -63,6 +89,14 @@ class SttNativeModule : Module() {
       SttRecordingService.onPcm = null
       SttRecordingService.onCaptureError = null
       QuickAssistPrefs.onQuickMemoEnqueued = null
+      quickMemoReceiver?.let { receiver ->
+        try {
+          context.applicationContext.unregisterReceiver(receiver)
+        } catch (_: Exception) {
+          // 이미 해제된 경우 조용히 넘어가요.
+        }
+      }
+      quickMemoReceiver = null
     }
 
     Function("startKeepAlive") { title: String, text: String ->

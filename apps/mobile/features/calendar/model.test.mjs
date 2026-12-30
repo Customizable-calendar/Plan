@@ -70,11 +70,13 @@ import {
   computeNodeDisplayTiers,
   computeOverviewCamera,
   extractHashtags,
+  isIsolatedTagNode,
   layoutEgoOrbit,
   layoutGoldenConstellation,
   layoutHashtagGraph,
   layoutTopicPlanets,
   NODE_DRAG_SLOP,
+  partitionConstellationNeighbors,
   resolveClusterHullVisibility,
   resolveEdgeFocusDepth,
   resolveGraphZoomTier,
@@ -3412,4 +3414,118 @@ test('KICK 2.0: computeAmbientNebulaWashes와 커스텀 padX/padY 드래그-드�
   );
   assert.equal(miniArc.segments.length, 3);
   assert(miniArc.segments[1].startDeg - miniArc.segments[0].endDeg >= 29.5);
+});
+
+test('FIX-01: 0차수 고립 태그 공용 슬롯은 가짜 1순위 주제 행성이나 거짓 별자리 위성으로 합쳐지지 않아요', () => {
+  // 연결된 주제 2개(각 3건) + 무관한 0차수 단독 일정 5건
+  const items = [
+    { id: 'b1', title: '백엔드 1', kind: 'event', tags: ['#백엔드', '#배포'] },
+    { id: 'b2', title: '백엔드 2', kind: 'event', tags: ['#백엔드', '#api'] },
+    { id: 'b3', title: '백엔드 3', kind: 'task', tags: ['#배포', '#api'] },
+    { id: 's1', title: '스터디 1', kind: 'event', tags: ['#스터디', '#알고리즘'] },
+    { id: 's2', title: '스터디 2', kind: 'document', tags: ['#스터디', '#영어'] },
+    { id: 's3', title: '스터디 3', kind: 'event', tags: ['#알고리즘', '#영어'] },
+    { id: 'iso-1', title: '치과', kind: 'event', tags: ['#치과'] },
+    { id: 'iso-2', title: '세탁소', kind: 'event', tags: ['#세탁소'] },
+    { id: 'iso-3', title: '보험', kind: 'event', tags: ['#보험'] },
+    { id: 'iso-4', title: '주민센터', kind: 'event', tags: ['#주민센터'] },
+    { id: 'iso-5', title: '미용실', kind: 'event', tags: ['#미용실'] },
+  ];
+  const graph = buildHashtagGraph(items);
+  const isolated = graph.filter(isIsolatedTagNode);
+  assert.equal(isolated.length, 5);
+
+  const planets = aggregateTopicPlanets(graph, { maxPlanets: 6, minClusterSize: 2 });
+  assert.equal(planets.length, 2);
+  const planetTags = new Set(planets.flatMap((p) => p.tags));
+  for (const lone of ['#치과', '#세탁소', '#보험', '#주민센터', '#미용실']) {
+    assert.equal(planetTags.has(lone), false, `isolated tag ${lone} must not enter topic planets`);
+  }
+
+  // 개별 0차수 고립 태그를 heroTag로 열어도 다른 고립 태그가 sibling 위성으로 붙지 않아요.
+  const loneConstellation = layoutGoldenConstellation(graph, {
+    width: 358,
+    height: 336,
+    heroTag: '#치과',
+  });
+  assert.equal(loneConstellation.nodes.length, 1);
+  assert.equal(loneConstellation.hero?.tag, '#치과');
+  assert.equal(loneConstellation.edges.length, 0);
+
+  // 전원 고립 그래프에서는 잡탕 1개 행성이 아니라 개별 단독 태그 단위로 분리 폴백해요.
+  const allIsolated = buildHashtagGraph([
+    { id: 'a', title: '치과', kind: 'event', tags: ['#치과'] },
+    { id: 'b', title: '세탁소', kind: 'event', tags: ['#세탁소'] },
+  ]);
+  const fallback = aggregateTopicPlanets(allIsolated, { maxPlanets: 6, minClusterSize: 2 });
+  assert.equal(fallback.length, 2);
+  assert.deepEqual(
+    fallback.map((p) => p.tagCount),
+    [1, 1],
+  );
+});
+
+test('FIX-02: partitionConstellationNeighbors와 layoutGoldenConstellation은 previousHeroTag·동률 가중치에서도 중복과 누락이 0건이에요', () => {
+  // 1) 동률 가중치(1) 7개 직접 이웃 + items.length 차이 -> 중복·누락 0건
+  const equalWeightItems = [
+    { id: '1', title: 'm1', kind: 'event', tags: ['#회의', '#가이드'] },
+    { id: '2', title: 'm2', kind: 'event', tags: ['#회의', '#계약'] },
+    { id: '3', title: 'm3', kind: 'event', tags: ['#회의', '#디자인'] },
+    { id: '4', title: 'm4', kind: 'event', tags: ['#회의', '#백엔드'] },
+    { id: '5', title: 'm5', kind: 'event', tags: ['#회의', '#스프린트'] },
+    { id: '6', title: 'm6', kind: 'event', tags: ['#회의', '#일정'] },
+    { id: '7', title: 'm7', kind: 'event', tags: ['#회의', '#프론트엔드'] },
+    // items.length 차이를 만들기 위한 추가 항목
+    { id: '8', title: 'e1', kind: 'event', tags: ['#일정'] },
+    { id: '9', title: 'e2', kind: 'event', tags: ['#프론트엔드'] },
+    { id: '10', title: 'e3', kind: 'event', tags: ['#프론트엔드'] },
+  ];
+  const g1 = buildHashtagGraph(equalWeightItems);
+  const hero1 = g1.find((n) => n.tag === '#회의');
+  assert(hero1);
+
+  const part1 = partitionConstellationNeighbors(g1, hero1, { maxSatellites: 6 });
+  const layout1 = layoutGoldenConstellation(g1, { width: 358, height: 336, heroTag: '#회의', maxSatellites: 6 });
+  const stageTags1 = layout1.nodes.filter((n) => n.role === 'satellite').map((n) => n.tag);
+  const overflowTags1 = part1.overflowNeighbors.map((n) => n.tag);
+
+  assert.deepEqual(
+    stageTags1,
+    part1.stageSatellites.map((s) => s.node.tag),
+  );
+  // 상호 배타적 + 합집합이 전체 7개 직접 이웃과 정확히 일치해요(누락 0건, 중복 0건).
+  const overlap1 = stageTags1.filter((t) => overflowTags1.includes(t));
+  assert.deepEqual(overlap1, []);
+  assert.deepEqual(
+    [...stageTags1, ...overflowTags1].sort(),
+    ['#가이드', '#계약', '#디자인', '#백엔드', '#스프린트', '#일정', '#프론트엔드'].sort(),
+  );
+
+  // 2) previousHeroTag가 7번째 이웃('#스프린트')일 때도 스테이지 1번에 고정되고 밀려난 이웃이 overflow로 정확히 이동해요.
+  const part2 = partitionConstellationNeighbors(g1, hero1, {
+    previousHeroTag: '#스프린트',
+    maxSatellites: 6,
+  });
+  const layout2 = layoutGoldenConstellation(g1, {
+    width: 358,
+    height: 336,
+    heroTag: '#회의',
+    previousHeroTag: '#스프린트',
+    maxSatellites: 6,
+  });
+  const stageTags2 = layout2.nodes.filter((n) => n.role === 'satellite').map((n) => n.tag);
+  const overflowTags2 = part2.overflowNeighbors.map((n) => n.tag);
+  assert.equal(stageTags2[0], '#스프린트');
+  assert.equal(overflowTags2.includes('#스프린트'), false);
+  assert.deepEqual(
+    [...stageTags2, ...overflowTags2].sort(),
+    ['#가이드', '#계약', '#디자인', '#백엔드', '#스프린트', '#일정', '#프론트엔드'].sort(),
+  );
+});
+
+test('FIX-03: HashtagGraphSheet의 멀티터치 드래그 취소 가드(aborted)가 오탭과 유령 재드래그를 차단해요', () => {
+  const sheetSrc = readFileSync(new URL('./HashtagGraphSheet.tsx', import.meta.url), 'utf8');
+  assert(sheetSrc.includes('aborted: boolean;'));
+  assert(sheetSrc.includes('if (gesture.aborted) return;'));
+  assert(sheetSrc.includes('gesture.aborted = true;'));
 });

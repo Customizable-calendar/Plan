@@ -53,7 +53,8 @@
         }
       ],
       "./plugins/with-app-shortcuts",
-      "./plugins/with-abi-filters"
+      "./plugins/with-abi-filters",
+      "./plugins/with-assist-fast-start"
     ],
     "experiments": {
       "typedRoutes": true

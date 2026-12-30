@@ -84,8 +84,17 @@ test('Android 디지털 어시스턴트 Manifest, XML 리소스, Kotlin 서비�
     new URL('./android/src/main/java/expo/modules/sttnative/SttNativeModule.kt', import.meta.url),
     'utf8',
   );
+  const prefsKt = readFileSync(
+    new URL('./android/src/main/java/expo/modules/sttnative/QuickAssistPrefs.kt', import.meta.url),
+    'utf8',
+  );
+  const appJson = readFileSync(new URL('../../app.json', import.meta.url), 'utf8');
+  const fastStartPlugin = readFileSync(
+    new URL('../../plugins/with-assist-fast-start.js', import.meta.url),
+    'utf8',
+  );
 
-  // AndroidManifest 필수 선언 및 본 앱 MainActivity 전면화 방지(taskAffinity="" + singleInstance + 투명 테마) 확인
+  // AndroidManifest 필수 선언, :assist 전용 경량 프로세스 격리, 앱 서랍 별도 아이콘 생성 원천 차단 확인
   for (const token of [
     'android:name=".NoteappAssistantService"',
     'android:name=".NoteappAssistantSessionService"',
@@ -98,6 +107,7 @@ test('Android 디지털 어시스턴트 Manifest, XML 리소스, Kotlin 서비�
     'android.service.voice.VoiceInteractionService',
     'android.speech.RecognitionService',
     'android.intent.action.ASSIST',
+    'android:process=":assist"',
     'android:taskAffinity=""',
     'android:launchMode="singleInstance"',
     'android:allowTaskReparenting="false"',
@@ -106,10 +116,33 @@ test('Android 디지털 어시스턴트 Manifest, XML 리소스, Kotlin 서비�
     assert(manifest.includes(token), `AndroidManifest.xml missing ${token}`);
   }
 
-  // 플로팅 투명 테마 확인 (화면 전환 애니메이션 및 불투명 배경 제거)
+  // 앱 서랍에 '막쓰기'/'바로 녹음' 아이콘 없는 별도 앱이 생기지 않도록 LAUNCHER/MAIN intent-filter가 없어야 해요.
+  assert.equal(
+    manifest.includes('android.intent.category.LAUNCHER'),
+    false,
+    'stt-native AndroidManifest must not declare LAUNCHER activities',
+  );
+  assert.equal(
+    manifest.includes('android.intent.action.MAIN'),
+    false,
+    'stt-native AndroidManifest must not declare MAIN activities',
+  );
+  // QuickMemoAssistActivity가 흰색 QuickTile 벡터 아이콘으로 덮어쓰지 않고 앱 기본 아이콘을 상속해요.
+  const assistActivityBlock = manifest.slice(
+    manifest.indexOf('android:name=".QuickMemoAssistActivity"'),
+    manifest.indexOf('android:name=".QuickAssistSettingsActivity"'),
+  );
+  assert.equal(
+    assistActivityBlock.includes('stt_tile_memo'),
+    false,
+    'QuickMemoAssistActivity must inherit branded app icon instead of white QS tile vector',
+  );
+
+  // 플로팅 투명 테마 확인 (화면 전환 애니메이션·프리뷰 창·불투명 배경 제거)
   for (const styleToken of [
     'name="Theme.Noteapp.AssistOverlay"',
     'name="android:windowIsTranslucent">true<',
+    'name="android:windowDisablePreview">true<',
     'name="android:windowBackground">@android:color/transparent<',
     'name="android:windowAnimationStyle">@null<',
   ]) {
@@ -123,16 +156,29 @@ test('Android 디지털 어시스턴트 Manifest, XML 리소스, Kotlin 서비�
   assert(voiceXml.includes('android:supportsAssist="true"'));
   assert(recogXml.includes('android:settingsActivity="expo.modules.sttnative.QuickAssistSettingsActivity"'));
 
+  // 고속 기동 핵심 최적화: AssistStructure/스크린샷 수집 비활성화 + onPrepareShow 즉시 분기 + 크로스 프로세스 파일 잠금/브로드캐스트
   assert(serviceKt.includes('class NoteappAssistantService : VoiceInteractionService()'));
+  assert(serviceKt.includes('override fun onReady()'));
+  assert(serviceKt.includes('SHOW_WITH_ASSIST'));
+  assert(serviceKt.includes('SHOW_WITH_SCREENSHOT'));
+  assert(serviceKt.includes('override fun onPrepareShow('));
+  assert(serviceKt.includes('setUiEnabled(false)'));
   assert(serviceKt.includes('class NoteappAssistantSessionService : VoiceInteractionSessionService()'));
   assert(serviceKt.includes('class NoteappAssistantSession(context: Context) : VoiceInteractionSession(context)'));
   assert(serviceKt.includes('ColorDrawable(Color.TRANSPARENT)'));
   assert(serviceKt.includes('class NoteappRecognitionService : RecognitionService()'));
   assert(activityKt.includes('class QuickAssistSettingsActivity'));
   assert(activityKt.includes('class QuickMemoAssistActivity'));
+  assert(activityKt.includes('fun ensureLegacyLaunchersDisabled('));
   assert(activityKt.includes('override fun onNewIntent(intent: Intent)'));
   assert(activityKt.includes('QuickLaunchHelper.openAssistOverlayPreview(this)'));
   assert(tilesKt.includes('QuickMemoAssistActivity::class.java'));
+  assert(prefsKt.includes('raf.channel.lock()'));
+  assert(prefsKt.includes('ACTION_QUICK_MEMO_SAVED'));
+  assert(moduleKt.includes('ensureLegacyLaunchersDisabled(context)'));
+  assert(moduleKt.includes('ContextCompat.RECEIVER_NOT_EXPORTED'));
+  assert(appJson.includes('./plugins/with-assist-fast-start'));
+  assert(fastStartPlugin.includes('withMainApplication'));
 
   // Expo Native Module 브리지 함수·이벤트 일치 확인
   for (const bridgeName of [
@@ -147,4 +193,35 @@ test('Android 디지털 어시스턴트 Manifest, XML 리소스, Kotlin 서비�
   ]) {
     assert(moduleKt.includes(bridgeName), `SttNativeModule.kt missing ${bridgeName}`);
   }
+});
+
+test('with-assist-fast-start 플러그인은 :assist 프로세스에서 MainApplication 초기화를 멱등하게 건너뛰어요', async () => {
+  const { createRequire } = await import('node:module');
+  const require = createRequire(import.meta.url);
+  const withAssistFastStart = require('../../plugins/with-assist-fast-start.js');
+  const sampleMainApp = [
+    'package com.customizablecalendar.noteapp',
+    'class MainApplication : Application(), ReactApplication {',
+    '  override fun onCreate() {',
+    '    super.onCreate()',
+    '    loadReactNative(this)',
+    '    ApplicationLifecycleDispatcher.onApplicationCreate(this)',
+    '  }',
+    '  override fun onConfigurationChanged(newConfig: Configuration) {',
+    '    super.onConfigurationChanged(newConfig)',
+    '    ApplicationLifecycleDispatcher.onConfigurationChanged(this, newConfig)',
+    '  }',
+    '}',
+  ].join('\n');
+
+  const patchedOnce = withAssistFastStart.patchMainApplicationSource(sampleMainApp);
+  const patchedTwice = withAssistFastStart.patchMainApplicationSource(patchedOnce);
+
+  assert.equal(patchedOnce, patchedTwice, 'plugin patch must be idempotent');
+  const guardMatches = patchedOnce.match(/endsWith\(":assist"\)/g) ?? [];
+  assert.equal(guardMatches.length, 2, 'both onCreate and onConfigurationChanged must be guarded');
+  assert(
+    patchedOnce.indexOf('endsWith(":assist")') < patchedOnce.indexOf('loadReactNative(this)'),
+    ':assist fast-return must run before loadReactNative(this)',
+  );
 });
