@@ -444,6 +444,70 @@ export async function saveCalendarEvent(event: CalendarEvent): Promise<void> {
   if (wasLoading && !isDevDummyMode()) void loadCalendar({ force: true });
 }
 
+export async function saveCalendarTask(input: {
+  id?: string;
+  title: string;
+  startAt?: string;
+  endAt?: string;
+  dueAt?: string;
+  tags?: string[];
+}): Promise<Card> {
+  const { cleanTitle, tags } = stripInlineHashtags(input.title);
+  const trimmed = cleanTitle.trim();
+  if (!trimmed) {
+    throw new Error('할 일 제목을 입력해 주세요.');
+  }
+  if (trimmed.length > 200) {
+    throw new Error('할 일 제목은 200자 이하로 입력해 주세요.');
+  }
+  if (input.startAt && input.endAt) {
+    const startMs = Date.parse(input.startAt);
+    const endMs = Date.parse(input.endAt);
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) {
+      throw new Error('종료 시각은 시작 시각보다 같거나 늦어야 해요.');
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  const id = input.id ?? `cal-task-${Date.now()}`;
+  const resolvedTags = tags.length > 0 ? tags : input.tags;
+  const newCard: Card = {
+    id,
+    type: 'task',
+    status: 'confirmed',
+    title: trimmed,
+    ...(input.startAt ? { startAt: input.startAt } : {}),
+    ...(input.endAt ? { endAt: input.endAt } : {}),
+    ...(input.dueAt ? { dueAt: input.dueAt } : {}),
+    ...(resolvedTags && resolvedTags.length > 0 ? { tags: resolvedTags } : {}),
+    source: {
+      kind: 'note',
+      noteId: 'calendar-direct',
+      span: [0, Math.max(1, trimmed.length)],
+    },
+    createdAt: nowIso,
+  };
+
+  const wasLoading = invalidateInFlightLoad();
+  if (!isDevDummyMode()) {
+    await putCards([newCard]);
+  }
+  if (tags.length > 0) {
+    await setItemManualTags(newCard.id, tags, { syncDb: false });
+  }
+  const exists = state.tasks.some((item) => item.id === newCard.id);
+  const tasks = exists
+    ? state.tasks.map((item) => (item.id === newCard.id ? newCard : item))
+    : [newCard, ...state.tasks];
+  updateCalendarTagCorpus([...state.events, ...tasks]);
+  publish({
+    ...state,
+    tasks,
+  });
+  if (wasLoading && !isDevDummyMode()) void loadCalendar({ force: true });
+  return newCard;
+}
+
 export async function deleteCalendarEvent(id: string): Promise<void> {
   if (id.startsWith(CARD_EVENT_PREFIX)) {
     throw new Error('메모에서 가져온 일정은 카드 화면에서 버리기 또는 수정해 주세요.');

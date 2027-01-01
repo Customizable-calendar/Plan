@@ -46,9 +46,11 @@ import { HashtagGraphSheet } from './HashtagGraphSheet';
 import { TimeCandidates } from './TimeCandidates';
 import { confirmTask, loadCalendar, refreshCalendar, useCalendar } from './data';
 import { recordQuickTaskDone, useExecutionRecords } from './executionStore';
+import { markAllSubplanStepsDone, recordSubplanExecutionFeedback } from './subplanStore';
 import {
   computeMonthCellAnchor,
   dayKey,
+  type DaySheetTargetState,
   eventsOnDay,
   groupEventsByDay,
   interpolateSplitSlideY,
@@ -370,13 +372,7 @@ export function CalendarScreen() {
     anchor?: QuickMenuAnchor;
   }>();
   const monthGridRef = useRef<ComponentRef<typeof View>>(null);
-  const [sheetTarget, setSheetTarget] = useState<{
-    day: string;
-    initialHour?: number;
-    initialTab?: 'agenda' | 'add';
-    editEvent?: CalendarEvent;
-    notice?: string;
-  }>();
+  const [sheetTarget, setSheetTarget] = useState<DaySheetTargetState>();
   const [candidateTask, setCandidateTask] = useState<Card>();
   const [showHashtags, setShowHashtags] = useState(false);
   const [graphFocusTag, setGraphFocusTag] = useState<string>();
@@ -535,9 +531,20 @@ export function CalendarScreen() {
   );
 
   const openDaySheet = useCallback(
-    (targetDay: string, initialHour?: number, initialTab?: 'agenda' | 'add', notice?: string) => {
+    (
+      targetDay: string,
+      initialHour?: number,
+      initialTab?: 'agenda' | 'add',
+      options?: { notice?: string; addKind?: 'event' | 'task' },
+    ) => {
       setDay(targetDay);
-      setSheetTarget({ day: targetDay, initialHour, initialTab, notice });
+      setSheetTarget({
+        day: targetDay,
+        initialHour,
+        initialTab,
+        initialAddKind: options?.addKind,
+        notice: options?.notice,
+      });
     },
     [],
   );
@@ -577,6 +584,11 @@ export function CalendarScreen() {
       }
       const nextDone = !checkedTaskIds.has(task.id);
       void recordQuickTaskDone(task.id, nextDone);
+      if (nextDone) {
+        void markAllSubplanStepsDone(task.id, true);
+      } else {
+        void recordSubplanExecutionFeedback(task.id, { result: 'not_done' });
+      }
     },
     [checkedTaskIds],
   );
@@ -686,7 +698,7 @@ export function CalendarScreen() {
           onPress: () => {
             const targetDay = quickMenuDay;
             setQuickMenuTarget(undefined);
-            openDaySheet(targetDay, undefined, 'add');
+            openDaySheet(targetDay, undefined, 'add', { addKind: 'event' });
           },
         },
         {
@@ -695,7 +707,7 @@ export function CalendarScreen() {
           onPress: () => {
             const targetDay = quickMenuDay;
             setQuickMenuTarget(undefined);
-            openDaySheet(targetDay, undefined, 'agenda');
+            openDaySheet(targetDay, undefined, 'add', { addKind: 'task' });
           },
         },
         {
@@ -991,8 +1003,8 @@ export function CalendarScreen() {
 
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="새 일정 추가"
-          onPress={() => openDaySheet(day, undefined, 'add')}
+          accessibilityLabel="일정 또는 할 일 추가"
+          onPress={() => openDaySheet(day, undefined, 'add', { addKind: 'event' })}
           className="absolute right-5 z-20"
           style={{ bottom: insets.bottom + 20 }}
         >
@@ -1021,13 +1033,14 @@ export function CalendarScreen() {
           day={sheetTarget.day}
           initialHour={sheetTarget.initialHour}
           initialTab={sheetTarget.initialTab}
+          initialAddKind={sheetTarget.initialAddKind}
           initialEditEvent={sheetTarget.editEvent}
           initialNotice={sheetTarget.notice}
           events={sheetDayEvents}
           allEvents={events}
           tasks={tasks}
           onChangeDay={(nextDay, nextNotice) =>
-            openDaySheet(nextDay, undefined, 'agenda', nextNotice)
+            openDaySheet(nextDay, undefined, 'agenda', { notice: nextNotice })
           }
           onSelectTask={handleSelectTaskFromSheet}
           onPressTag={openTagGraph}

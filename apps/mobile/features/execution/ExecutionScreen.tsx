@@ -26,12 +26,16 @@ import {
   diffExecutionRecordDrafts,
   formatKoreanDayHeader,
   HiddenTagDisclosure,
+  markAllSubplanStepsDone,
   recordSlotChoiceFeedback,
+  recordSubplanExecutionFeedback,
   type RescheduleOption,
   shiftDay,
   splitTitleAndTags,
   suggestSlotsAcrossDays,
+  TaskSubplanChecklist,
   timeLabel,
+  useAllTaskSubplans,
   useCalendar,
   useCalendarTagSimilarity,
   useExecutionRecords,
@@ -102,6 +106,7 @@ export function ExecutionScreen() {
   const { tagSimilarity } = useCalendarTagSimilarity(itemsForSimilarity);
   const allExecutionRecords = useExecutionRecords();
   const slotFeedbackEntries = useSlotFeedbackEntries();
+  const allSubplans = useAllTaskSubplans();
 
   const itemTagsById = useMemo(() => {
     const map = new Map<string, readonly string[]>();
@@ -319,6 +324,17 @@ export function ExecutionScreen() {
 
       if (upsertPayload.length > 0) {
         await saveExecutionRecords(upsertPayload);
+        await Promise.all(
+          upsertPayload.map(async (record) => {
+            if (record.result === 'done') {
+              await markAllSubplanStepsDone(record.cardId, true);
+            }
+            await recordSubplanExecutionFeedback(record.cardId, {
+              result: record.result,
+              actualMinutes: record.actualMinutes,
+            });
+          }),
+        );
       }
       if (draftDiff.toRemoveCardIds.length > 0) {
         await removeExecutionRecords(draftDiff.toRemoveCardIds);
@@ -389,9 +405,7 @@ export function ExecutionScreen() {
                 className="min-h-[40px] justify-center rounded-full bg-primary-soft px-3.5"
               >
                 <Text className="text-xs font-bold text-primary-soft-foreground">
-                  {remainingCount === 1
-                    ? '남은 1개 완료'
-                    : `남은 ${remainingCount}개 모두 완료`}
+                  {remainingCount === 1 ? '남은 1개 완료' : `남은 ${remainingCount}개 모두 완료`}
                 </Text>
               </Pressable>
             )
@@ -442,11 +456,19 @@ export function ExecutionScreen() {
                   const uiStatus = toUiStatus(record?.result);
                   const followUp = uiStatus ? FOLLOW_UP[uiStatus] : undefined;
                   const { cleanTitle } = splitTitleAndTags(task.title);
+                  const subplan = allSubplans[task.id];
+                  const subplanDone = subplan ? subplan.steps.filter((s) => s.done).length : 0;
+                  const subplanTotal = subplan ? subplan.steps.length : 0;
                   const scheduleText = task.startAt
                     ? task.endAt
                       ? `${timeLabel(task.startAt)} ~ ${timeLabel(task.endAt)}`
                       : timeLabel(task.startAt)
                     : '시간 미정';
+                  const rowMetaParts = [
+                    scheduleText,
+                    subplanTotal > 0 ? `단계 ${subplanDone}/${subplanTotal}` : '',
+                    record?.actualMinutes ? `실제 ${record.actualMinutes}분` : '',
+                  ].filter(Boolean);
                   const expanded = openId === task.id;
                   const plannedMin = plannedMinutesOf(task);
                   const durationChips = buildDurationChipOptions(plannedMin);
@@ -494,11 +516,7 @@ export function ExecutionScreen() {
                         showStatusBadge
                         expanded={expanded}
                         title={cleanTitle}
-                        meta={
-                          record?.actualMinutes
-                            ? `${scheduleText}, 실제 ${record.actualMinutes}분`
-                            : scheduleText
-                        }
+                        meta={rowMetaParts.join(', ')}
                         status={uiStatus}
                         onToggle={() => toggleQuickDone(task.id)}
                         onPress={() => setOpenId((cur) => (cur === task.id ? null : task.id))}
@@ -508,6 +526,30 @@ export function ExecutionScreen() {
                       </View>
                       {expanded ? (
                         <View className="gap-3 pb-4 pl-9 pt-1">
+                          {subplanTotal > 0 ? (
+                            <View className="border-y border-border">
+                              <TaskSubplanChecklist
+                                taskId={task.id}
+                                syncExecution={false}
+                                onProgressChange={(progress) => {
+                                  if (progress.totalCount <= 0) return;
+                                  if (progress.doneCount === progress.totalCount) {
+                                    choose(task.id, 'done');
+                                  } else if (progress.doneCount > 0) {
+                                    choose(task.id, 'partial');
+                                  } else {
+                                    setDrafts((previous) => {
+                                      const cur = previous[task.id];
+                                      if (!cur || cur.memo || cur.actualMinutes) return previous;
+                                      const next = { ...previous };
+                                      delete next[task.id];
+                                      return next;
+                                    });
+                                  }
+                                }}
+                              />
+                            </View>
+                          ) : null}
                           <StatusPicker
                             value={uiStatus}
                             onChange={(s) => choose(task.id, fromUiStatus(s))}
@@ -570,9 +612,7 @@ export function ExecutionScreen() {
                                     <Text
                                       className={cn(
                                         'text-xs font-semibold',
-                                        active
-                                          ? 'text-primary-soft-foreground'
-                                          : 'text-foreground',
+                                        active ? 'text-primary-soft-foreground' : 'text-foreground',
                                       )}
                                     >
                                       {chip.label} ({chip.minutes}분)

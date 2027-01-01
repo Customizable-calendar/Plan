@@ -11,6 +11,7 @@ import { memo, useMemo, useState } from 'react';
 import { Pressable, ScrollView, View } from 'react-native';
 
 import { HiddenTagDisclosure } from './HiddenTagDisclosure';
+import { TaskSubplanDisclosure } from './TaskSubplanDisclosure';
 import { dayKey, formatTimeRangeLabel, splitTitleAndTags, timeLabel } from './model';
 
 const WEEKDAY_NAMES = ['일', '월', '화', '수', '목', '금', '토'] as const;
@@ -27,7 +28,9 @@ function resolveCalendarLabel(calendarId?: string): string {
 
 function resolveTaskTimeMeta(task: Card): string {
   const startLabel = task.startAt ? timeLabel(task.startAt) : '';
-  if (!startLabel) return '메모에서 만든 카드';
+  if (!startLabel) {
+    return task.source.noteId === 'calendar-direct' ? '캘린더 할 일' : '메모에서 만든 카드';
+  }
   const endLabel = task.endAt ? timeLabel(task.endAt) : '';
   return endLabel ? `${startLabel} ~ ${endLabel}` : `${startLabel} 로 잡음`;
 }
@@ -63,7 +66,12 @@ export const CalendarDayList = memo(function CalendarDayList({
   /** 목록을 얼마나 내렸는지 알려 줘요. 맨 위에서 아래로 끌면 달력이 다시 나오게 하려고 써요 */
   onScrollY?: (y: number) => void;
   onToggleTaskCheck: (task: Card) => void;
-  onOpenDaySheet: (day: string, initialHour?: number, initialTab?: 'agenda' | 'add') => void;
+  onOpenDaySheet: (
+    day: string,
+    initialHour?: number,
+    initialTab?: 'agenda' | 'add',
+    options?: { notice?: string; addKind?: 'event' | 'task' },
+  ) => void;
   onSelectEvent?: (event: CalendarEvent) => void;
   onSelectTask: (task: Card) => void;
   onPressTag: (tag: string) => void;
@@ -99,6 +107,7 @@ export const CalendarDayList = memo(function CalendarDayList({
       className="flex-1"
       contentContainerClassName="gap-2.5 px-4 pt-3"
       contentContainerStyle={{ paddingBottom: 112 + extraBottomPadding }}
+      keyboardShouldPersistTaps="handled"
       scrollEnabled={scrollEnabled}
       bounces={false}
       overScrollMode="never"
@@ -132,7 +141,7 @@ export const CalendarDayList = memo(function CalendarDayList({
         label="일정"
         count={scheduleCount}
         action="추가"
-        onAction={() => onOpenDaySheet(day, undefined, 'add')}
+        onAction={() => onOpenDaySheet(day, undefined, 'add', { addKind: 'event' })}
       />
 
       {scheduleCount === 0 ? (
@@ -192,8 +201,12 @@ export const CalendarDayList = memo(function CalendarDayList({
       <DaySectionTitle
         label="할 일"
         count={openTasks.length}
-        action="저녁에 한 번에 확인"
-        onAction={onOpenExecution}
+        action={openTasks.length === 0 && doneTasks.length === 0 ? '추가' : '저녁에 한 번에 확인'}
+        onAction={
+          openTasks.length === 0 && doneTasks.length === 0
+            ? () => onOpenDaySheet(day, undefined, 'add', { addKind: 'task' })
+            : onOpenExecution
+        }
       />
 
       {openTasks.length === 0 && doneTasks.length === 0 ? (
@@ -213,6 +226,7 @@ export const CalendarDayList = memo(function CalendarDayList({
                   onToggle={() => onToggleTaskCheck(task)}
                   onPress={() => onSelectTask(task)}
                 />
+                <TaskSubplanDisclosure taskId={task.id} indent="check" />
                 <HiddenTagDisclosure
                   itemId={task.id}
                   title={task.title}
@@ -234,14 +248,16 @@ export const CalendarDayList = memo(function CalendarDayList({
               const { cleanTitle } = splitTitleAndTags(task.title);
               const metaText = resolveTaskTimeMeta(task);
               return (
-                <TaskCheckRow
-                  key={task.id}
-                  title={cleanTitle}
-                  meta={metaText}
-                  status="done"
-                  onToggle={() => onToggleTaskCheck(task)}
-                  onPress={() => onSelectTask(task)}
-                />
+                <View key={task.id}>
+                  <TaskCheckRow
+                    title={cleanTitle}
+                    meta={metaText}
+                    status="done"
+                    onToggle={() => onToggleTaskCheck(task)}
+                    onPress={() => onSelectTask(task)}
+                  />
+                  <TaskSubplanDisclosure taskId={task.id} indent="check" />
+                </View>
               );
             })}
           </View>
@@ -285,6 +301,7 @@ export const CalendarDayList = memo(function CalendarDayList({
                       }
                     />
                     <View className="pb-2">
+                      <TaskSubplanDisclosure taskId={task.id} indent="rail" />
                       <HiddenTagDisclosure
                         itemId={task.id}
                         title={task.title}

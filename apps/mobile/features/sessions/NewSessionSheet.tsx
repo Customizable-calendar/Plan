@@ -225,13 +225,6 @@ function TemplateRow(props: { template: Template; icon: IconName; onPress: () =>
       <View className="flex-1 gap-1">
         <Text className="text-base font-bold text-card-foreground">{t.name}</Text>
         <Text className="text-[13px] leading-5 text-muted-foreground">{t.description}</Text>
-        {t.tags?.length ? (
-          <View className="flex-row flex-wrap gap-1 pt-0.5">
-            {t.tags.map((tag) => (
-              <TagBadge key={tag} tag={tag} />
-            ))}
-          </View>
-        ) : null}
       </View>
     </Pressable>
   );
@@ -261,7 +254,7 @@ function GroupRow(props: {
         <Text className="text-[13px] leading-5 text-muted-foreground">{props.description}</Text>
         <View className="flex-row flex-wrap gap-1 pt-0.5">
           {props.formats.map((f) => (
-            <TagBadge key={f} tag={f} />
+            <FormatBadge key={f} label={f} />
           ))}
         </View>
       </View>
@@ -343,11 +336,11 @@ function Chip(props: { label: string; a11y: string; onPress: () => void }) {
   );
 }
 
-/** 작은 태그 배지 (목록 카드와 같이 써요) */
-export function TagBadge({ tag }: { tag: string }) {
+/** 형식 배지 (줄글 위주, 사진 위주) */
+function FormatBadge({ label }: { label: string }) {
   return (
     <View className="rounded-full bg-muted px-2 py-0.5">
-      <Text className="text-[11px] font-medium text-muted-foreground">{tag}</Text>
+      <Text className="text-[11px] font-medium text-muted-foreground">{label}</Text>
     </View>
   );
 }

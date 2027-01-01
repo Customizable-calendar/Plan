@@ -37,6 +37,7 @@ import {
   type TimeSlot,
 } from './model';
 import { recordSlotChoiceFeedback, useSlotFeedbackEntries } from './slotFeedbackStore';
+import { useTaskSubplan } from './subplanStore';
 import { useResolvedCalendarTags } from './tagStore';
 
 type RangeScope = 'today' | 'tomorrow' | 'week' | 'target';
@@ -78,6 +79,7 @@ export function TimeCandidates({
   const insets = useSafeAreaInsets();
   const { events, tasks } = useCalendar();
   const executionRecords = useExecutionRecords();
+  const taskSubplan = useTaskSubplan(task.id);
   const [openedAt] = useState(() => Date.now());
   const [nowMs, setNowMs] = useState(() => openedAt);
 
@@ -132,6 +134,22 @@ export function TimeCandidates({
     if (task.startAt && task.endAt) {
       const diff = Math.round((Date.parse(task.endAt) - Date.parse(task.startAt)) / 60000);
       if (diff === 30 || diff === 60 || diff === 90 || diff === 120) return diff;
+    }
+    if (taskSubplan && taskSubplan.steps.length > 0) {
+      const remaining = taskSubplan.steps
+        .filter((s) => !s.done)
+        .reduce((acc, s) => acc + s.estimatedMinutes, 0);
+      const targetMin = remaining > 0 ? remaining : taskSubplan.totalEstimatedMinutes;
+      let nearest: number = DURATIONS[1];
+      let bestDiff = Infinity;
+      for (const opt of DURATIONS) {
+        const d = Math.abs(opt - targetMin);
+        if (d < bestDiff) {
+          bestDiff = d;
+          nearest = opt;
+        }
+      }
+      return nearest;
     }
     return 60;
   });
@@ -399,7 +417,7 @@ export function TimeCandidates({
     ? formatTimeRangeLabel(effectiveCandidate.startAt, effectiveCandidate.endAt)
     : '';
   const effectiveDay = effectiveCandidate
-    ? effectiveCandidate.day ?? dayKey(effectiveCandidate.startAt)
+    ? (effectiveCandidate.day ?? dayKey(effectiveCandidate.startAt))
     : '';
   const primaryLabel = saving
     ? '저장 중'
