@@ -371,9 +371,9 @@ function detectTitleTimeCue(title: string): TitleTimeCue | undefined {
   return undefined;
 }
 
-type ActivityArchetype = 'workout' | 'deep' | 'collab' | 'study' | 'general';
+export type ActivityArchetype = 'workout' | 'deep' | 'collab' | 'study' | 'general';
 
-function detectActivityArchetype(tags: readonly string[], title: string): ActivityArchetype {
+export function detectActivityArchetype(tags: readonly string[], title: string): ActivityArchetype {
   const joined = `${tags.join(' ')} ${title.toLowerCase()}`;
   if (
     /(#운동|#러닝|#달리기|#조깅|#헬스|#헬스장|#요가|#필라테스|#스트레칭|#건강|러닝|조깅|헬스|운동|요가|스트레칭)/.test(
@@ -1316,6 +1316,7 @@ export interface DaySheetTargetState {
   day: string;
   initialHour?: number;
   initialTab?: 'agenda' | 'add';
+  initialAddKind?: 'event' | 'task';
   editEvent?: CalendarEvent;
   notice?: string;
 }

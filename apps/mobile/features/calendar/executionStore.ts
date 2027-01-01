@@ -45,6 +45,13 @@ const DEMO_HISTORY_PROFILE: Record<
   'calendar-demo-15': { result: 'done', actualMinutes: 90, daysAgo: 1 },
   'calendar-demo-17': { result: 'done', actualMinutes: 90, daysAgo: 4 },
   'calendar-demo-18': { result: 'done', actualMinutes: 90, daysAgo: 5 },
+  'calendar-demo-19': { result: 'done', actualMinutes: 80, daysAgo: 6 },
+  'calendar-demo-21': { result: 'done', actualMinutes: 75, daysAgo: 5 },
+  'calendar-demo-23': { result: 'done', actualMinutes: 55, daysAgo: 2 },
+  'calendar-demo-27': { result: 'done', actualMinutes: 60, daysAgo: 3 },
+  'calendar-demo-32': { result: 'done', actualMinutes: 110, daysAgo: 7 },
+  'calendar-demo-33': { result: 'done', actualMinutes: 75, daysAgo: 4 },
+  'calendar-demo-35': { result: 'done', actualMinutes: 95, daysAgo: 3 },
 };
 
 let recordsState: ExecutionRecord[] = [];
@@ -291,6 +298,57 @@ export async function recordQuickTaskDone(cardId: string, done: boolean): Promis
       recordedAt: new Date().toISOString(),
     },
   ]);
+}
+
+const subplanSyncQueues = new Map<string, Promise<void>>();
+
+/** 세부 계획 체크 진행률에 맞춰 수행 기록(done / partial / 미확인)을 카드별 직렬 큐로 동기화해요. */
+export function syncSubplanProgressToExecution(
+  cardId: string,
+  progress: { doneCount: number; totalCount: number },
+): Promise<void> {
+  const prev = subplanSyncQueues.get(cardId) ?? Promise.resolve();
+  const next = prev
+    .catch(() => {})
+    .then(async () => {
+      if (progress.totalCount <= 0) return;
+      const existing = recordsState.find((r) => r.cardId === cardId);
+
+      if (progress.doneCount === progress.totalCount) {
+        await saveExecutionRecords([
+          {
+            id: existing?.id ?? `exec-${cardId}`,
+            cardId,
+            result: 'done',
+            ...(existing?.actualMinutes ? { actualMinutes: existing.actualMinutes } : {}),
+            ...(existing?.memo ? { memo: existing.memo } : {}),
+            recordedAt: new Date().toISOString(),
+          },
+        ]);
+        return;
+      }
+
+      if (progress.doneCount > 0) {
+        await saveExecutionRecords([
+          {
+            id: existing?.id ?? `exec-${cardId}`,
+            cardId,
+            result: 'partial',
+            ...(existing?.actualMinutes ? { actualMinutes: existing.actualMinutes } : {}),
+            ...(existing?.memo ? { memo: existing.memo } : {}),
+            recordedAt: new Date().toISOString(),
+          },
+        ]);
+        return;
+      }
+
+      // 모든 단계가 해제되었고 별도 메모·실제 소요 시간이 없으면 미확인 상태로 되돌려요.
+      if (existing && !existing.memo && !existing.actualMinutes) {
+        await removeExecutionRecords([cardId]);
+      }
+    });
+  subplanSyncQueues.set(cardId, next);
+  return next;
 }
 
 function subscribeExecutionRecords(notify: () => void): () => void {

@@ -14,10 +14,12 @@ import {
 } from '@noteapp/ui';
 import { router } from 'expo-router';
 import {
+  CheckIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
   ClipboardCheckIcon,
   PencilLineIcon,
+  PlusIcon,
   SparklesIcon,
   Trash2Icon,
   XIcon,
@@ -31,11 +33,13 @@ import {
   Pressable,
   ScrollView,
   type ScrollViewInstance,
+  TextInput,
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { HiddenTagDisclosure } from './HiddenTagDisclosure';
+import { TaskSubplanDisclosure } from './TaskSubplanDisclosure';
 import { formatClock, TimeWheel } from './TimeWheel';
 import { extractAutoHashtags } from './autoTags';
 import { useCalendarTagSimilarity } from './embeddingEngine';
@@ -43,6 +47,8 @@ import {
   computeChronotypeProfile,
   computeSlotPreferenceBonus,
   estimateRealisticDuration,
+  getSeoulDayType,
+  type TimeBucket,
 } from './executionIntelligence';
 import { useExecutionRecords } from './executionStore';
 import { recordSlotChoiceFeedback, useSlotFeedbackEntries } from './slotFeedbackStore';
@@ -52,7 +58,14 @@ import {
   confirmTask,
   deleteCalendarEvent,
   saveCalendarEvent,
+  saveCalendarTask,
 } from './data';
+import type { SubplanRecommendation, SubplanStep } from './subplanEngine';
+import {
+  recommendSubplanForTask,
+  saveTaskSubplanWithLearning,
+  useSubplanEpisodes,
+} from './subplanStore';
 import {
   busyHoursOnDay,
   dayKey,
@@ -73,8 +86,23 @@ import {
 import { useCalendarTagContext, useResolvedCalendarTags } from './tagStore';
 
 type SheetTab = 'agenda' | 'add';
+type AddKind = 'event' | 'task';
 const WEEKDAY_NAMES = ['일', '월', '화', '수', '목', '금', '토'] as const;
 const MAX_FREE_RANGES = 4;
+const STEP_MINUTE_CYCLE = [10, 15, 20, 30, 45, 60] as const;
+
+function nextStepMinutes(current: number): number {
+  const idx = STEP_MINUTE_CYCLE.findIndex((m) => m > current);
+  return idx >= 0 ? STEP_MINUTE_CYCLE[idx] : STEP_MINUTE_CYCLE[0];
+}
+
+function hourToTimeBucket(hour: number): TimeBucket {
+  if (hour < 9) return 'early';
+  if (hour < 12) return 'morning';
+  if (hour < 18) return 'afternoon';
+  if (hour < 21) return 'evening';
+  return 'night';
+}
 
 /** 「1시간 30분」처럼 읽기 쉬운 길이 */
 function durationLabel(minutes: number): string {
@@ -150,6 +178,7 @@ export function CalendarDaySheet({
   day,
   initialHour,
   initialTab,
+  initialAddKind,
   initialEditEvent,
   initialNotice,
   events,
@@ -163,6 +192,7 @@ export function CalendarDaySheet({
   day: string;
   initialHour?: number;
   initialTab?: SheetTab;
+  initialAddKind?: AddKind;
   initialEditEvent?: CalendarEvent;
   initialNotice?: string;
   events: CalendarEvent[];
@@ -197,6 +227,17 @@ export function CalendarDaySheet({
       ? 'add'
       : (initialTab ?? (initialHour !== undefined && unscheduled.length === 0 ? 'add' : 'agenda')),
   );
+  const [addKind, setAddKind] = useState<AddKind>(() =>
+    initialEditEvent ? 'event' : (initialAddKind ?? 'event'),
+  );
+  const [taskHasTime, setTaskHasTime] = useState(true);
+  const [draftSteps, setDraftSteps] = useState<SubplanStep[]>([]);
+  const [initialSuggestedSteps, setInitialSuggestedSteps] = useState<SubplanStep[]>([]);
+  const [subplanRec, setSubplanRec] = useState<SubplanRecommendation | null>(null);
+  const [recommendedForTitle, setRecommendedForTitle] = useState('');
+  const [subplanDirty, setSubplanDirty] = useState(false);
+  const [newStepText, setNewStepText] = useState('');
+  const [didTouchDuration, setDidTouchDuration] = useState(false);
   const [formDay, setFormDay] = useState(() => initialForm?.day ?? day);
   const [title, setTitle] = useState(() => initialForm?.title ?? '');
   const [previewTagsOpen, setPreviewTagsOpen] = useState(false);
@@ -239,6 +280,15 @@ export function CalendarDaySheet({
         : (initialTab ??
             (initialHour !== undefined && unscheduledCountRef.current === 0 ? 'add' : 'agenda')),
     );
+    setAddKind(initialEditEvent ? 'event' : (initialAddKind ?? 'event'));
+    setTaskHasTime(true);
+    setDraftSteps([]);
+    setInitialSuggestedSteps([]);
+    setSubplanRec(null);
+    setRecommendedForTitle('');
+    setSubplanDirty(false);
+    setNewStepText('');
+    setDidTouchDuration(false);
     setFormDay(nextDefaults?.day ?? day);
     setTitle(nextDefaults?.title ?? '');
     setPreviewTagsOpen(false);
@@ -255,10 +305,12 @@ export function CalendarDaySheet({
     setNotice(initialNotice ?? '');
     setOpenedAt(Date.now());
     scrollRef.current?.scrollTo({ y: 0, animated: false });
-  }, [day, initialEditEvent, initialHour, initialNotice, initialTab]);
+  }, [day, initialAddKind, initialEditEvent, initialHour, initialNotice, initialTab]);
 
   const isEditing = editingEvent !== null;
   const isEditingCardEvent = Boolean(editingEvent?.id.startsWith('card-event:'));
+  const isTaskMode = !isEditing && addKind === 'task';
+  const showTimeFields = isTaskMode ? taskHasTime : !allDay;
 
   const weekday = WEEKDAY_NAMES[new Date(`${day}T12:00:00+09:00`).getUTCDay()];
   const dayHeading = `${Number(day.slice(5, 7))}월 ${Number(day.slice(8, 10))}일 ${weekday}요일`;
@@ -273,8 +325,7 @@ export function CalendarDaySheet({
       formDay === day
         ? dayTasks
         : tasks.filter(
-            (t) =>
-              t.status !== 'dismissed' && Boolean(t.startAt && dayKey(t.startAt) === formDay),
+            (t) => t.status !== 'dismissed' && Boolean(t.startAt && dayKey(t.startAt) === formDay),
           ),
     [day, dayTasks, formDay, tasks],
   );
@@ -304,20 +355,20 @@ export function CalendarDaySheet({
 
   // 고른 시간이 다른 일정이나 시간 잡은 할 일과 겹치는지 (종일 일정과 수정 중인 자기 자신은 빼요)
   const overlapsOther = useMemo(() => {
-    if (allDay) return false;
+    if (!showTimeFields) return false;
     const startMs = Date.parse(`${formDay}T${pad2(selectedHour)}:${pad2(selectedMinute)}:00+09:00`);
     if (!Number.isFinite(startMs)) return false;
     const startAt = new Date(startMs).toISOString();
     const endAt = new Date(startMs + durationMinutes * 60000).toISOString();
     return hasEventOverlap(startAt, endAt, formBusyItems, editingEvent?.id);
   }, [
-    allDay,
     durationMinutes,
     editingEvent?.id,
     formBusyItems,
     formDay,
     selectedHour,
     selectedMinute,
+    showTimeFields,
   ]);
 
   // 타임라인 빈 시간 칸을 눌렀을 때 1시간 빠른 배정이 가능한지 미리 계산해요.
@@ -422,29 +473,86 @@ export function CalendarDaySheet({
     [autoPreviewTags, openedAt, slotFeedbackEntries, tagSimilarity],
   );
 
-  const durationEstimate = useMemo(() => {
-    const est = estimateRealisticDuration(60, executionRecords, tasks, {
-      targetTags: autoPreviewTags,
-      itemTagsById,
-      tagSimilarity,
-      now: openedAt,
-    });
-    return {
-      ...est,
-      shouldSuggest: est.shouldSuggest && Math.abs(est.predictedMinutes - durationMinutes) >= 15,
-    };
+  const baseDurationEstimate = useMemo(
+    () =>
+      estimateRealisticDuration(60, executionRecords, tasks, {
+        targetTags: autoPreviewTags,
+        itemTagsById,
+        tagSimilarity,
+        now: openedAt,
+      }),
+    [autoPreviewTags, executionRecords, itemTagsById, openedAt, tagSimilarity, tasks],
+  );
+
+  const durationEstimate = useMemo(
+    () => ({
+      ...baseDurationEstimate,
+      shouldSuggest:
+        baseDurationEstimate.shouldSuggest &&
+        Math.abs(baseDurationEstimate.predictedMinutes - durationMinutes) >= 15,
+    }),
+    [baseDurationEstimate, durationMinutes],
+  );
+
+  const subplanEpisodes = useSubplanEpisodes();
+  const manualPlannedMinutes = didTouchDuration ? durationMinutes : undefined;
+
+  // 할 일 제목을 입력하면 250ms 디바운스 후 과거 이력 기반으로 세부 계획을 조용히 채워요.
+  useEffect(() => {
+    if (!isTaskMode || subplanDirty) return;
+    const clean = title.trim();
+    const delayMs = clean.length < 2 ? 0 : 250;
+    const timer = setTimeout(() => {
+      if (clean.length < 2) {
+        setDraftSteps([]);
+        setInitialSuggestedSteps([]);
+        setSubplanRec(null);
+        setRecommendedForTitle('');
+        return;
+      }
+      const dayMidMs = Date.parse(`${formDay}T12:00:00+09:00`);
+      const rec = recommendSubplanForTask(
+        {
+          taskTitle: clean,
+          tags: autoPreviewTags,
+          plannedMinutes: manualPlannedMinutes,
+          timeBucket: taskHasTime ? hourToTimeBucket(selectedHour) : undefined,
+          dayType: Number.isFinite(dayMidMs) ? getSeoulDayType(dayMidMs) : undefined,
+        },
+        {
+          tagSimilarity,
+          durationEstimate: baseDurationEstimate.confident ? baseDurationEstimate : null,
+          now: openedAt,
+        },
+      );
+      setDraftSteps(rec.steps);
+      setInitialSuggestedSteps(rec.steps);
+      setSubplanRec(rec);
+      setRecommendedForTitle(clean);
+      if (manualPlannedMinutes === undefined && rec.totalEstimatedMinutes >= 15) {
+        setDurationMinutes(
+          Math.max(15, Math.min(480, Math.round(rec.totalEstimatedMinutes / 5) * 5)),
+        );
+      }
+    }, delayMs);
+    return () => clearTimeout(timer);
   }, [
     autoPreviewTags,
-    durationMinutes,
-    executionRecords,
-    itemTagsById,
+    baseDurationEstimate,
+    formDay,
+    isTaskMode,
+    manualPlannedMinutes,
     openedAt,
+    selectedHour,
+    subplanDirty,
+    subplanEpisodes,
     tagSimilarity,
-    tasks,
+    taskHasTime,
+    title,
   ]);
 
   const addEventRecommendations = useMemo(() => {
-    if (allDay || title.trim().length < 2) return [];
+    if (!showTimeFields || title.trim().length < 2) return [];
     const dayStartMs = Date.parse(`${formDay}T00:00:00+09:00`);
     const scanStart = Number.isFinite(dayStartMs) ? Math.min(openedAt, dayStartMs) : openedAt;
     const otherEvents = editingEvent
@@ -462,7 +570,6 @@ export function CalendarDaySheet({
       now: scanStart,
     });
   }, [
-    allDay,
     allKnownEvents,
     autoPreviewTags,
     chronotypeProfile,
@@ -472,6 +579,7 @@ export function CalendarDaySheet({
     itemTagsById,
     openedAt,
     preferenceBonus,
+    showTimeFields,
     tagSimilarity,
     tasks,
     title,
@@ -522,6 +630,7 @@ export function CalendarDaySheet({
   function startEditEvent(ev: CalendarEvent) {
     const defaults = parseEventFormDefaults(ev);
     setEditingEvent(ev);
+    setAddKind('event');
     setFormDay(defaults.day);
     setTitle(defaults.title);
     setAllDay(ev.id.startsWith('card-event:') ? false : defaults.allDay);
@@ -532,13 +641,27 @@ export function CalendarDaySheet({
     setOpenPicker(null);
     setPreviewTagsOpen(false);
     setPendingDeleteEvent(null);
+    setDraftSteps([]);
+    setInitialSuggestedSteps([]);
+    setSubplanRec(null);
+    setRecommendedForTitle('');
+    setSubplanDirty(false);
+    setNewStepText('');
+    setDidTouchDuration(false);
     setError('');
     setNotice('');
     setTab('add');
   }
 
-  function resetToNewEvent(targetHour = initialHour ?? 9, targetDuration = 60) {
+  function resetToNewEvent(
+    targetHour = initialHour ?? 9,
+    targetDuration = 60,
+    nextKind: AddKind = 'event',
+    nextTaskHasTime = true,
+  ) {
     setEditingEvent(null);
+    setAddKind(nextKind);
+    setTaskHasTime(nextTaskHasTime);
     setFormDay(day);
     setTitle('');
     setAllDay(false);
@@ -549,6 +672,206 @@ export function CalendarDaySheet({
     setOpenPicker(null);
     setPreviewTagsOpen(false);
     setPendingDeleteEvent(null);
+    setDraftSteps([]);
+    setInitialSuggestedSteps([]);
+    setSubplanRec(null);
+    setRecommendedForTitle('');
+    setSubplanDirty(false);
+    setNewStepText('');
+    setDidTouchDuration(false);
+  }
+
+  function syncTotalDurationFromSteps(steps: readonly SubplanStep[]) {
+    if (didTouchDuration || steps.length === 0) return;
+    const sum = steps.reduce((acc, s) => acc + s.estimatedMinutes, 0);
+    if (sum >= 15) {
+      setDurationMinutes(Math.max(15, Math.min(480, Math.round(sum / 5) * 5)));
+    }
+  }
+
+  function handleToggleDraftStep(stepId: string) {
+    setSubplanDirty(true);
+    setDraftSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, done: !s.done } : s)));
+  }
+
+  function handleEditDraftStepTitle(stepId: string, nextTitle: string) {
+    setSubplanDirty(true);
+    setDraftSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, title: nextTitle } : s)));
+  }
+
+  function handleBlurDraftStep(stepId: string) {
+    setDraftSteps((prev) => {
+      const target = prev.find((s) => s.id === stepId);
+      if (!target || target.title.trim().length > 0) return prev;
+      const next = prev.filter((s) => s.id !== stepId);
+      syncTotalDurationFromSteps(next);
+      return next;
+    });
+  }
+
+  function handleCycleDraftStepMinutes(stepId: string) {
+    setSubplanDirty(true);
+    setDraftSteps((prev) => {
+      const next = prev.map((s) =>
+        s.id === stepId ? { ...s, estimatedMinutes: nextStepMinutes(s.estimatedMinutes) } : s,
+      );
+      syncTotalDurationFromSteps(next);
+      return next;
+    });
+  }
+
+  function handleRemoveDraftStep(stepId: string) {
+    setSubplanDirty(true);
+    setDraftSteps((prev) => {
+      const next = prev.filter((s) => s.id !== stepId);
+      syncTotalDurationFromSteps(next);
+      return next;
+    });
+  }
+
+  function handleAddDraftStep() {
+    const cleaned = newStepText.trim();
+    if (!cleaned) return;
+    setSubplanDirty(true);
+    setDraftSteps((prev) => {
+      const next: SubplanStep[] = [
+        ...prev,
+        {
+          id: `user-step-${Date.now()}-${prev.length}`,
+          title: cleaned,
+          canonicalTemplate: '',
+          estimatedMinutes: 15,
+          done: false,
+          source: 'user',
+        },
+      ];
+      syncTotalDurationFromSteps(next);
+      return next;
+    });
+    setNewStepText('');
+  }
+
+  async function handleSaveTask() {
+    Keyboard.dismiss();
+    const trimmed = title.trim();
+    if (!trimmed) {
+      setError('할 일 제목을 입력해 주세요.');
+      return;
+    }
+    if (trimmed.length > MAX_EVENT_TITLE_LENGTH) {
+      setError(`할 일 제목은 ${MAX_EVENT_TITLE_LENGTH}자 이하로 입력해 주세요.`);
+      return;
+    }
+    setBusyId('save-event');
+    setError('');
+    setNotice('');
+    try {
+      // 250ms 디바운스 도중 바로 저장을 누른 경우에도 최신 제목 기준 추천을 동기 보정해요.
+      const dayMidMs = Date.parse(`${formDay}T12:00:00+09:00`);
+      let effectiveDraftSteps = draftSteps;
+      let effectiveSuggestedSteps = initialSuggestedSteps;
+      let effectiveRec = subplanRec;
+      let effectiveDuration = durationMinutes;
+
+      if (!subplanDirty && trimmed.length >= 2 && recommendedForTitle !== trimmed) {
+        const freshRec = recommendSubplanForTask(
+          {
+            taskTitle: trimmed,
+            tags: autoPreviewTags,
+            plannedMinutes: manualPlannedMinutes,
+            timeBucket: taskHasTime ? hourToTimeBucket(selectedHour) : undefined,
+            dayType: Number.isFinite(dayMidMs) ? getSeoulDayType(dayMidMs) : undefined,
+          },
+          {
+            tagSimilarity,
+            durationEstimate: baseDurationEstimate.confident ? baseDurationEstimate : null,
+            now: openedAt,
+          },
+        );
+        effectiveDraftSteps = freshRec.steps;
+        effectiveSuggestedSteps = freshRec.steps;
+        effectiveRec = freshRec;
+        if (manualPlannedMinutes === undefined && freshRec.totalEstimatedMinutes >= 15) {
+          effectiveDuration = Math.max(
+            15,
+            Math.min(480, Math.round(freshRec.totalEstimatedMinutes / 5) * 5),
+          );
+        }
+      }
+
+      const pendingStepText = newStepText.trim();
+      const combinedSteps: SubplanStep[] = pendingStepText
+        ? [
+            ...effectiveDraftSteps,
+            {
+              id: `user-step-${Date.now()}-${effectiveDraftSteps.length}`,
+              title: pendingStepText,
+              canonicalTemplate: '',
+              estimatedMinutes: 15,
+              done: false,
+              source: 'user',
+            },
+          ]
+        : effectiveDraftSteps;
+      const cleanFinalSteps = combinedSteps.filter((s) => s.title.trim().length > 0);
+      const startAt = taskHasTime
+        ? new Date(
+            `${formDay}T${pad2(selectedHour)}:${pad2(selectedMinute)}:00+09:00`,
+          ).toISOString()
+        : undefined;
+      const endAt =
+        taskHasTime && startAt
+          ? new Date(Date.parse(startAt) + effectiveDuration * 60000).toISOString()
+          : undefined;
+      const dueAt = !taskHasTime ? new Date(`${formDay}T23:59:00+09:00`).toISOString() : undefined;
+
+      const savedTargetDay = formDay;
+      const savedCard = await saveCalendarTask({
+        title: trimmed,
+        startAt,
+        endAt,
+        dueAt,
+        tags: autoPreviewTags,
+      });
+
+      if (cleanFinalSteps.length > 0 || effectiveSuggestedSteps.length > 0) {
+        await saveTaskSubplanWithLearning({
+          taskId: savedCard.id,
+          taskTitle: savedCard.title,
+          tags: savedCard.tags ?? autoPreviewTags,
+          plannedMinutes: effectiveDuration,
+          timeBucket: taskHasTime ? hourToTimeBucket(selectedHour) : undefined,
+          dayType: Number.isFinite(dayMidMs) ? getSeoulDayType(dayMidMs) : undefined,
+          suggestedSteps: effectiveSuggestedSteps,
+          finalSteps: cleanFinalSteps,
+          recommendation: effectiveRec,
+        });
+      }
+
+      if (taskHasTime && startAt) {
+        void recordSlotChoiceFeedback({
+          tags: savedCard.tags ?? autoPreviewTags,
+          chosenStartAt: startAt,
+          topRecommendedStartAt: addEventRecommendations[0]?.startAt,
+        });
+      }
+
+      resetToNewEvent();
+      const savedMessage =
+        cleanFinalSteps.length > 0
+          ? `할 일과 세부 계획 ${cleanFinalSteps.length}단계를 저장했어요.`
+          : '할 일을 저장했어요.';
+      if (savedTargetDay !== day) {
+        onChangeDay(savedTargetDay, savedMessage);
+        return;
+      }
+      setNotice(savedMessage);
+      setTab('agenda');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '할 일을 저장하지 못했어요.');
+    } finally {
+      setBusyId('');
+    }
   }
 
   async function handleDeleteEvent(eventId: string) {
@@ -634,7 +957,16 @@ export function CalendarDaySheet({
   }
 
   const agendaTabLabel = `일정 ${dayEvents.length + dayTasks.length}`;
-  const addTabLabel = isEditing ? '일정 수정' : '새 일정';
+  const addTabLabel = isEditing ? '일정 수정' : '추가';
+  const totalDraftStepMinutes = draftSteps.reduce((acc, s) => acc + s.estimatedMinutes, 0);
+  const subplanDurationLabel =
+    draftSteps.length > 0
+      ? `${draftSteps.length}단계, ${durationLabel(totalDraftStepMinutes)}`
+      : '';
+  const subplanProvenanceCaption =
+    draftSteps.length > 0 && !subplanDirty && subplanRec?.provenanceLabel
+      ? subplanRec.provenanceLabel
+      : '';
 
   return (
     <Modal visible transparent animationType="slide" onRequestClose={onClose}>
@@ -984,6 +1316,7 @@ export function CalendarDaySheet({
                               }
                             />
                             <View className="pb-1">
+                              <TaskSubplanDisclosure taskId={task.id} indent="rail" />
                               <HiddenTagDisclosure
                                 itemId={task.id}
                                 title={task.title}
@@ -1000,7 +1333,15 @@ export function CalendarDaySheet({
                 </View>
 
                 <View className="gap-1">
-                  <DaySectionTitle label="시간 안 잡은 할 일" count={unscheduled.length} />
+                  <DaySectionTitle
+                    label="시간 안 잡은 할 일"
+                    count={unscheduled.length}
+                    action="추가"
+                    onAction={() => {
+                      resetToNewEvent(initialHour ?? 9, 60, 'task', false);
+                      setTab('add');
+                    }}
+                  />
 
                   {unscheduled.length === 0 ? (
                     <Text className="py-1 text-xs text-muted-foreground">
@@ -1050,6 +1391,7 @@ export function CalendarDaySheet({
                             }
                           />
                           <View className="pb-1">
+                            <TaskSubplanDisclosure taskId={task.id} indent="rail" />
                             <HiddenTagDisclosure
                               itemId={task.id}
                               title={task.title}
@@ -1078,9 +1420,44 @@ export function CalendarDaySheet({
 
             {tab === 'add' && (
               <View className="gap-3.5">
+                {!isEditing ? (
+                  <View accessibilityRole="tablist" className="flex-row rounded-lg bg-muted p-0.5">
+                    {(['event', 'task'] as const).map((kind) => {
+                      const active = addKind === kind;
+                      return (
+                        <Pressable
+                          key={kind}
+                          accessibilityRole="tab"
+                          accessibilityState={{ selected: active }}
+                          onPress={() => {
+                            setAddKind(kind);
+                            setError('');
+                            setOpenPicker(null);
+                          }}
+                          className={`min-h-[40px] flex-1 items-center justify-center rounded-md ${
+                            active ? 'bg-background shadow-sm shadow-black/10' : ''
+                          }`}
+                        >
+                          <Text
+                            className={`text-xs ${
+                              active
+                                ? 'font-bold text-foreground'
+                                : 'font-medium text-muted-foreground'
+                            }`}
+                          >
+                            {kind === 'event' ? '일정' : '할 일'}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                ) : null}
+
                 <View className="gap-1.5">
                   <View className="flex-row items-center justify-between">
-                    <Text className="text-xs font-bold text-muted-foreground">일정 제목</Text>
+                    <Text className="text-xs font-bold text-muted-foreground">
+                      {isTaskMode ? '할 일 제목' : '일정 제목'}
+                    </Text>
                     {title.length >= 160 && (
                       <Text className="text-[11px] text-muted-foreground">
                         {title.length}/{MAX_EVENT_TITLE_LENGTH}
@@ -1096,7 +1473,9 @@ export function CalendarDaySheet({
                       setTitle(text);
                       if (error) setError('');
                     }}
-                    placeholder="예: 주간 백엔드 API 명세 회의"
+                    placeholder={
+                      isTaskMode ? '예: 결제 모듈 API 명세서 작성' : '예: 주간 백엔드 API 명세 회의'
+                    }
                   />
                   {title.trim().length > 0 && (
                     <View className="gap-1.5 pt-1">
@@ -1129,6 +1508,113 @@ export function CalendarDaySheet({
                   )}
                 </View>
 
+                {isTaskMode ? (
+                  <View className="gap-1.5">
+                    <View className="gap-0.5">
+                      <View className="flex-row items-center justify-between gap-2">
+                        <Text className="shrink-0 text-xs font-bold text-muted-foreground">
+                          세부 계획
+                        </Text>
+                        {subplanDurationLabel ? (
+                          <Text className="text-xs font-medium text-muted-foreground">
+                            {subplanDurationLabel}
+                          </Text>
+                        ) : null}
+                      </View>
+                      {subplanProvenanceCaption ? (
+                        <Text numberOfLines={1} className="text-[11px] text-muted-foreground">
+                          {subplanProvenanceCaption}
+                        </Text>
+                      ) : null}
+                    </View>
+                    <View className="border-y border-border">
+                      {draftSteps.map((step, index) => (
+                        <View key={step.id}>
+                          {index > 0 ? <View className="h-px bg-border" /> : null}
+                          <View className="min-h-[44px] flex-row items-center gap-1 py-0.5">
+                            <Pressable
+                              accessibilityRole="checkbox"
+                              accessibilityLabel={`${step.title} ${step.done ? '완료 취소' : '완료 표시'}`}
+                              accessibilityState={{ checked: step.done }}
+                              onPress={() => handleToggleDraftStep(step.id)}
+                              className="-ml-2 h-10 w-10 items-center justify-center active:opacity-70"
+                            >
+                              <View
+                                className={`h-[18px] w-[18px] items-center justify-center rounded border ${
+                                  step.done
+                                    ? 'border-primary bg-primary'
+                                    : 'border-input bg-background'
+                                }`}
+                              >
+                                {step.done ? (
+                                  <Icon
+                                    as={CheckIcon}
+                                    size={12}
+                                    className="text-primary-foreground"
+                                  />
+                                ) : null}
+                              </View>
+                            </Pressable>
+                            <TextInput
+                              value={step.title}
+                              onChangeText={(next) => handleEditDraftStepTitle(step.id, next)}
+                              onBlur={() => handleBlurDraftStep(step.id)}
+                              maxLength={120}
+                              returnKeyType="done"
+                              accessibilityLabel={`세부 계획 ${index + 1}단계`}
+                              className={`min-w-0 flex-1 py-1 text-[14px] web:outline-none ${
+                                step.done ? 'text-muted-foreground line-through' : 'text-foreground'
+                              }`}
+                            />
+                            <Pressable
+                              accessibilityRole="button"
+                              accessibilityLabel={`${step.title} 예상 시간 ${step.estimatedMinutes}분 변경`}
+                              onPress={() => handleCycleDraftStepMinutes(step.id)}
+                              className="min-h-[40px] min-w-[40px] items-center justify-center px-1.5 active:opacity-70"
+                            >
+                              <Text className="text-xs tabular-nums text-muted-foreground">
+                                {step.estimatedMinutes}분
+                              </Text>
+                            </Pressable>
+                            <Pressable
+                              accessibilityRole="button"
+                              accessibilityLabel={`${step.title} 단계 삭제`}
+                              onPress={() => handleRemoveDraftStep(step.id)}
+                              className="h-10 w-10 items-center justify-center active:opacity-70"
+                            >
+                              <Icon as={XIcon} size={14} className="text-muted-foreground" />
+                            </Pressable>
+                          </View>
+                        </View>
+                      ))}
+                      {draftSteps.length > 0 ? <View className="h-px bg-border" /> : null}
+                      <View className="min-h-[44px] flex-row items-center gap-2 py-0.5">
+                        <Icon as={PlusIcon} size={15} className="text-muted-foreground" />
+                        <TextInput
+                          value={newStepText}
+                          onChangeText={setNewStepText}
+                          onSubmitEditing={handleAddDraftStep}
+                          placeholder="단계 추가"
+                          maxLength={120}
+                          returnKeyType="done"
+                          accessibilityLabel="세부 계획 단계 추가"
+                          className="min-w-0 flex-1 py-1 text-[14px] text-foreground placeholder:text-muted-foreground web:outline-none"
+                        />
+                        {newStepText.trim().length > 0 ? (
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel="세부 계획 단계 추가"
+                            onPress={handleAddDraftStep}
+                            className="min-h-[40px] min-w-[40px] items-center justify-center px-2 active:opacity-70"
+                          >
+                            <Text className="text-xs font-semibold text-primary">추가</Text>
+                          </Pressable>
+                        ) : null}
+                      </View>
+                    </View>
+                  </View>
+                ) : null}
+
                 <View className="h-12 flex-row items-center justify-between border-y border-border">
                   <Text className="text-[15px] text-foreground">날짜</Text>
                   <View className="flex-row items-center gap-1.5">
@@ -1156,7 +1642,27 @@ export function CalendarDaySheet({
                   </View>
                 </View>
 
-                {isEditingCardEvent ? (
+                {isTaskMode ? (
+                  <View className="gap-1">
+                    <View className="h-12 flex-row items-center justify-between">
+                      <Text className="text-[15px] text-foreground">시간 지정</Text>
+                      <Switch
+                        accessibilityLabel="시간 지정"
+                        hitSlop={10}
+                        checked={taskHasTime}
+                        onCheckedChange={(next) => {
+                          setTaskHasTime(next);
+                          setOpenPicker(null);
+                        }}
+                      />
+                    </View>
+                    {!taskHasTime ? (
+                      <Text className="text-xs text-muted-foreground">
+                        {formDayLabel} 마감, 시간 미정으로 저장해요.
+                      </Text>
+                    ) : null}
+                  </View>
+                ) : isEditingCardEvent ? (
                   <Text className="text-xs text-muted-foreground">
                     메모에서 가져온 일정은 시간을 지정해 수정해요.
                   </Text>
@@ -1173,14 +1679,16 @@ export function CalendarDaySheet({
                   </View>
                 )}
 
-                {!allDay && (
+                {showTimeFields && (
                   <>
                     {addEventRecommendations.length > 0 && (
                       <View className="gap-1.5">
                         <View className="flex-row items-center gap-1.5">
                           <Icon as={SparklesIcon} size={13} className="text-ai" />
                           <Text className="text-xs font-bold text-ai">
-                            {formDay !== day ? `맞춤 시간 추천 (${formDayLabel})` : '맞춤 시간 추천'}
+                            {formDay !== day
+                              ? `맞춤 시간 추천 (${formDayLabel})`
+                              : '맞춤 시간 추천'}
                           </Text>
                         </View>
                         <View className="flex-row flex-wrap gap-1.5">
@@ -1209,16 +1717,18 @@ export function CalendarDaySheet({
                           })}
                         </View>
                         <Text className="text-[11px] text-muted-foreground">
-                          {(
-                            addEventRecommendations.find((slot) => {
-                              const match = /^(\d{2}):(\d{2})$/.exec(timeLabel(slot.startAt));
-                              return (
-                                Boolean(match) &&
-                                selectedHour === Number(match![1]) &&
-                                selectedMinute === Number(match![2])
-                              );
-                            }) ?? addEventRecommendations[0]
-                          ).reason}
+                          {
+                            (
+                              addEventRecommendations.find((slot) => {
+                                const match = /^(\d{2}):(\d{2})$/.exec(timeLabel(slot.startAt));
+                                return (
+                                  Boolean(match) &&
+                                  selectedHour === Number(match![1]) &&
+                                  selectedMinute === Number(match![2])
+                                );
+                              }) ?? addEventRecommendations[0]
+                            ).reason
+                          }
                         </Text>
                       </View>
                     )}
@@ -1252,9 +1762,10 @@ export function CalendarDaySheet({
                         <View className="pb-3">
                           <TimeWheel
                             minutes={endMinutes % (24 * 60)}
-                            onChange={(m) =>
-                              setDurationMinutes(resolveEndDurationMinutes(startMinutes, m))
-                            }
+                            onChange={(m) => {
+                              setDidTouchDuration(true);
+                              setDurationMinutes(resolveEndDurationMinutes(startMinutes, m));
+                            }}
                           />
                         </View>
                       ) : null}
@@ -1268,7 +1779,10 @@ export function CalendarDaySheet({
                         <Pressable
                           accessibilityRole="button"
                           hitSlop={8}
-                          onPress={() => setDurationMinutes(durationEstimate.predictedMinutes)}
+                          onPress={() => {
+                            setDidTouchDuration(true);
+                            setDurationMinutes(durationEstimate.predictedMinutes);
+                          }}
                         >
                           <Text className="text-xs font-bold text-primary">
                             비슷한 일은 보통 {durationLabel(durationEstimate.predictedMinutes)}
@@ -1335,10 +1849,16 @@ export function CalendarDaySheet({
                 <Button
                   size="lg"
                   disabled={busyId === 'save-event'}
-                  onPress={() => void handleSaveEvent()}
+                  onPress={() => void (isTaskMode ? handleSaveTask() : handleSaveEvent())}
                 >
                   <Text>
-                    {busyId === 'save-event' ? '저장 중' : isEditing ? '수정 저장' : '일정 저장'}
+                    {busyId === 'save-event'
+                      ? '저장 중'
+                      : isEditing
+                        ? '수정 저장'
+                        : isTaskMode
+                          ? '할 일 저장'
+                          : '일정 저장'}
                   </Text>
                 </Button>
               </View>

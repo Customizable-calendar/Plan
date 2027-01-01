@@ -1,9 +1,4 @@
-import {
-  normalizeHashtagList,
-  type Session,
-  type Template,
-  type TemplateCategory,
-} from '@noteapp/shared';
+import type { Session, Template, TemplateCategory } from '@noteapp/shared';
 import { DaySectionTitle, Icon, ScrollChips, Text, TreeRow } from '@noteapp/ui';
 import { router, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import {
@@ -12,11 +7,8 @@ import {
   FileUpIcon,
   FolderIcon,
   FolderOpenIcon,
-  HashIcon,
-  LayersIcon,
   PlusIcon,
   SearchIcon,
-  SparklesIcon,
   Trash2Icon,
   XIcon,
 } from 'lucide-react-native';
@@ -24,16 +16,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Pressable, ScrollView, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import {
-  buildCorpusFrequency,
-  cleanDocumentBodyExcerpt,
-  extractDocumentAutoHashtags,
-  HashtagGraphSheet,
-  useCalendar,
-} from '@/features/calendar';
 import { useDataContextVersion } from '@/lib/local-first';
 import { importMarkdownFiles } from '@/lib/markdown-io';
-import { listTagCategories } from '@/lib/tag-categories';
 import { useThemeColors } from '@/lib/theme';
 
 import { ConfirmDialog } from './ConfirmDialog';
@@ -45,7 +29,6 @@ import {
   listRecentTemplates,
   listTemplates,
   removeDraftSession,
-  saveDocumentTags,
 } from './data';
 import { shortDate } from './format';
 import { GROUPS, groupOf, variantName } from './groups';
@@ -65,7 +48,6 @@ export function SessionsListScreen() {
   const { colors } = useThemeColors();
   const insets = useSafeAreaInsets();
   const [category, setCategory] = useState<TemplateCategory>();
-  const [selectedTag, setSelectedTag] = useState<string>();
   const [query, setQuery] = useState('');
   const [items, setItems] = useState<DocumentItem[] | null>(null);
   const [templates, setTemplates] = useState<Template[]>([]);
@@ -80,13 +62,10 @@ export function SessionsListScreen() {
   const [actionTarget, setActionTarget] = useState<DocumentItem | null>(null);
   const [deleting, setDeleting] = useState<DocumentItem | null>(null);
   const [importing, setImporting] = useState(false);
-  const [autoExtracting, setAutoExtracting] = useState(false);
   const [batchExporting, setBatchExporting] = useState(false);
-  const [graphView, setGraphView] = useState<'tags' | 'documents' | null>(null);
   const [mdNotice, setMdNotice] = useState<{ text: string; tone: 'ok' | 'error' } | null>(null);
   const [reload, setReload] = useState(0);
   const dataVersion = useDataContextVersion();
-  const calendar = useCalendar();
 
   useFocusEffect(useCallback(() => setReload((n) => n + 1), []));
 
@@ -124,33 +103,12 @@ export function SessionsListScreen() {
     };
   }, [category, query, reload, dataVersion]);
 
-  const availableTags = useMemo(() => {
-    if (!items) return [];
-    const counts = new Map<string, number>();
-    for (const item of items) {
-      for (const tag of item.document.tags ?? []) {
-        counts.set(tag, (counts.get(tag) ?? 0) + 1);
-      }
-    }
-    return [...counts.entries()]
-      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'ko'))
-      .map(([tag]) => tag);
-  }, [items]);
-
-  const effectiveTag = selectedTag && availableTags.includes(selectedTag) ? selectedTag : undefined;
-
-  const visibleItems = useMemo(() => {
-    if (!items) return null;
-    if (!effectiveTag) return items;
-    return items.filter((item) => item.document.tags?.includes(effectiveTag));
-  }, [effectiveTag, items]);
-
   // 양식별로 문서를 묶어 폴더 트리로 보여 줘요.
   // 블로그처럼 양식이 여러 개인 분류는 '블로그' 폴더 하나에 모두 넣어요. 주제와 형식은 문서 옆에 작게 보여요.
   const groups = useMemo(() => {
-    if (!visibleItems) return [];
+    if (!items) return [];
     const map = new Map<string, Folder>();
-    for (const item of visibleItems) {
+    for (const item of items) {
       const template = item.template;
       const isMarkdown = item.document.templateId === 'markdown';
       const id = template?.id ?? (isMarkdown ? 'markdown' : 'other');
@@ -171,7 +129,7 @@ export function SessionsListScreen() {
       map.set(id, group);
     }
     return [...map.values()];
-  }, [visibleItems]);
+  }, [items]);
 
   const confirmDelete = async () => {
     if (!deleting) return;
@@ -244,88 +202,6 @@ export function SessionsListScreen() {
     }
   };
 
-  /** 보이는 세션 글에서 로컬 규칙으로 해시태그를 자동 추출해 DB(docs_documents.tags)에 저장해요. */
-  const handleAutoExtractSessionTags = async () => {
-    const targets = visibleItems ?? [];
-    if (autoExtracting || targets.length === 0) return;
-    setAutoExtracting(true);
-    setMdNotice(null);
-    try {
-      const categories = await listTagCategories().catch(() => []);
-      const preferredTags = normalizeHashtagList(categories.flatMap((c) => c.tags));
-      const corpusDocs = items ?? targets;
-      const corpusFreq = buildCorpusFrequency(
-        corpusDocs.map(({ document, template }) => ({
-          title: `${document.title} ${cleanDocumentBodyExcerpt(document.body, 320, template)}`,
-          tags: document.tags,
-        })),
-      );
-      let updatedCount = 0;
-      let totalAdded = 0;
-      let totalRemoved = 0;
-      let anyExtracted = false;
-
-      try {
-        for (const { document, template } of targets) {
-          const result = extractDocumentAutoHashtags(document, {
-            template,
-            templateTags: template?.tags,
-            preferredTags,
-            corpusFreq,
-            corpusDocCount: corpusDocs.length,
-          });
-          if (result.extractedTags.length > 0) anyExtracted = true;
-          const nextTags = normalizeHashtagList(result.mergedTags);
-          const currentTags = normalizeHashtagList(document.tags);
-          const currentSet = new Set(currentTags);
-          const nextSet = new Set(nextTags);
-          const added = nextTags.filter((tag) => !currentSet.has(tag));
-          const removed = currentTags.filter((tag) => !nextSet.has(tag));
-          if (added.length > 0 || removed.length > 0) {
-            await saveDocumentTags(document, nextTags);
-            updatedCount += 1;
-            totalAdded += added.length;
-            totalRemoved += removed.length;
-          }
-        }
-      } finally {
-        if (updatedCount > 0) {
-          setReload((n) => n + 1);
-        }
-      }
-
-      if (updatedCount > 0) {
-        const cleanText =
-          totalRemoved > 0 && totalAdded > 0
-            ? `세션 문서 ${updatedCount}건에 해시태그 ${totalAdded}개를 추가하고 불필요한 태그 ${totalRemoved}개를 정리했어요.`
-            : totalRemoved > 0
-              ? `세션 문서 ${updatedCount}건에서 불필요한 해시태그 ${totalRemoved}개를 정리했어요.`
-              : `세션 문서 ${updatedCount}건에 해시태그 ${totalAdded}개를 자동 추출해 저장했어요.`;
-        setMdNotice({
-          text: cleanText,
-          tone: 'ok',
-        });
-      } else if (!anyExtracted) {
-        setMdNotice({
-          text: '제목이나 본문 내용이 부족해 추출할 해시태그가 없어요.',
-          tone: 'error',
-        });
-      } else {
-        setMdNotice({
-          text: '모든 세션 문서에 이미 적절한 해시태그가 반영되어 있어요.',
-          tone: 'ok',
-        });
-      }
-    } catch {
-      setMdNotice({
-        text: '세션 해시태그 자동추출에 실패했어요. 잠시 후 다시 해 볼까요?',
-        tone: 'error',
-      });
-    } finally {
-      setAutoExtracting(false);
-    }
-  };
-
   return (
     <View className="flex-1 bg-background">
       <Stack.Screen
@@ -333,15 +209,6 @@ export function SessionsListScreen() {
           title: '세션',
           headerRight: () => (
             <View className="mr-2 flex-row items-center gap-2">
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="해시태그 연결망 열기"
-                onPress={() => setGraphView('tags')}
-                hitSlop={8}
-                className="h-8 w-8 items-center justify-center rounded-full border border-border bg-card active:bg-muted"
-              >
-                <Icon as={HashIcon} size={15} className="text-primary" />
-              </Pressable>
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="문서 파일(.md, .txt) 가져오기"
@@ -378,7 +245,7 @@ export function SessionsListScreen() {
           <TextInput
             value={query}
             onChangeText={setQuery}
-            placeholder="제목, 내용, 태그로 찾기"
+            placeholder="제목, 내용으로 찾기"
             placeholderTextColor={colors.mutedForeground}
             accessibilityLabel="세션 검색"
             returnKeyType="search"
@@ -396,16 +263,6 @@ export function SessionsListScreen() {
           active={category ?? 'all'}
           onChange={(k) => setCategory(CATEGORIES.find((c) => c.key === k)?.value)}
         />
-        {availableTags.length > 0 ? (
-          <ScrollChips
-            items={[
-              { key: 'all-tags', label: '전체 태그' },
-              ...availableTags.map((tag) => ({ key: tag, label: tag })),
-            ]}
-            active={effectiveTag ?? 'all-tags'}
-            onChange={(key) => setSelectedTag(key === 'all-tags' ? undefined : key)}
-          />
-        ) : null}
       </View>
 
       {mdNotice ? (
@@ -448,43 +305,15 @@ export function SessionsListScreen() {
           </View>
         ) : null}
 
-        {visibleItems === null ? (
+        {items === null ? (
           <Text className="py-6 text-center text-sm text-muted-foreground">불러오는 중</Text>
         ) : groups.length === 0 ? (
           <Text className="py-6 text-center text-sm text-muted-foreground">
-            {query || category || effectiveTag
-              ? '조건에 맞는 문서가 없어요.'
-              : '아직 쓴 문서가 없어요.'}
+            {query || category ? '조건에 맞는 문서가 없어요.' : '아직 쓴 문서가 없어요.'}
           </Text>
         ) : (
           <View>
-            <View className="flex-row flex-wrap items-center justify-between gap-2">
-              <DaySectionTitle label="자료함" count={visibleItems.length} />
-              <View className="flex-row items-center gap-1.5">
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="긴 글 주제 군집 보기"
-                  onPress={() => setGraphView('documents')}
-                  className="flex-row items-center gap-1 rounded-full border border-border bg-card px-2.5 py-1 active:bg-muted"
-                >
-                  <Icon as={LayersIcon} size={13} className="text-primary" />
-                  <Text className="text-xs font-semibold text-foreground">주제 군집</Text>
-                </Pressable>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="해시태그 자동추출"
-                  accessibilityState={{ disabled: autoExtracting }}
-                  disabled={autoExtracting}
-                  onPress={() => void handleAutoExtractSessionTags()}
-                  className="flex-row items-center gap-1 rounded-full border border-primary/30 bg-primary-soft px-3 py-1 active:opacity-80"
-                >
-                  <Icon as={SparklesIcon} size={13} className="text-primary-soft-foreground" />
-                  <Text className="text-xs font-semibold text-primary-soft-foreground">
-                    {autoExtracting ? '추출 중' : '해시태그 자동추출'}
-                  </Text>
-                </Pressable>
-              </View>
-            </View>
+            <DaySectionTitle label="자료함" count={items.length} />
             {groups.map((group) => (
               <FolderTree
                 key={group.id}
@@ -533,16 +362,6 @@ export function SessionsListScreen() {
         items={items ?? []}
         onClose={() => setBatchExporting(false)}
       />
-      {graphView ? (
-        <HashtagGraphSheet
-          events={calendar.events}
-          tasks={calendar.tasks}
-          initialSource={graphView === 'documents' ? 'sessions' : 'all'}
-          initialView={graphView}
-          initialTag={effectiveTag}
-          onClose={() => setGraphView(null)}
-        />
-      ) : null}
 
       <ConfirmDialog
         visible={deleting !== null}
@@ -599,9 +418,8 @@ function FolderTree(props: {
       {expanded ? (
         <>
           {folder.docs.map((item) => {
-            const firstTags = item.document.tags?.slice(0, 2).join(' ');
             // 블로그 폴더에서는 어떤 양식인지(맛집, 사진 등)도 앞에 붙여요.
-            const meta = [variantName(item.template), firstTags, shortDate(item.document.updatedAt)]
+            const meta = [variantName(item.template), shortDate(item.document.updatedAt)]
               .filter(Boolean)
               .join(' ');
             return (
