@@ -269,6 +269,11 @@ export function ExecutionScreen() {
       const draft = drafts[task.id];
       if (draft) {
         await saveExecutionRecords([{ ...draft, recordedAt: new Date().toISOString() }]);
+        await recordSubplanExecutionFeedback(task.id, {
+          result: draft.result,
+          actualMinutes: draft.actualMinutes,
+          memo: draft.memo,
+        });
       }
       await confirmAndSaveTimeSlot(
         task.id,
@@ -324,17 +329,16 @@ export function ExecutionScreen() {
 
       if (upsertPayload.length > 0) {
         await saveExecutionRecords(upsertPayload);
-        await Promise.all(
-          upsertPayload.map(async (record) => {
-            if (record.result === 'done') {
-              await markAllSubplanStepsDone(record.cardId, true);
-            }
-            await recordSubplanExecutionFeedback(record.cardId, {
-              result: record.result,
-              actualMinutes: record.actualMinutes,
-            });
-          }),
-        );
+        for (const record of upsertPayload) {
+          if (record.result === 'done') {
+            await markAllSubplanStepsDone(record.cardId, true);
+          }
+          await recordSubplanExecutionFeedback(record.cardId, {
+            result: record.result,
+            actualMinutes: record.actualMinutes,
+            memo: record.memo,
+          });
+        }
       }
       if (draftDiff.toRemoveCardIds.length > 0) {
         await removeExecutionRecords(draftDiff.toRemoveCardIds);

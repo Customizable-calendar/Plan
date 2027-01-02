@@ -62,9 +62,11 @@ import {
 } from './data';
 import type { SubplanRecommendation, SubplanStep } from './subplanEngine';
 import {
+  embedSubplanQueryVector,
   recommendSubplanForTask,
   saveTaskSubplanWithLearning,
   useSubplanEpisodes,
+  useSubplanVectorsVersion,
 } from './subplanStore';
 import {
   busyHoursOnDay,
@@ -238,6 +240,7 @@ export function CalendarDaySheet({
   const [subplanDirty, setSubplanDirty] = useState(false);
   const [newStepText, setNewStepText] = useState('');
   const [didTouchDuration, setDidTouchDuration] = useState(false);
+  const [appliedDurationSuggestion, setAppliedDurationSuggestion] = useState(false);
   const [formDay, setFormDay] = useState(() => initialForm?.day ?? day);
   const [title, setTitle] = useState(() => initialForm?.title ?? '');
   const [previewTagsOpen, setPreviewTagsOpen] = useState(false);
@@ -289,6 +292,7 @@ export function CalendarDaySheet({
     setSubplanDirty(false);
     setNewStepText('');
     setDidTouchDuration(false);
+    setAppliedDurationSuggestion(false);
     setFormDay(nextDefaults?.day ?? day);
     setTitle(nextDefaults?.title ?? '');
     setPreviewTagsOpen(false);
@@ -440,16 +444,24 @@ export function CalendarDaySheet({
   }, [resolvedTagById]);
 
   const effectiveCorpusFreq = resolvedCorpusFreq.size > 0 ? resolvedCorpusFreq : corpusFreq;
+  const [debouncedTitle, setDebouncedTitle] = useState(title);
+  useEffect(() => {
+    const clean = title.trim();
+    const delay = clean.length < 2 ? 0 : 180;
+    const timer = setTimeout(() => setDebouncedTitle(title), delay);
+    return () => clearTimeout(timer);
+  }, [title]);
+
   const autoPreviewTags = useMemo(
     () =>
-      title.trim().length > 0
-        ? extractAutoHashtags(title, {
+      debouncedTitle.trim().length > 0
+        ? extractAutoHashtags(debouncedTitle, {
             level: tagLevel,
             corpusFreq: effectiveCorpusFreq,
             preferredTags,
           })
         : [],
-    [effectiveCorpusFreq, preferredTags, tagLevel, title],
+    [debouncedTitle, effectiveCorpusFreq, preferredTags, tagLevel],
   );
 
   const chronotypeProfile = useMemo(
@@ -473,81 +485,153 @@ export function CalendarDaySheet({
     [autoPreviewTags, openedAt, slotFeedbackEntries, tagSimilarity],
   );
 
+  const manualPlannedMinutes = didTouchDuration ? durationMinutes : undefined;
   const baseDurationEstimate = useMemo(
     () =>
-      estimateRealisticDuration(60, executionRecords, tasks, {
+      estimateRealisticDuration(manualPlannedMinutes ?? 60, executionRecords, tasks, {
         targetTags: autoPreviewTags,
         itemTagsById,
         tagSimilarity,
         now: openedAt,
       }),
-    [autoPreviewTags, executionRecords, itemTagsById, openedAt, tagSimilarity, tasks],
+    [
+      autoPreviewTags,
+      executionRecords,
+      itemTagsById,
+      manualPlannedMinutes,
+      openedAt,
+      tagSimilarity,
+      tasks,
+    ],
   );
 
   const durationEstimate = useMemo(
     () => ({
       ...baseDurationEstimate,
       shouldSuggest:
+        !appliedDurationSuggestion &&
         baseDurationEstimate.shouldSuggest &&
         Math.abs(baseDurationEstimate.predictedMinutes - durationMinutes) >= 15,
     }),
-    [baseDurationEstimate, durationMinutes],
+    [appliedDurationSuggestion, baseDurationEstimate, durationMinutes],
   );
 
   const subplanEpisodes = useSubplanEpisodes();
-  const manualPlannedMinutes = didTouchDuration ? durationMinutes : undefined;
+  const subplanVectorsVersion = useSubplanVectorsVersion();
+  const selectedTimeBucket = taskHasTime ? hourToTimeBucket(selectedHour) : undefined;
 
   // 할 일 제목을 입력하면 250ms 디바운스 후 과거 이력 기반으로 세부 계획을 조용히 채워요.
   useEffect(() => {
     if (!isTaskMode || subplanDirty) return;
+    let alive = true;
     const clean = title.trim();
     const delayMs = clean.length < 2 ? 0 : 250;
     const timer = setTimeout(() => {
+      if (!alive) return;
       if (clean.length < 2) {
         setDraftSteps([]);
         setInitialSuggestedSteps([]);
         setSubplanRec(null);
         setRecommendedForTitle('');
+        if (!didTouchDuration) setDurationMinutes(60);
         return;
       }
+      const freshTags = extractAutoHashtags(clean, {
+        level: tagLevel,
+        corpusFreq: effectiveCorpusFreq,
+        preferredTags,
+      });
+      const freshDurationEstimate = !didTouchDuration
+        ? estimateRealisticDuration(60, executionRecords, tasks, {
+            targetTags: freshTags,
+            itemTagsById,
+            tagSimilarity,
+            now: openedAt,
+          })
+        : null;
+      const confidentDurationEstimate = freshDurationEstimate?.confident
+        ? freshDurationEstimate
+        : null;
       const dayMidMs = Date.parse(`${formDay}T12:00:00+09:00`);
+      const applyRecommendation = (rec: SubplanRecommendation) => {
+        if (!alive) return;
+        setDraftSteps(rec.steps);
+        setInitialSuggestedSteps(rec.steps);
+        setSubplanRec(rec);
+        setRecommendedForTitle(clean);
+        if (manualPlannedMinutes === undefined) {
+          if (rec.decomposability === 'atomic') {
+            setDurationMinutes(
+              Math.max(15, Math.min(480, Math.round(rec.totalEstimatedMinutes / 5) * 5)),
+            );
+          } else if (rec.steps.length > 0 && rec.totalEstimatedMinutes >= 15) {
+            setDurationMinutes(
+              Math.max(15, Math.min(480, Math.round(rec.totalEstimatedMinutes / 5) * 5)),
+            );
+          }
+        }
+      };
+
       const rec = recommendSubplanForTask(
         {
           taskTitle: clean,
-          tags: autoPreviewTags,
+          tags: freshTags,
           plannedMinutes: manualPlannedMinutes,
-          timeBucket: taskHasTime ? hourToTimeBucket(selectedHour) : undefined,
+          timeBucket: selectedTimeBucket,
           dayType: Number.isFinite(dayMidMs) ? getSeoulDayType(dayMidMs) : undefined,
         },
         {
           tagSimilarity,
-          durationEstimate: baseDurationEstimate.confident ? baseDurationEstimate : null,
+          durationEstimate: confidentDurationEstimate,
           now: openedAt,
         },
       );
-      setDraftSteps(rec.steps);
-      setInitialSuggestedSteps(rec.steps);
-      setSubplanRec(rec);
-      setRecommendedForTitle(clean);
-      if (manualPlannedMinutes === undefined && rec.totalEstimatedMinutes >= 15) {
-        setDurationMinutes(
-          Math.max(15, Math.min(480, Math.round(rec.totalEstimatedMinutes / 5) * 5)),
-        );
+      applyRecommendation(rec);
+
+      // 로컬 Model2Vec 벡터가 준비된 기기에서는 비동기 Tier-1 밀집 검색으로 조용히 정교화해요.
+      if (subplanVectorsVersion > 0 && rec.decomposability !== 'atomic') {
+        void embedSubplanQueryVector(clean, freshTags).then((queryVector) => {
+          if (!alive || !queryVector) return;
+          const denseRec = recommendSubplanForTask(
+            {
+              taskTitle: clean,
+              tags: freshTags,
+              plannedMinutes: manualPlannedMinutes,
+              timeBucket: selectedTimeBucket,
+              dayType: Number.isFinite(dayMidMs) ? getSeoulDayType(dayMidMs) : undefined,
+            },
+            {
+              tagSimilarity,
+              durationEstimate: confidentDurationEstimate,
+              queryVector,
+              now: openedAt,
+            },
+          );
+          applyRecommendation(denseRec);
+        });
       }
     }, delayMs);
-    return () => clearTimeout(timer);
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
   }, [
-    autoPreviewTags,
-    baseDurationEstimate,
+    didTouchDuration,
+    effectiveCorpusFreq,
+    executionRecords,
     formDay,
     isTaskMode,
+    itemTagsById,
     manualPlannedMinutes,
     openedAt,
-    selectedHour,
+    preferredTags,
+    selectedTimeBucket,
     subplanDirty,
     subplanEpisodes,
+    subplanVectorsVersion,
+    tagLevel,
     tagSimilarity,
-    taskHasTime,
+    tasks,
     title,
   ]);
 
@@ -648,6 +732,7 @@ export function CalendarDaySheet({
     setSubplanDirty(false);
     setNewStepText('');
     setDidTouchDuration(false);
+    setAppliedDurationSuggestion(false);
     setError('');
     setNotice('');
     setTab('add');
@@ -679,6 +764,7 @@ export function CalendarDaySheet({
     setSubplanDirty(false);
     setNewStepText('');
     setDidTouchDuration(false);
+    setAppliedDurationSuggestion(false);
   }
 
   function syncTotalDurationFromSteps(steps: readonly SubplanStep[]) {
@@ -773,29 +859,52 @@ export function CalendarDaySheet({
       let effectiveRec = subplanRec;
       let effectiveDuration = durationMinutes;
 
+      const freshSaveTags = extractAutoHashtags(trimmed, {
+        level: tagLevel,
+        corpusFreq: effectiveCorpusFreq,
+        preferredTags,
+      });
+
       if (!subplanDirty && trimmed.length >= 2 && recommendedForTitle !== trimmed) {
+        const freshSaveDurationEstimate = !didTouchDuration
+          ? estimateRealisticDuration(60, executionRecords, tasks, {
+              targetTags: freshSaveTags,
+              itemTagsById,
+              tagSimilarity,
+              now: openedAt,
+            })
+          : null;
         const freshRec = recommendSubplanForTask(
           {
             taskTitle: trimmed,
-            tags: autoPreviewTags,
+            tags: freshSaveTags,
             plannedMinutes: manualPlannedMinutes,
-            timeBucket: taskHasTime ? hourToTimeBucket(selectedHour) : undefined,
+            timeBucket: selectedTimeBucket,
             dayType: Number.isFinite(dayMidMs) ? getSeoulDayType(dayMidMs) : undefined,
           },
           {
             tagSimilarity,
-            durationEstimate: baseDurationEstimate.confident ? baseDurationEstimate : null,
+            durationEstimate: freshSaveDurationEstimate?.confident
+              ? freshSaveDurationEstimate
+              : null,
             now: openedAt,
           },
         );
         effectiveDraftSteps = freshRec.steps;
         effectiveSuggestedSteps = freshRec.steps;
         effectiveRec = freshRec;
-        if (manualPlannedMinutes === undefined && freshRec.totalEstimatedMinutes >= 15) {
-          effectiveDuration = Math.max(
-            15,
-            Math.min(480, Math.round(freshRec.totalEstimatedMinutes / 5) * 5),
-          );
+        if (manualPlannedMinutes === undefined) {
+          if (freshRec.decomposability === 'atomic') {
+            effectiveDuration = Math.max(
+              15,
+              Math.min(480, Math.round(freshRec.totalEstimatedMinutes / 5) * 5),
+            );
+          } else if (freshRec.steps.length > 0 && freshRec.totalEstimatedMinutes >= 15) {
+            effectiveDuration = Math.max(
+              15,
+              Math.min(480, Math.round(freshRec.totalEstimatedMinutes / 5) * 5),
+            );
+          }
         }
       }
 
@@ -814,6 +923,16 @@ export function CalendarDaySheet({
           ]
         : effectiveDraftSteps;
       const cleanFinalSteps = combinedSteps.filter((s) => s.title.trim().length > 0);
+      if (
+        manualPlannedMinutes === undefined &&
+        cleanFinalSteps.length > 0 &&
+        (pendingStepText.length > 0 || cleanFinalSteps.length !== effectiveDraftSteps.length)
+      ) {
+        const stepSum = cleanFinalSteps.reduce((acc, s) => acc + s.estimatedMinutes, 0);
+        if (stepSum >= 15) {
+          effectiveDuration = Math.max(15, Math.min(480, Math.round(stepSum / 5) * 5));
+        }
+      }
       const startAt = taskHasTime
         ? new Date(
             `${formDay}T${pad2(selectedHour)}:${pad2(selectedMinute)}:00+09:00`,
@@ -831,16 +950,16 @@ export function CalendarDaySheet({
         startAt,
         endAt,
         dueAt,
-        tags: autoPreviewTags,
+        tags: freshSaveTags,
       });
 
       if (cleanFinalSteps.length > 0 || effectiveSuggestedSteps.length > 0) {
         await saveTaskSubplanWithLearning({
           taskId: savedCard.id,
           taskTitle: savedCard.title,
-          tags: savedCard.tags ?? autoPreviewTags,
+          tags: savedCard.tags ?? freshSaveTags,
           plannedMinutes: effectiveDuration,
-          timeBucket: taskHasTime ? hourToTimeBucket(selectedHour) : undefined,
+          timeBucket: selectedTimeBucket,
           dayType: Number.isFinite(dayMidMs) ? getSeoulDayType(dayMidMs) : undefined,
           suggestedSteps: effectiveSuggestedSteps,
           finalSteps: cleanFinalSteps,
@@ -850,7 +969,7 @@ export function CalendarDaySheet({
 
       if (taskHasTime && startAt) {
         void recordSlotChoiceFeedback({
-          tags: savedCard.tags ?? autoPreviewTags,
+          tags: savedCard.tags ?? freshSaveTags,
           chosenStartAt: startAt,
           topRecommendedStartAt: addEventRecommendations[0]?.startAt,
         });
@@ -930,8 +1049,13 @@ export function CalendarDaySheet({
         source: editingEvent?.source ?? 'google',
       });
       if (!effectiveAllDay) {
+        const freshEventTags = extractAutoHashtags(trimmed, {
+          level: tagLevel,
+          corpusFreq: effectiveCorpusFreq,
+          preferredTags,
+        });
         void recordSlotChoiceFeedback({
-          tags: autoPreviewTags,
+          tags: freshEventTags,
           chosenStartAt: startAt,
           topRecommendedStartAt: addEventRecommendations[0]?.startAt,
         });
@@ -1471,7 +1595,41 @@ export function CalendarDaySheet({
                     onSubmitEditing={() => Keyboard.dismiss()}
                     onChangeText={(text) => {
                       setTitle(text);
+                      if (!didTouchDuration) setAppliedDurationSuggestion(false);
                       if (error) setError('');
+                      if (isTaskMode && subplanDirty) {
+                        const hasUserModifiedStep = draftSteps.some(
+                          (s) =>
+                            s.source === 'user' ||
+                            (Boolean(s.suggestedOriginalTitle) &&
+                              s.title.trim() !== s.suggestedOriginalTitle!.trim()),
+                        );
+                        const cleanNext = text.trim();
+                        if (!hasUserModifiedStep && recommendedForTitle.length >= 2) {
+                          if (cleanNext.length < 2) {
+                            setSubplanDirty(false);
+                          } else if (cleanNext.length >= 4) {
+                            const prevToks = new Set(
+                              recommendedForTitle
+                                .toLowerCase()
+                                .split(/[^0-9a-z가-힣]+/)
+                                .filter((w) => w.length >= 2),
+                            );
+                            const nextToks = cleanNext
+                              .toLowerCase()
+                              .split(/[^0-9a-z가-힣]+/)
+                              .filter((w) => w.length >= 2);
+                            if (
+                              prevToks.size > 0 &&
+                              nextToks.length >= 2 &&
+                              !nextToks.some((w) => prevToks.has(w))
+                            ) {
+                              // 완전히 다른 할 일로 제목을 바꿨을 때 이전 할 일의 편집 단계가 오염되는 것을 막아요.
+                              setSubplanDirty(false);
+                            }
+                          }
+                        }
+                      }
                     }}
                     placeholder={
                       isTaskMode ? '예: 결제 모듈 API 명세서 작성' : '예: 주간 백엔드 API 명세 회의'
@@ -1764,6 +1922,7 @@ export function CalendarDaySheet({
                             minutes={endMinutes % (24 * 60)}
                             onChange={(m) => {
                               setDidTouchDuration(true);
+                              setAppliedDurationSuggestion(false);
                               setDurationMinutes(resolveEndDurationMinutes(startMinutes, m));
                             }}
                           />
@@ -1781,6 +1940,7 @@ export function CalendarDaySheet({
                           hitSlop={8}
                           onPress={() => {
                             setDidTouchDuration(true);
+                            setAppliedDurationSuggestion(true);
                             setDurationMinutes(durationEstimate.predictedMinutes);
                           }}
                         >
