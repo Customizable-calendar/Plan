@@ -504,7 +504,6 @@ function Recorder({
   // 진행 중·전후 캘린더 일정, 사람 카드 이름, 해시태그, 최근 문서 제목을 개인 단어 사전과 AI 문맥으로 써요.
   const [nearbyEvents, setNearbyEvents] = useState<string[]>([]);
   // 일정과 내 단어를 다 불러왔는지. 바로가기 녹음은 이걸 기다려서 지금 일정 제목을 붙여요.
-  const [contextReady, setContextReady] = useState(false);
   const [autoWords, setAutoWords] = useState<string[]>([]);
   // 내 단어: 직접 더한 단어와 자동 단어 중 뺀 단어(이 기기에 남겨요).
   const [wordPrefs, setWordPrefs] = useState<WordPrefs>({ added: [], hidden: [] });
@@ -558,12 +557,11 @@ function Recorder({
           .reverse()
           .flatMap((r) => [r.topic, r.keywords.who, r.keywords.where, r.keywords.what]);
         setNearbyEvents(eventTitles);
-        setContextReady(true);
         setAutoWords(
           extractPersonalVocabulary({ eventTitles, personNames, tagNames, docTitles, keywords }),
         );
       })
-      .catch(() => setContextReady(true));
+      .catch(() => {});
   }, []);
 
   // 영어 섞어 말하기(이 기기 설정). 모델을 열 때 언어가 정해져서 미리 띄우기보다 먼저 읽어요.
@@ -813,15 +811,16 @@ function Recorder({
     run();
   };
 
-  // 앱 아이콘 바로가기로 왔으면 지금 일정과 내 단어를 불러온 뒤 한 번만 녹음을 시작해요.
+  // "바로 녹음"(타일, 전원 버튼, 앱 아이콘 바로가기)으로 왔으면 화면이 뜨자마자 한 번만 녹음을 시작해요.
+  // 일정·카드에서 뽑는 자동 단어는 기다리지 않아요(몇 초 걸려요). 직접 더한 내 단어는 기기에 있어 바로 써요.
   const autoStarted = useRef(false);
   useEffect(() => {
-    if (!autoStart || autoStarted.current || !contextReady || state.phase !== 'idle') return;
+    if (!autoStart || autoStarted.current || state.phase !== 'idle') return;
     autoStarted.current = true;
     router.setParams({ start: undefined });
     begin(() => void start());
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoStart, contextReady, state.phase]);
+  }, [autoStart, state.phase]);
 
   const refineRecordingById = (recordingId?: string, fromNote?: SttNote) => {
     if (!recordingId || !precisionModel) return;

@@ -38,6 +38,7 @@ interface SttNativeModule {
   // 아래는 알림 버튼·폰 소리 녹음을 넣은 APK부터 있어요.
   setKeepAliveMode?(title: string, text: string, mode: KeepAliveMode): void;
   hasSystemAudio?(): boolean;
+  takeEarlyAudio?(): string | null;
   requestSystemAudio?(): Promise<boolean>;
   startSystemAudio?(withMic: boolean): void;
   stopSystemAudio?(): void;
@@ -120,6 +121,18 @@ export function hasSystemAudio(): boolean {
     return native?.hasSystemAudio?.() === true;
   } catch {
     return false;
+  }
+}
+
+/**
+ * "바로 녹음"으로 앱이 켜지는 동안 네이티브가 먼저 녹음해 둔 소리(16kHz 모노 PCM, base64).
+ * 가져가면 그 녹음은 멈춰요. 없거나 옛 APK면 null.
+ */
+export function takeEarlyAudio(): string | null {
+  try {
+    return native?.takeEarlyAudio?.() ?? null;
+  } catch {
+    return null;
   }
 }
 

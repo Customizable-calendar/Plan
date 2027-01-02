@@ -117,6 +117,11 @@ class SttNativeModule : Module() {
 
     Function("hasSystemAudio") { Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q }
 
+    // "바로 녹음"으로 앱이 켜지는 동안 먼저 녹음해 둔 소리(EarlyCapture). 가져가면 그 녹음은 멈춰요.
+    Function("takeEarlyAudio") {
+      EarlyCapture.take()?.let { Base64.encodeToString(it, Base64.NO_WRAP) }
+    }
+
     // 화면 공유 허락 창을 띄워요. 허락하면 true. 허락은 녹음 한 번에만 쓸 수 있어요.
     AsyncFunction("requestSystemAudio") { promise: Promise ->
       val activity = appContext.currentActivity

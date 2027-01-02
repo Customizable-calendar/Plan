@@ -42,6 +42,7 @@ import {
   startKeepAlive,
   startSystemAudio,
   stopKeepAlive,
+  takeEarlyAudio,
 } from '@/modules/stt-native';
 
 // 기기 안에서 받아써요(whisper.rn = whisper.cpp). 소리는 기기 밖으로 나가지 않아요.
@@ -830,6 +831,12 @@ export async function startDictation(
     desktopPieces?.push(bytes.slice());
     chunker.push(bytes);
   };
+  // "바로 녹음"으로 앱이 켜지는 동안 먼저 녹음해 둔 소리가 있으면 앞에 붙여요(EarlyCapture).
+  // 가져가는 순간 그 녹음이 멈춰서 아래 마이크와 겹치지 않아요.
+  if (!desktop) {
+    const early = takeEarlyAudio();
+    if (early) onBytes(decodeBase64(early));
+  }
   let closeMic: () => Promise<void>;
   try {
     closeMic = desktop
