@@ -4,15 +4,17 @@ import { useEffect, useSyncExternalStore } from 'react';
 import { isDevDummyMode, onDevDummyModeChange } from '@/lib/dev-mode';
 import { currentUserId, onAccountChange } from '@/lib/local-first';
 
+import { extractAutoHashtags } from './autoTags';
 import { embedDocumentsWithLocalModel } from './embeddingEngine';
 import { isEmbeddingModelDownloaded } from './embeddingStorage';
-import { detectActivityArchetype } from './model';
 import {
+  allocateStepMinutesExact,
   canonicalizeStepTitle,
   classifyActionIntent,
   diffSubplanFeedback,
   extractTargetEntity,
   hashSubplanText,
+  inferSubplanArchetype,
   materializeFixtureActiveSubplans,
   materializeFixtureEpisodes,
   MAX_SUBPLAN_EPISODES,
@@ -69,10 +71,17 @@ let loadedOwner: string | null = null;
 let loadedInDummyMode = false;
 let loadPromise: Promise<void> | undefined;
 let loadRequestId = 0;
+let persistSeq = 0;
 
 let vectorMap = new Map<string, Float32Array>();
 let vectorHashById = new Map<string, number>();
+let unembeddableHashById = new Map<string, number>();
 let vectorSyncInFlight = false;
+let vectorSyncPending: { owner: string; dummyMode: boolean; reqId: number } | null = null;
+
+function normalizeCanonicalKey(key: string): string {
+  return key.replace(/\{TARGET_FULL\}/g, '{TARGET}');
+}
 
 const listeners = new Set<() => void>();
 
@@ -112,8 +121,12 @@ async function syncEpisodeVectorsInBackground(
   dummyMode: boolean,
   reqId: number,
 ): Promise<void> {
-  if (vectorSyncInFlight) return;
+  if (vectorSyncInFlight) {
+    vectorSyncPending = { owner, dummyMode, reqId };
+    return;
+  }
   vectorSyncInFlight = true;
+  let hasMore = false;
   try {
     const downloaded = await isEmbeddingModelDownloaded().catch(() => false);
     if (!downloaded) return;
@@ -126,11 +139,13 @@ async function syncEpisodeVectorsInBackground(
 
     const missing = currentEpisodes.filter((ep) => {
       const h = hashSubplanText(episodeEmbedText(ep));
+      if (unembeddableHashById.get(ep.id) === h) return false;
       return !vectorMap.has(ep.id) || vectorHashById.get(ep.id) !== h;
     });
     if (missing.length === 0) return;
 
     const batch = missing.slice(0, 64);
+    hasMore = missing.length > 64;
     const embedded = await embedDocumentsWithLocalModel(
       batch.map((ep) => ({
         id: ep.id,
@@ -138,28 +153,47 @@ async function syncEpisodeVectorsInBackground(
         body: ep.tags.join(' '),
       })),
     );
-    if (!embedded || embedded.size === 0) return;
+    if (!embedded) {
+      hasMore = false;
+      return;
+    }
     if (reqId !== loadRequestId || loadedOwner !== owner || loadedInDummyMode !== dummyMode) {
+      hasMore = false;
       return;
     }
 
     const nextMap = new Map(vectorMap);
     const nextHashes = new Map(vectorHashById);
+    let updatedCount = 0;
+    let newlyMarkedUnembeddable = 0;
     for (const ep of batch) {
+      const h = hashSubplanText(episodeEmbedText(ep));
       const item = embedded.get(ep.id);
-      if (item?.vec) {
+      if (item?.vec && item.vec.length > 0 && item.vec.every((v) => Number.isFinite(v))) {
         nextMap.set(ep.id, item.vec);
-        nextHashes.set(ep.id, hashSubplanText(episodeEmbedText(ep)));
+        nextHashes.set(ep.id, h);
+        unembeddableHashById.delete(ep.id);
+        updatedCount += 1;
+      } else {
+        if (unembeddableHashById.get(ep.id) !== h) newlyMarkedUnembeddable += 1;
+        unembeddableHashById.set(ep.id, h);
       }
     }
+    if (updatedCount === 0) {
+      if (newlyMarkedUnembeddable === 0) hasMore = false;
+      return;
+    }
 
-    // 삭제/정리된 에피소드의 고아 벡터 제거
-    const validIds = new Set(currentEpisodes.map((ep) => ep.id));
+    // await 이후 최신 state.episodes 기준으로 고아 벡터 제거
+    const validIds = new Set(state.episodes.map((ep) => ep.id));
     for (const id of nextMap.keys()) {
       if (!validIds.has(id)) {
         nextMap.delete(id);
         nextHashes.delete(id);
       }
+    }
+    for (const id of unembeddableHashById.keys()) {
+      if (!validIds.has(id)) unembeddableHashById.delete(id);
     }
 
     vectorMap = nextMap;
@@ -174,9 +208,17 @@ async function syncEpisodeVectorsInBackground(
       await writeSubplanVectors(owner, packedEntries);
     }
   } catch {
+    hasMore = false;
     // 모델 미준비·일시 오류 시 Tier-0 BM25/태그 검색으로 매끄럽게 유지해요.
   } finally {
     vectorSyncInFlight = false;
+    const pending = vectorSyncPending;
+    vectorSyncPending = null;
+    if (pending && pending.reqId === loadRequestId) {
+      void syncEpisodeVectorsInBackground(pending.owner, pending.dummyMode, pending.reqId);
+    } else if (hasMore && reqId === loadRequestId) {
+      void syncEpisodeVectorsInBackground(owner, dummyMode, reqId);
+    }
   }
 }
 
@@ -193,6 +235,7 @@ export async function loadSubplanStore(options?: { force?: boolean }): Promise<v
     if (dummyMode) {
       vectorMap = new Map();
       vectorHashById = new Map();
+      unembeddableHashById = new Map();
       if (reqId !== loadRequestId) return;
       loadedOwner = owner;
       loadedInDummyMode = true;
@@ -207,7 +250,14 @@ export async function loadSubplanStore(options?: { force?: boolean }): Promise<v
     ]);
     if (reqId !== loadRequestId) return;
 
-    const prunedEpisodes = pruneSubplanEpisodes(snapshot.episodes, MAX_SUBPLAN_EPISODES);
+    const dedupedEpisodes: SubplanEpisode[] = [];
+    const seenEpisodeIds = new Set<string>();
+    for (const ep of snapshot.episodes) {
+      if (!ep?.id || seenEpisodeIds.has(ep.id)) continue;
+      seenEpisodeIds.add(ep.id);
+      dedupedEpisodes.push(ep);
+    }
+    const prunedEpisodes = pruneSubplanEpisodes(dedupedEpisodes, MAX_SUBPLAN_EPISODES);
     const validIds = new Set(prunedEpisodes.map((e) => e.id));
     const nextVecMap = new Map<string, Float32Array>();
     const nextHashMap = new Map<string, number>();
@@ -220,6 +270,7 @@ export async function loadSubplanStore(options?: { force?: boolean }): Promise<v
 
     vectorMap = nextVecMap;
     vectorHashById = nextHashMap;
+    unembeddableHashById = new Map();
     loadedOwner = owner;
     loadedInDummyMode = false;
     setState({
@@ -241,8 +292,10 @@ export async function loadSubplanStore(options?: { force?: boolean }): Promise<v
 
 function resetAndReload() {
   loadRequestId += 1;
+  persistSeq += 1;
   loadedOwner = null;
   loadPromise = undefined;
+  unembeddableHashById = new Map();
   void loadSubplanStore({ force: true });
 }
 
@@ -251,16 +304,23 @@ onDevDummyModeChange(resetAndReload);
 
 async function persistCurrentState(): Promise<void> {
   if (isDevDummyMode() || loadedInDummyMode) return;
+  const mySeq = ++persistSeq;
   const reqId = loadRequestId;
+  const owner = await resolveOwner();
+  if (
+    mySeq !== persistSeq ||
+    isDevDummyMode() ||
+    loadedInDummyMode ||
+    reqId !== loadRequestId ||
+    loadedOwner !== owner
+  ) {
+    return;
+  }
   const snapshotToSave = {
     version: 1 as const,
     episodes: state.episodes,
     activeSubplans: state.activeSubplans,
   };
-  const owner = await resolveOwner();
-  if (isDevDummyMode() || loadedInDummyMode || reqId !== loadRequestId || loadedOwner !== owner) {
-    return;
-  }
   await writeSubplanSnapshot(owner, snapshotToSave);
 }
 
@@ -296,6 +356,30 @@ export function useTaskSubplan(taskId: string | undefined): TaskSubplan | undefi
   return taskId ? snap.activeSubplans[taskId] : undefined;
 }
 
+export function useSubplanVectorsVersion(): number {
+  return useSubplanState().vectorsVersion;
+}
+
+/** 로컬 Model2Vec 모델이 설치된 기기에서 쿼리 벡터를 비동기 계산해요(미설치 시 즉시 null). */
+export async function embedSubplanQueryVector(
+  taskTitle: string,
+  tags: readonly string[],
+): Promise<Float32Array | null> {
+  if (vectorMap.size === 0) return null;
+  const clean = taskTitle.trim();
+  if (clean.length < 2) return null;
+  try {
+    const downloaded = await isEmbeddingModelDownloaded().catch(() => false);
+    if (!downloaded) return null;
+    const embedded = await embedDocumentsWithLocalModel([
+      { id: '__subplan_query__', title: clean, body: tags.join(' ') },
+    ]);
+    return embedded?.get('__subplan_query__')?.vec ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * 현재 로드된 학습 에피소드(+ 로컬 임베딩 벡터 캐시)를 바탕으로 세부 계획을 즉시 추천해요.
  */
@@ -303,7 +387,7 @@ export function recommendSubplanForTask(
   query: SubplanQueryInput,
   options?: Omit<RecommendSubplanOptions, 'episodes' | 'episodeVectors'>,
 ): SubplanRecommendation {
-  const archetype = query.archetype ?? detectActivityArchetype(query.tags ?? [], query.taskTitle);
+  const archetype = query.archetype ?? inferSubplanArchetype(query.tags ?? [], query.taskTitle);
   return recommendSubplan(
     { ...query, archetype },
     {
@@ -367,7 +451,7 @@ export async function saveTaskSubplanWithLearning(
     return undefined;
   }
 
-  const archetype = detectActivityArchetype(params.tags, params.taskTitle);
+  const archetype = inferSubplanArchetype(params.tags, params.taskTitle);
   const intentInfo = classifyActionIntent(params.taskTitle, archetype);
   const totalEstimatedMinutes =
     cleanSteps.reduce((acc, s) => acc + s.estimatedMinutes, 0) ||
@@ -464,14 +548,15 @@ function upsertEpisodeForTask(
 
   const nowIso = new Date().toISOString();
   const target = extractTargetEntity(sourcePlan.taskTitle);
-  const archetype = detectActivityArchetype([], sourcePlan.taskTitle);
+  const autoTags = extractAutoHashtags(sourcePlan.taskTitle, { level: 2, maxTags: 3 });
+  const archetype = inferSubplanArchetype(autoTags, sourcePlan.taskTitle);
   const intentInfo = classifyActionIntent(sourcePlan.taskTitle, archetype);
   const created: SubplanEpisode = {
     id: episodeId,
     taskId,
     taskTitle: sourcePlan.taskTitle,
     targetEntity: target.fullTarget,
-    tags: [],
+    tags: autoTags,
     intent: intentInfo.primary,
     secondaryIntent: intentInfo.secondary,
     archetype,
@@ -484,6 +569,7 @@ function upsertEpisodeForTask(
       estimatedMinutes: s.estimatedMinutes,
       done: s.done,
       source: s.source,
+      completedAt: s.completedAt,
     })),
     feedbackEvents: [],
     createdAt: sourcePlan.createdAt || nowIso,
@@ -525,32 +611,76 @@ export async function toggleSubplanStepDone(
     (ep) => {
       const updatedSteps = ep.steps.map((s) =>
         s.id === stepId || (toggledStep && s.canonicalTemplate === toggledStep.canonicalTemplate)
-          ? { ...s, done: toggledStep?.done ?? s.done }
+          ? {
+              ...s,
+              done: toggledStep?.done ?? s.done,
+              completedAt: toggledStep?.done ? nowIso : undefined,
+            }
           : s,
       );
-      const extraFeedback: SubplanFeedbackEvent[] =
-        toggledStep && toggledStep.done
-          ? [
-              ...ep.feedbackEvents.filter(
-                (fb) =>
-                  !(
-                    fb.kind === 'accepted_completed' &&
-                    fb.stepCanonical === toggledStep.canonicalTemplate
-                  ),
+      let nextFeedback = ep.feedbackEvents;
+      if (toggledStep) {
+        const canon = toggledStep.canonicalTemplate;
+        const normCanon = normalizeCanonicalKey(canon);
+        if (toggledStep.done) {
+          // 기존 'accepted'를 'accepted_completed'로 승격(이중 집계 방지), user_authored/edited는 유지
+          const hasHigherSignal = ep.feedbackEvents.some(
+            (fb) =>
+              normalizeCanonicalKey(fb.stepCanonical) === normCanon &&
+              (fb.kind === 'user_authored' || fb.kind === 'edited'),
+          );
+          const stripped = ep.feedbackEvents.filter(
+            (fb) =>
+              !(
+                normalizeCanonicalKey(fb.stepCanonical) === normCanon &&
+                (fb.kind === 'accepted' ||
+                  fb.kind === 'accepted_completed' ||
+                  fb.kind === 'skipped_partial')
               ),
-              {
-                kind: 'accepted_completed',
-                stepCanonical: toggledStep.canonicalTemplate,
-                stepSurface: toggledStep.title,
-                recordedAt: nowIso,
-              },
-            ]
-          : ep.feedbackEvents;
+          );
+          nextFeedback = hasHigherSignal
+            ? stripped
+            : [
+                ...stripped,
+                {
+                  kind: 'accepted_completed',
+                  stepCanonical: canon,
+                  stepSurface: toggledStep.title,
+                  recordedAt: nowIso,
+                },
+              ];
+        } else {
+          // 체크 해제 시 'accepted_completed'를 제거해 오래된 완료 신호가 남지 않게 해요.
+          const stripped = ep.feedbackEvents.filter(
+            (fb) =>
+              !(
+                normalizeCanonicalKey(fb.stepCanonical) === normCanon &&
+                fb.kind === 'accepted_completed'
+              ),
+          );
+          const hasOther = stripped.some(
+            (fb) =>
+              normalizeCanonicalKey(fb.stepCanonical) === normCanon &&
+              (fb.kind === 'user_authored' || fb.kind === 'edited' || fb.kind === 'accepted'),
+          );
+          nextFeedback = hasOther
+            ? stripped
+            : [
+                ...stripped,
+                {
+                  kind: 'accepted',
+                  stepCanonical: canon,
+                  stepSurface: toggledStep.title,
+                  recordedAt: nowIso,
+                },
+              ];
+        }
+      }
       return {
         ...ep,
         outcome: nextOutcome,
         steps: updatedSteps,
-        feedbackEvents: extraFeedback,
+        feedbackEvents: nextFeedback,
         completedAt: nowIso,
       };
     },
@@ -586,12 +716,29 @@ export async function markAllSubplanStepsDone(taskId: string, done: boolean): Pr
   };
   const nextEpisodes = upsertEpisodeForTask(
     taskId,
-    (ep) => ({
-      ...ep,
-      outcome: done ? 'done' : 'unknown',
-      steps: ep.steps.map((s) => ({ ...s, done })),
-      completedAt: nowIso,
-    }),
+    (ep) => {
+      // 부모 완료 토글 시 accepted/skipped_partial <-> accepted_completed를 함께 승격/복원해요.
+      const updatedFeedback: SubplanFeedbackEvent[] = ep.feedbackEvents.map((fb) => {
+        if (done && (fb.kind === 'accepted' || fb.kind === 'skipped_partial')) {
+          return { ...fb, kind: 'accepted_completed', recordedAt: nowIso };
+        }
+        if (!done && fb.kind === 'accepted_completed') {
+          return { ...fb, kind: 'accepted', recordedAt: nowIso };
+        }
+        return fb;
+      });
+      return {
+        ...ep,
+        outcome: done ? 'done' : 'unknown',
+        steps: ep.steps.map((s) => ({
+          ...s,
+          done,
+          completedAt: done ? (s.completedAt ?? nowIso) : undefined,
+        })),
+        feedbackEvents: updatedFeedback,
+        completedAt: nowIso,
+      };
+    },
     nextPlan,
   );
 
@@ -603,10 +750,12 @@ export async function markAllSubplanStepsDone(taskId: string, done: boolean): Pr
   await persistCurrentState();
 }
 
-/** 저녁 수행 확인(`ExecutionScreen`)의 결과와 실제 소요 시간을 학습 에피소드에 역전파해요. */
+const EXOGENOUS_INTERRUPTION_MEMO_RE = /(회의가 길어짐|급한 일|컨디션)/;
+
+/** 저녁 수행 확인(`ExecutionScreen`)의 결과와 실제 소요 시간, 메모를 학습 에피소드에 역전파해요. */
 export async function recordSubplanExecutionFeedback(
   taskId: string,
-  feedback: { result: ExecutionResult; actualMinutes?: number },
+  feedback: { result: ExecutionResult; actualMinutes?: number; memo?: string },
 ): Promise<void> {
   await loadSubplanStore();
   const plan = state.activeSubplans[taskId];
@@ -616,26 +765,89 @@ export async function recordSubplanExecutionFeedback(
   if (!plan && !hasEpisode) return;
 
   const nowIso = new Date().toISOString();
+  const isExogenousInterruption = Boolean(
+    feedback.memo && EXOGENOUS_INTERRUPTION_MEMO_RE.test(feedback.memo),
+  );
   const nextEpisodes = upsertEpisodeForTask(
     taskId,
     (ep) => {
-      const totalEst = ep.steps.reduce((acc, s) => acc + Math.max(5, s.estimatedMinutes), 0) || 1;
-      const imputedSteps =
-        feedback.actualMinutes && feedback.actualMinutes > 0
-          ? ep.steps.map((s) => ({
+      const hasValidActual =
+        feedback.result !== 'not_done' &&
+        feedback.actualMinutes !== undefined &&
+        Number.isFinite(feedback.actualMinutes) &&
+        feedback.actualMinutes > 0;
+
+      let imputedSteps = ep.steps;
+      if (hasValidActual) {
+        const targetMin = feedback.actualMinutes!;
+        if (feedback.result === 'partial') {
+          // 부분 완료 시 실제로 체크된 단계에만 actualMinutes를 배분해요.
+          const doneIndices = ep.steps
+            .map((s, idx) => (s.done ? idx : -1))
+            .filter((idx) => idx >= 0);
+          if (doneIndices.length > 0) {
+            const doneAlloc = allocateStepMinutesExact(
+              doneIndices.map((idx) => Math.max(5, ep.steps[idx].estimatedMinutes)),
+              targetMin,
+            );
+            const allocByIdx = new Map<number, number>();
+            doneIndices.forEach((idx, k) => allocByIdx.set(idx, doneAlloc[k]));
+            imputedSteps = ep.steps.map((s, idx) => ({
               ...s,
-              actualMinutes: Math.max(
-                5,
-                Math.round(((s.estimatedMinutes / totalEst) * feedback.actualMinutes!) / 5) * 5,
-              ),
-            }))
-          : ep.steps;
+              actualMinutes: allocByIdx.get(idx),
+            }));
+          }
+        } else {
+          // 완료 시 정확한 5분 합계로 각 단계 실측 시간을 배분해요.
+          const allAlloc = allocateStepMinutesExact(
+            ep.steps.map((s) => Math.max(5, s.estimatedMinutes)),
+            targetMin,
+          );
+          imputedSteps = ep.steps.map((s, idx) => ({
+            ...s,
+            actualMinutes: allAlloc[idx],
+          }));
+        }
+      } else if (feedback.result === 'not_done') {
+        imputedSteps = ep.steps.map((s) => ({ ...s, actualMinutes: undefined }));
+      }
+
+      // 부분 완료 시 외생적 중단('급한 일' 등)이 아닌 미체크 단계에 약한 skipped_partial 신호 기록
+      let nextFeedback = ep.feedbackEvents.filter((fb) => fb.kind !== 'skipped_partial');
+      if (feedback.result === 'partial' && !isExogenousInterruption) {
+        const skippedSet = new Set(
+          ep.steps
+            .filter((s) => !s.done && s.canonicalTemplate)
+            .map((s) => normalizeCanonicalKey(s.canonicalTemplate)),
+        );
+        if (skippedSet.size > 0) {
+          nextFeedback = [
+            ...nextFeedback.filter(
+              (fb) =>
+                !(
+                  fb.kind === 'accepted' && skippedSet.has(normalizeCanonicalKey(fb.stepCanonical))
+                ),
+            ),
+            ...ep.steps
+              .filter((s) => !s.done && s.canonicalTemplate)
+              .map((s): SubplanFeedbackEvent => ({
+                kind: 'skipped_partial',
+                stepCanonical: s.canonicalTemplate,
+                stepSurface: s.title,
+                recordedAt: nowIso,
+              })),
+          ];
+        }
+      }
 
       return {
         ...ep,
         outcome: feedback.result,
-        actualMinutes: feedback.actualMinutes ?? ep.actualMinutes,
+        actualMinutes:
+          feedback.result === 'not_done' ? undefined : (feedback.actualMinutes ?? ep.actualMinutes),
+        executionMemo: feedback.memo ?? ep.executionMemo,
         steps: imputedSteps,
+        feedbackEvents: nextFeedback,
         completedAt: nowIso,
       };
     },

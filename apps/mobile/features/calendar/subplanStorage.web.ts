@@ -62,6 +62,10 @@ function openDb(): Promise<IDBDatabase | null> {
         cachedDbPromise = null;
         resolve(null);
       };
+      req.onblocked = () => {
+        cachedDbPromise = null;
+        resolve(null);
+      };
     } catch {
       cachedDbPromise = null;
       resolve(null);
@@ -75,35 +79,38 @@ function emptySnapshot(): PersistedSubplanSnapshot {
 }
 
 export async function readSubplanSnapshot(owner: string): Promise<PersistedSubplanSnapshot> {
-  const db = await openDb();
-  if (!db) {
-    return memorySnapshots.get(owner) ?? emptySnapshot();
-  }
-  return new Promise((resolve) => {
-    try {
-      const tx = db.transaction(SNAPSHOT_STORE, 'readonly');
-      const req = tx.objectStore(SNAPSHOT_STORE).get(owner);
-      req.onsuccess = () => {
-        const record = req.result as
-          { owner: string; snapshot?: PersistedSubplanSnapshot } | undefined;
-        const snap = record?.snapshot;
-        if (snap && Array.isArray(snap.episodes)) {
-          resolve({
-            version: 1,
-            episodes: snap.episodes,
-            activeSubplans:
-              snap.activeSubplans && typeof snap.activeSubplans === 'object'
-                ? snap.activeSubplans
-                : {},
-          });
-        } else {
-          resolve(emptySnapshot());
-        }
-      };
-      req.onerror = () => resolve(memorySnapshots.get(owner) ?? emptySnapshot());
-    } catch {
-      resolve(memorySnapshots.get(owner) ?? emptySnapshot());
+  return serial(`owner:${owner}`, async () => {
+    const db = await openDb();
+    if (!db) {
+      return memorySnapshots.get(owner) ?? emptySnapshot();
     }
+    return new Promise<PersistedSubplanSnapshot>((resolve) => {
+      try {
+        const tx = db.transaction(SNAPSHOT_STORE, 'readonly');
+        const req = tx.objectStore(SNAPSHOT_STORE).get(owner);
+        req.onsuccess = () => {
+          const record = req.result as
+            { owner: string; snapshot?: PersistedSubplanSnapshot } | undefined;
+          const snap = record?.snapshot;
+          if (snap && Array.isArray(snap.episodes)) {
+            resolve({
+              version: 1,
+              episodes: snap.episodes,
+              activeSubplans:
+                snap.activeSubplans && typeof snap.activeSubplans === 'object'
+                  ? snap.activeSubplans
+                  : {},
+            });
+          } else {
+            resolve(emptySnapshot());
+          }
+        };
+        req.onerror = () => resolve(memorySnapshots.get(owner) ?? emptySnapshot());
+        tx.onabort = () => resolve(memorySnapshots.get(owner) ?? emptySnapshot());
+      } catch {
+        resolve(memorySnapshots.get(owner) ?? emptySnapshot());
+      }
+    });
   });
 }
 
@@ -121,6 +128,7 @@ export async function writeSubplanSnapshot(
         tx.objectStore(SNAPSHOT_STORE).put({ owner, snapshot });
         tx.oncomplete = () => resolve();
         tx.onerror = () => resolve();
+        tx.onabort = () => resolve();
       } catch {
         resolve();
       }
@@ -129,30 +137,33 @@ export async function writeSubplanSnapshot(
 }
 
 export async function readSubplanVectors(owner: string): Promise<PackedVectorEntry[]> {
-  const db = await openDb();
-  if (!db) {
-    const cached = memoryVectors.get(owner);
-    return cached ? decodePackedInt8Vectors(cached) : [];
-  }
-  return new Promise((resolve) => {
-    try {
-      const tx = db.transaction(VECTOR_STORE, 'readonly');
-      const req = tx.objectStore(VECTOR_STORE).get(owner);
-      req.onsuccess = () => {
-        const record = req.result as
-          { owner: string; bytes?: ArrayBuffer | Uint8Array } | undefined;
-        if (!record?.bytes) {
-          resolve([]);
-          return;
-        }
-        const bytes =
-          record.bytes instanceof Uint8Array ? record.bytes : new Uint8Array(record.bytes);
-        resolve(decodePackedInt8Vectors(bytes));
-      };
-      req.onerror = () => resolve([]);
-    } catch {
-      resolve([]);
+  return serial(`owner:${owner}`, async () => {
+    const db = await openDb();
+    if (!db) {
+      const cached = memoryVectors.get(owner);
+      return cached ? decodePackedInt8Vectors(cached) : [];
     }
+    return new Promise<PackedVectorEntry[]>((resolve) => {
+      try {
+        const tx = db.transaction(VECTOR_STORE, 'readonly');
+        const req = tx.objectStore(VECTOR_STORE).get(owner);
+        req.onsuccess = () => {
+          const record = req.result as
+            { owner: string; bytes?: ArrayBuffer | Uint8Array } | undefined;
+          if (!record?.bytes) {
+            resolve([]);
+            return;
+          }
+          const bytes =
+            record.bytes instanceof Uint8Array ? record.bytes : new Uint8Array(record.bytes);
+          resolve(decodePackedInt8Vectors(bytes));
+        };
+        req.onerror = () => resolve([]);
+        tx.onabort = () => resolve([]);
+      } catch {
+        resolve([]);
+      }
+    });
   });
 }
 
@@ -171,6 +182,7 @@ export async function writeSubplanVectors(
         tx.objectStore(VECTOR_STORE).put({ owner, bytes: packed });
         tx.oncomplete = () => resolve();
         tx.onerror = () => resolve();
+        tx.onabort = () => resolve();
       } catch {
         resolve();
       }
@@ -191,6 +203,7 @@ export async function clearSubplanOwnerStorage(owner: string): Promise<void> {
         tx.objectStore(VECTOR_STORE).delete(owner);
         tx.oncomplete = () => resolve();
         tx.onerror = () => resolve();
+        tx.onabort = () => resolve();
       } catch {
         resolve();
       }

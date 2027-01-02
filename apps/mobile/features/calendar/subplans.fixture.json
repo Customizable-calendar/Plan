@@ -554,7 +554,7 @@
       "daysAgo": 10,
       "steps": [
         {
-          "title": "디자인 시스템 버튼 상태별 토큰과 규칙 확인",
+          "title": "디자인 시스템 버튼 컴포넌트 상태별 토큰과 규칙 확인",
           "estimatedMinutes": 15,
           "actualMinutes": 20,
           "done": true,
@@ -1459,7 +1459,7 @@
       "daysAgo": 25,
       "steps": [
         {
-          "title": "기획서 전체 정독",
+          "title": "기획안 전체 정독",
           "estimatedMinutes": 40,
           "actualMinutes": 40,
           "done": false,
@@ -2002,7 +2002,7 @@
           "source": "episodic"
         },
         {
-          "title": "다크모드 대비율과 터치 영역 44px 점검",
+          "title": "온보딩 핵심 단계별 이탈 지점과 문구 확인",
           "estimatedMinutes": 20,
           "done": true,
           "source": "episodic"
@@ -2202,7 +2202,7 @@
       "sourceKind": "personalized",
       "steps": [
         {
-          "title": "원어민 발음 들으며 20문장 1회독",
+          "title": "원어민 발음 들으며 핵심 표현 20개 1회독",
           "estimatedMinutes": 10,
           "done": false,
           "source": "episodic"

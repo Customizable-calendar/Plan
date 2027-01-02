@@ -587,7 +587,9 @@ export function CalendarScreen() {
       if (nextDone) {
         void markAllSubplanStepsDone(task.id, true);
       } else {
-        void recordSubplanExecutionFeedback(task.id, { result: 'not_done' });
+        void markAllSubplanStepsDone(task.id, false).then(() =>
+          recordSubplanExecutionFeedback(task.id, { result: 'not_done' }),
+        );
       }
     },
     [checkedTaskIds],
