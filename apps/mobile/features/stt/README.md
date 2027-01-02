@@ -1,7 +1,7 @@
 # 받아쓰기
 
 - **담당**: B
-- **하는 일**: 말한 내용을 기기 안에서 한국어 글로 바꿔요. [whisper.rn](https://github.com/mybigday/whisper.rn)(whisper.cpp, MIT)을 써서 서버, API 키, 요금이 없어요. 소리는 기기 밖으로 안 나가요.
+- **하는 일**: 말한 내용을 기기 안에서 한국어 글로 바꿔요. [whisper.rn](https://github.com/mybigday/whisper.rn)(whisper.cpp, MIT)을 써서 서버, API 키, 요금이 없어요. 소리는 기기 밖으로 안 나가요("클라우드로 더 정확하게"를 켠 사람만 예외, 아래).
 - **화면**: `/stt` (모델 받기, 말하기, 받아쓴 글로 카드 찾기)
 - **데이터**: 받아쓰기 기록 `stt_notes`(받아쓴 글, 줄 시각, 화자, 북마크·메모, `notes.ts`)와 내 지시문 `stt_transforms`. 둘 다 기기에 먼저 저장하고 로그인하면 계정에도 올려요(`stt` 기능). 소리(녹음 원본)는 기기에만 있어요. 모델 파일은 기기 `Documents/stt/`, 받아쓰는 중인 녹음은 `Documents/stt/session/`에 있어요.
 - **다른 기능에 주는 것**: `useDictation`, `startDictation`, `prewarmStt`, `isSttAvailable`, `leftoverSeconds`, `discardLeftover`, `MODELS`, `isDownloaded`
@@ -67,6 +67,7 @@
 - sherpa-onnx는 불러오는 순간 네이티브 모듈을 찾아서, `sherpa.ts`로만 불러요(없는 빌드에서는 안 불러요). 웹은 `sherpa.web.ts`가 대신해서 웹 묶음에 안 들어가요.
 - **마이크 확인**: 녹음 전에 "마이크 확인"을 누르면 녹음하지 않고 소리 크기만 막대로 보여 줘요(10초 뒤 알아서 멈춰요). 녹음하는 동안에도 막대가 보여요(`AudioTools.tsx`, `testMicrophone`).
 - **녹음 원본 남기기 (선택)**: 켜 두면 녹음하는 소리를 그대로 WAV로 이 기기에 남겨요(`Documents/stt/recordings/`, `recordings.ts`). 1시간에 약 115MB라 기본은 꺼져 있어요. 남긴 녹음은 목록에서 지금 고른 모델로 "다시 받아쓰기"(`transcribeRecording`)하거나 지워요. 앱이 꺼져서 WAV 머리에 길이를 못 적은 파일은 목록을 볼 때 고쳐요.
+- **클라우드로 더 정확하게 (선택, 팀원만)**: 켜 두면 폰 결과를 먼저 보여 준 뒤 녹음을 약 4분 조각으로 나눠 Edge Function `stt`(팀 Gemini 키)로 보내 다시 받아쓰고 결과를 바꿔요(`cloud.ts`, docs/decisions/0006). 2단계 정밀 보정 자리를 대신해요. 서버는 소리와 글을 저장하지 않고, 조각 하나가 팀 AI 하루 한도 1번이에요. 실패하면 알림만 띄우고 폰 결과를 그대로 둬요. 기본은 꺼져 있어요.
 - **AI로 정리하기 (팀 AI)**: 받아쓴 뒤 팀 AI(서버에 둔 팀 Claude 키, `lib/team-ai`, docs/decisions/0005)로 정리해요(`ai.ts`, 화면은 `TranscriptAi.tsx`). **받아쓴 글만** 보내고 소리는 안 보내요. 로그인한 팀원만 써요. 키 입력은 없어요.
   - **요약하고 카드 다시 찾기**: 규칙으로 찾은 카드 중 확인 안 한 건 AI가 찾은 카드로 바뀌어요.
   - **지시문으로 바꾸기**(Whispering의 transformation 참고): "회의록으로 정리", "할 일만 뽑기", "공유 메일 초안" 기본 지시문과 내가 만든 지시문을 받아쓴 글에 적용해요. 받아쓴 글은 그대로 두고 결과만 보여 주고 공유해요(결과는 저장 안 해요).

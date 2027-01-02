@@ -119,6 +119,7 @@ export function NoteView({
   context,
   refining,
   refineModelLabel,
+  refiningLabel = '한국어 정밀 모델로 다듬는 중',
   denoise = false,
   autoSpeakers = false,
   onCards,
@@ -151,6 +152,8 @@ export function NoteView({
   refining?: { ratio: number };
   /** 정밀 보정에 쓸 모델 표시 이름 */
   refineModelLabel?: string;
+  /** 뒤에서 다시 받아쓰는 동안 띄울 글(기본: 한국어 정밀 모델) */
+  refiningLabel?: string;
   /** 화자 구분 전 GTCRN 신경망 잡음 제거를 쓸지 */
   denoise?: boolean;
   /** 녹음 원본과 화자 모델이 준비돼 있으면 받아쓰기 뒤 자동으로 화자를 나눌지 */
@@ -726,8 +729,8 @@ export function NoteView({
             <ActivityIndicator size="small" />
             <Text className="flex-1 text-[13px] font-bold text-foreground">
               {Math.round(refining.ratio * 100) > 0
-                ? `한국어 정밀 모델로 다듬는 중 ${Math.round(refining.ratio * 100)}%`
-                : '한국어 정밀 모델로 다듬는 중'}
+                ? `${refiningLabel} ${Math.round(refining.ratio * 100)}%`
+                : refiningLabel}
             </Text>
             {onCancelRefine ? <SmallButton label="취소" onPress={onCancelRefine} /> : null}
           </View>

@@ -50,6 +50,7 @@ import { canUseAi } from './ai';
 import {
   AutoPolishToggle,
   AutoSpeakersToggle,
+  CloudToggle,
   DenoiseToggle,
   DesktopImportAudio,
   DesktopRecordings,
@@ -63,6 +64,7 @@ import {
   SystemAudioToggle,
   TwoPassToggle,
 } from './AudioTools';
+import { CLOUD_LABEL } from './cloud';
 import { canDenoise } from './denoiser';
 import { isDesktopSttAvailable } from './desktop';
 import {
@@ -87,6 +89,7 @@ import {
 import {
   autoPolishEnabled,
   autoSpeakersEnabled,
+  cloudEnabled,
   denoiseEnabled,
   floatingOverlayEnabled,
   keepAudioEnabled,
@@ -94,6 +97,7 @@ import {
   mixedEnglishEnabled,
   setAutoPolish,
   setAutoSpeakers,
+  setCloudPref,
   setDenoise,
   setFloatingOverlayPref,
   setKeepAudio,
@@ -678,6 +682,17 @@ function Recorder({
     void setAutoPolish(on);
   };
 
+  // 끝나면 클라우드(팀 서버 Gemini)로 다시 받아쓸지. 팀원만, 기본 꺼짐(cloud.ts).
+  const [cloudPref, setCloudState] = useState(false);
+  useEffect(() => {
+    cloudEnabled().then(setCloudState, () => {});
+  }, []);
+  const toggleCloud = (on: boolean) => {
+    setCloudState(on);
+    void setCloudPref(on);
+  };
+  const cloud = !desktopStt && aiAllowed && cloudPref;
+
   // 녹음 원본과 화자 모델이 준비돼 있으면 받아쓰기 뒤 자동으로 화자를 나눌지(기본 꺼짐).
   const speakersSupported = canFindSpeakers();
   const [autoSpeakers, setAutoSpeakersState] = useState(false);
@@ -714,6 +729,7 @@ function Recorder({
     refineModel,
     denoise: denoiserSupported && denoise,
     systemAudio: systemAudioSupported && systemAudio,
+    cloud,
   });
   useLeaveGuard(state.phase, { finish: () => void finish(), cancel });
 
@@ -918,6 +934,7 @@ function Recorder({
           context={noteContext}
           refining={state.refining}
           refineModelLabel={precisionModel?.label}
+          refiningLabel={cloud ? `${CLOUD_LABEL}로 다시 받아쓰는 중` : undefined}
           denoise={denoiserSupported && denoise}
           autoSpeakers={speakersSupported && autoSpeakers}
           autoPolish={autoPolish}
@@ -1028,7 +1045,9 @@ function Recorder({
                 speakersSupported && autoSpeakers ? ', 자동 화자 나누기 켜짐' : ''
               }${aiAllowed && autoPolish ? ', 자동 문맥 교정 켜짐' : ''}${
                 mixedEnglish ? ', 영어 섞기 켜짐' : ''
-              }${systemAudioSupported && systemAudio ? ', 폰 소리 녹음 켜짐' : ''}`}
+              }${systemAudioSupported && systemAudio ? ', 폰 소리 녹음 켜짐' : ''}${
+                cloud ? ', 클라우드 켜짐' : ''
+              }`}
             >
               <View>
                 <MicCheck />
@@ -1060,6 +1079,9 @@ function Recorder({
                     on={autoSpeakers}
                     onChange={toggleAutoSpeakers}
                   />
+                ) : null}
+                {aiAllowed && !desktopStt ? (
+                  <CloudToggle on={cloudPref} onChange={toggleCloud} />
                 ) : null}
                 {aiAllowed ? (
                   <AutoPolishToggle on={autoPolish} onChange={toggleAutoPolish} />

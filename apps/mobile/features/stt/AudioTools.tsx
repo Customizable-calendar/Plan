@@ -1,6 +1,7 @@
 import { Button, cn, Icon, Switch, Text } from '@noteapp/ui';
 import {
   AudioLinesIcon,
+  CloudIcon,
   FileAudioIcon,
   LanguagesIcon,
   MicIcon,
@@ -195,6 +196,25 @@ export function MixedEnglishToggle({
       onPress={() => onChange(!on)}
       right={
         <Switch checked={on} onCheckedChange={onChange} accessibilityLabel="영어 섞어 말해요" />
+      }
+    />
+  );
+}
+
+/** 끝나면 녹음을 팀 서버(Gemini)로 보내 더 정확하게 다시 받아써요(cloud.ts). 팀원만 보여요. */
+export function CloudToggle({ on, onChange }: { on: boolean; onChange: (on: boolean) => void }) {
+  return (
+    <ToolRow
+      icon={CloudIcon}
+      label="클라우드로 더 정확하게"
+      hint="폰에서 받아쓴 결과를 먼저 보여 주고, 녹음을 팀 서버(Gemini)로 보내 다시 받아써요. 이때만 소리가 폰 밖으로 나가고 서버에 남지 않아요. 인터넷이 없거나 실패하면 폰 결과를 그대로 둬요."
+      onPress={() => onChange(!on)}
+      right={
+        <Switch
+          checked={on}
+          onCheckedChange={onChange}
+          accessibilityLabel="클라우드로 더 정확하게"
+        />
       }
     />
   );

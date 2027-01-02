@@ -204,6 +204,25 @@ export async function setTwoPass(on: boolean): Promise<void> {
   }
 }
 
+const CLOUD_KEY = 'stt.cloud';
+
+/** 끝나면 클라우드로 다시 받아쓸지(cloud.ts, 팀원만). 기본값 꺼짐. 켜면 소리가 기기 밖으로 나가요. */
+export async function cloudEnabled(): Promise<boolean> {
+  try {
+    return (await AsyncStorage.getItem(CLOUD_KEY)) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export async function setCloudPref(on: boolean): Promise<void> {
+  try {
+    await AsyncStorage.setItem(CLOUD_KEY, on ? '1' : '0');
+  } catch {
+    // 기억 못 하면 다음에 다시 바꾸면 돼요.
+  }
+}
+
 const MIXED_ENGLISH_KEY = 'stt.mixedEnglish';
 
 /** 한국어에 영어를 섞어 말하는지(기기 설정, english.ts). 기본값 꺼짐 */
