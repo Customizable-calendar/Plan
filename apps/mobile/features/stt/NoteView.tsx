@@ -18,6 +18,7 @@ import type { Card, SttMark } from '@noteapp/shared';
 import {
   ActionRow,
   BottomSheet,
+  Button,
   cn,
   CountTabs,
   Icon,
@@ -45,6 +46,7 @@ import {
   PlayIcon,
   PlusIcon,
   SearchIcon,
+  Share2Icon,
   SparklesIcon,
   SquarePlusIcon,
   UserRoundPenIcon,
@@ -604,6 +606,12 @@ export function NoteView({
 
   // 받아쓰기 기록을 편집기 문서로 옮겨서 열어요. 같은 녹음이면 이미 만든 문서를 열어요.
   const [toDoc, setToDoc] = useState(false);
+  // 아래 "내보내기" 시트. 고르면 시트를 닫고 해요.
+  const [shareOpen, setShareOpen] = useState(false);
+  const sheetDo = (run: () => void) => {
+    setShareOpen(false);
+    run();
+  };
   const openAsDocument = async () => {
     if (!noteId || toDoc) return;
     setToDoc(true);
@@ -935,83 +943,6 @@ export function NoteView({
               </Text>
             ) : null}
             <View className="px-3 pt-4">
-              {noteId && lines.length > 0 ? (
-                <Action
-                  icon={FileTextIcon}
-                  label={toDoc ? '문서 만드는 중' : '문서로 저장'}
-                  hint="편집기에서 이어 쓰기"
-                  onPress={() => void openAsDocument()}
-                />
-              ) : null}
-              <Action
-                icon={CopyIcon}
-                label="글로 공유"
-                onPress={() => void Share.share({ message: text })}
-              />
-              <Action
-                icon={FileTypeIcon}
-                label="회의록으로 내보내기"
-                hint=".docx (Word·한글)"
-                onPress={() =>
-                  void shareBytesFile(
-                    `${displayTitle} 회의록 ${stamp()}.docx`,
-                    minutesDocx(minutesBlocks(minutes())),
-                    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-                  ).catch(shareFailed)
-                }
-              />
-              <Action
-                icon={FileTextIcon}
-                label="회의록 Markdown"
-                hint=".md (Notion·Obsidian)"
-                onPress={() =>
-                  void shareTextFile(
-                    `${displayTitle} 회의록 ${stamp()}.md`,
-                    toMinutesMarkdown(minutes()),
-                    'text/markdown',
-                  ).catch(shareFailed)
-                }
-              />
-              <Action
-                icon={ClockIcon}
-                label="시각 붙여 내보내기"
-                hint=".txt"
-                onPress={() =>
-                  void shareTextFile(
-                    `${displayTitle} ${stamp()}.txt`,
-                    toTimedText(lines, speakerNames),
-                    'text/plain',
-                  ).catch(shareFailed)
-                }
-              />
-              <Action
-                icon={CaptionsIcon}
-                label="자막으로 내보내기"
-                hint=".srt"
-                onPress={() =>
-                  void shareTextFile(
-                    `${displayTitle} ${stamp()}.srt`,
-                    toSrt(lines, speakerNames),
-                    'application/x-subrip',
-                  ).catch(shareFailed)
-                }
-              />
-              {aiAllowed && lines.length > 0 && !polishing ? (
-                <Action
-                  icon={SparklesIcon}
-                  label="문맥으로 글 정밀 교정"
-                  hint="시각 유지, 텍스트만 전송"
-                  onPress={() => void runContextPolish()}
-                />
-              ) : null}
-              {recording && onRefine && !refining ? (
-                <Action
-                  icon={RefreshCwIcon}
-                  label="정밀 모델로 다시 받아쓰기"
-                  hint={refineModelLabel ?? '한국어 특화'}
-                  onPress={onRefine}
-                />
-              ) : null}
               <SpeakerSplit
                 source={speakerSource}
                 segments={segments}
@@ -1046,6 +977,21 @@ export function NoteView({
           />
         )}
       </ScrollView>
+      {tab === 'text' && lines.length > 0 ? (
+        // 다 받아쓴 뒤 할 일은 두 가지로: 문서로 저장(이어 쓰기) 또는 내보내기(공유·파일·다듬기).
+        <View className="flex-row gap-2 border-t border-border bg-background px-5 py-3">
+          {noteId ? (
+            <Button className="flex-1" disabled={toDoc} onPress={() => void openAsDocument()}>
+              <Icon as={FileTextIcon} size={16} className="text-primary-foreground" />
+              <Text>{toDoc ? '문서 만드는 중' : '문서로 저장'}</Text>
+            </Button>
+          ) : null}
+          <Button variant="outline" className="flex-1" onPress={() => setShareOpen(true)}>
+            <Icon as={Share2Icon} size={16} className="text-foreground" />
+            <Text>내보내기</Text>
+          </Button>
+        </View>
+      ) : null}
       {canPlay ? (
         <PlayerBar
           current={clock(nowMs)}
@@ -1071,6 +1017,112 @@ export function NoteView({
           onClose={() => setNaming(null)}
         />
       ) : null}
+
+      <Modal
+        visible={shareOpen}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setShareOpen(false)}
+      >
+        <View className="flex-1 justify-end">
+          <Pressable
+            onPress={() => setShareOpen(false)}
+            className="absolute inset-0"
+            accessibilityRole="button"
+            accessibilityLabel="닫기"
+          >
+            <Scrim />
+          </Pressable>
+          <BottomSheet>
+            <Text className="pb-1 text-xs font-bold text-muted-foreground">내보내기</Text>
+            <Action
+              icon={CopyIcon}
+              label="글로 공유"
+              hint="카톡, 메일 등에 바로"
+              onPress={() => sheetDo(() => void Share.share({ message: text }))}
+            />
+            <Action
+              icon={FileTypeIcon}
+              label="Word 회의록"
+              hint=".docx (Word·한글)"
+              onPress={() =>
+                sheetDo(
+                  () =>
+                    void shareBytesFile(
+                      `${displayTitle} 회의록 ${stamp()}.docx`,
+                      minutesDocx(minutesBlocks(minutes())),
+                      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                    ).catch(shareFailed),
+                )
+              }
+            />
+            <Action
+              icon={FileTextIcon}
+              label="Markdown 회의록"
+              hint=".md (Notion·Obsidian)"
+              onPress={() =>
+                sheetDo(
+                  () =>
+                    void shareTextFile(
+                      `${displayTitle} 회의록 ${stamp()}.md`,
+                      toMinutesMarkdown(minutes()),
+                      'text/markdown',
+                    ).catch(shareFailed),
+                )
+              }
+            />
+            <Action
+              icon={ClockIcon}
+              label="시각 붙인 글"
+              hint=".txt"
+              onPress={() =>
+                sheetDo(
+                  () =>
+                    void shareTextFile(
+                      `${displayTitle} ${stamp()}.txt`,
+                      toTimedText(lines, speakerNames),
+                      'text/plain',
+                    ).catch(shareFailed),
+                )
+              }
+            />
+            <Action
+              icon={CaptionsIcon}
+              label="자막"
+              hint=".srt"
+              onPress={() =>
+                sheetDo(
+                  () =>
+                    void shareTextFile(
+                      `${displayTitle} ${stamp()}.srt`,
+                      toSrt(lines, speakerNames),
+                      'application/x-subrip',
+                    ).catch(shareFailed),
+                )
+              }
+            />
+            {(aiAllowed && !polishing) || (recording && onRefine && !refining) ? (
+              <Text className="pb-1 pt-4 text-xs font-bold text-muted-foreground">글 다듬기</Text>
+            ) : null}
+            {aiAllowed && !polishing ? (
+              <Action
+                icon={SparklesIcon}
+                label="AI로 오타 고치기"
+                hint="일정과 내 단어 참고, 시각은 그대로, 글만 보내요"
+                onPress={() => sheetDo(() => void runContextPolish())}
+              />
+            ) : null}
+            {recording && onRefine && !refining ? (
+              <Action
+                icon={RefreshCwIcon}
+                label="정밀 모델로 다시 받아쓰기"
+                hint={refineModelLabel ?? '한국어 특화'}
+                onPress={() => sheetDo(onRefine)}
+              />
+            ) : null}
+          </BottomSheet>
+        </View>
+      </Modal>
 
       <Modal
         visible={pickedLine !== undefined}
