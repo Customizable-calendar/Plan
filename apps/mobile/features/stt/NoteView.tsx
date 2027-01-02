@@ -78,7 +78,7 @@ import {
 import { saveTranscriptDocument } from './doc';
 import type { SttResult, SttSegment } from './engine';
 import { listRecordings } from './recordings';
-import { shareBytesFile, shareTextFile, stamp } from './share';
+import { shareBytesFile, shareFailed, shareTextFile, stamp } from './share';
 import { SmallButton } from './SmallButton';
 import { desktopAudio, desktopAudioUrl, loadDesktopAudio } from './desktop';
 import {
@@ -957,7 +957,7 @@ export function NoteView({
                     `${displayTitle} 회의록 ${stamp()}.docx`,
                     minutesDocx(minutesBlocks(minutes())),
                     'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-                  ).catch(() => {})
+                  ).catch(shareFailed)
                 }
               />
               <Action
@@ -969,7 +969,7 @@ export function NoteView({
                     `${displayTitle} 회의록 ${stamp()}.md`,
                     toMinutesMarkdown(minutes()),
                     'text/markdown',
-                  ).catch(() => {})
+                  ).catch(shareFailed)
                 }
               />
               <Action
@@ -981,7 +981,7 @@ export function NoteView({
                     `${displayTitle} ${stamp()}.txt`,
                     toTimedText(lines, speakerNames),
                     'text/plain',
-                  ).catch(() => {})
+                  ).catch(shareFailed)
                 }
               />
               <Action
@@ -993,7 +993,7 @@ export function NoteView({
                     `${displayTitle} ${stamp()}.srt`,
                     toSrt(lines, speakerNames),
                     'application/x-subrip',
-                  ).catch(() => {})
+                  ).catch(shareFailed)
                 }
               />
               {aiAllowed && lines.length > 0 && !polishing ? (
