@@ -28,6 +28,7 @@ import { cutAtGap, keepSpeech } from './speech';
 import { cleanSegment, type PreviewSegment, promptFor, settledCount, UNCLEAR } from './text';
 import { spellEnglish, spellingsFor } from './english';
 import { denoiseRecordingToTempFile, type DenoisedTemp } from './denoiser';
+import { cloudTranscribeJob } from './cloud';
 import {
   isDesktopSttAvailable,
   keepDesktopAudio,
@@ -150,8 +151,8 @@ export interface SttResult {
   recordingId?: string;
   /** 데스크톱에서 가져온 파일 소리를 메모리에 뒀으면 그 키(desktop.ts desktopAudio). 화자 나누기에 써요. */
   audioKey?: string;
-  /** 실제로 최종 결과를 만든 모델 id (2단계 정밀 보정 시 정밀 모델 id) */
-  modelId?: SttModel['id'];
+  /** 실제로 최종 결과를 만든 모델 id (2단계 정밀 보정 시 정밀 모델 id, 클라우드면 'cloud') */
+  modelId?: SttModel['id'] | 'cloud';
 }
 
 export interface DictationOptions {
@@ -172,6 +173,11 @@ export interface DictationOptions {
   highAccuracy?: boolean;
   /** 폰에서 나는 소리도 같이 녹음할지(마이크와 섞어요, Android 10+, 화면 공유 허락 필요) */
   systemAudio?: boolean;
+  /**
+   * 끝나면 녹음을 팀 서버(Gemini)로 보내 다시 받아쓸지(cloud.ts). refineModel 대신 써요.
+   * 이때만 소리가 기기 밖으로 나가요.
+   */
+  cloud?: boolean;
 }
 
 export interface TranscribeJob {
@@ -799,10 +805,13 @@ export async function startDictation(
     options.refineModel && options.refineModel.id !== model.id && isDownloaded(options.refineModel)
       ? options.refineModel
       : undefined;
-  const tempAudioForRefine = Boolean(refineModel && !options.keepAudio);
-  // 원본을 남기거나 2단계 정밀 보정이 켜져 있으면 들어오는 소리를 그대로 WAV에 이어 써요.
+  // 클라우드가 켜져 있으면 2단계를 폰 정밀 모델 대신 클라우드로 해요(데스크톱은 아직 안 해요).
+  const cloud = Boolean(options.cloud && !desktop);
+  const refines = Boolean(refineModel || cloud);
+  const tempAudioForRefine = refines && !options.keepAudio;
+  // 원본을 남기거나 2단계 보정이 켜져 있으면 들어오는 소리를 그대로 WAV에 이어 써요.
   let original: RecordingWriter | null = null;
-  if (!desktop && (options.keepAudio || refineModel)) {
+  if (!desktop && (options.keepAudio || refines)) {
     try {
       original = startRecordingFile(Date.now());
     } catch {
@@ -945,9 +954,9 @@ export async function startDictation(
         release();
       }
     },
-    canRefine: () => Boolean(refineModel && original),
+    canRefine: () => Boolean(refines && original),
     refine(onProgress) {
-      if (!refineModel || !original) return null;
+      if (!refines || !original) return null;
       const savedId = original.id;
       const rec = listRecordings().find((r) => r.id === savedId);
       if (!rec) return null;
@@ -958,6 +967,16 @@ export async function startDictation(
       };
       const promise = (async (): Promise<SttResult | null> => {
         try {
+          if (cloud) {
+            activeJob = cloudTranscribeJob(rec, onProgress, {
+              words: options.words,
+              domains: options.domains,
+            });
+            const fromCloud = await activeJob.promise;
+            if (!fromCloud || cancelled) return null;
+            return tempAudioForRefine ? fromCloud : { ...fromCloud, recordingId: rec.id };
+          }
+          if (!refineModel) return null;
           // SenseVoice(240MB)를 닫아 메모리를 비운 뒤 정밀 모델을 열어요.
           await releaseStt();
           if (cancelled) return null;

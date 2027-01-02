@@ -50,6 +50,7 @@ gh secret set EXPO_TOKEN --env stage
 2. 위 표의 Supabase 값 3개를 넣어요.
 3. Edge Function 비밀값(구글 OAuth 등)은 `npx supabase secrets set KEY=값 --project-ref <ref>`로 넣어요. GitHub에는 넣지 않아요.
    - 팀 AI 키(`ai` 함수, docs/decisions/0005): `npx supabase secrets set ANTHROPIC_API_KEY=<팀 Claude 키> --project-ref <ref>`. 하루 한도를 바꾸려면 `AI_DAILY_LIMIT=<숫자>`도 같이 넣어요.
+   - 클라우드 받아쓰기 키(`stt` 함수, docs/decisions/0006): `npx supabase secrets set GEMINI_API_KEY=<팀 Gemini 키> --project-ref <ref>`. 모델을 바꾸려면 `STT_MODEL=<모델 id>`(기본 `gemini-3.6-flash`).
 4. 마이그레이션은 사람이 직접 적용하지 않아요. stage에 머지되면 `supabase db push`가 아직 안 된 파일만 적용해요.
 
 ## 3. EAS (앱 업데이트)

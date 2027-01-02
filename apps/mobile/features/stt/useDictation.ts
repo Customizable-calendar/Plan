@@ -1,5 +1,6 @@
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { Alert } from 'react-native';
 
 import {
   type Dictation,
@@ -16,6 +17,7 @@ import {
 } from './engine';
 import { onKeepAliveAction } from '@/modules/stt-native';
 
+import { CloudSttError } from './cloud';
 import { SttError } from './errors';
 import type { SttModel } from './models';
 import type { Recording } from './recordings';
@@ -93,8 +95,15 @@ export function useDictation(
         );
         done.current?.(refined);
       })
-      .catch(() => {
+      .catch((e: unknown) => {
         // 정밀 보정이 실패해도 이미 보여 준 빠른 결과를 그대로 유지해요.
+        // 클라우드는 왜 안 됐는지(한도, 인터넷 등) 알려 줘요.
+        if (refineJob.current?.id === id && e instanceof CloudSttError) {
+          Alert.alert(
+            '클라우드 받아쓰기를 못 했어요',
+            `${e.message}\n폰에서 받아쓴 결과는 그대로 있어요.`,
+          );
+        }
         if (refineJob.current?.id !== id) return;
         refineJob.current = null;
         setState((prev) =>
