@@ -7,6 +7,7 @@ import {
   FileUpIcon,
   FolderIcon,
   FolderOpenIcon,
+  HashIcon,
   PlusIcon,
   SearchIcon,
   Trash2Icon,
@@ -16,6 +17,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Pressable, ScrollView, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { HashtagGraphSheet } from '@/features/calendar';
 import { useDataContextVersion } from '@/lib/local-first';
 import { importMarkdownFiles } from '@/lib/markdown-io';
 import { useThemeColors } from '@/lib/theme';
@@ -63,6 +65,7 @@ export function SessionsListScreen() {
   const [deleting, setDeleting] = useState<DocumentItem | null>(null);
   const [importing, setImporting] = useState(false);
   const [batchExporting, setBatchExporting] = useState(false);
+  const [showHashtags, setShowHashtags] = useState(false);
   const [mdNotice, setMdNotice] = useState<{ text: string; tone: 'ok' | 'error' } | null>(null);
   const [reload, setReload] = useState(0);
   const dataVersion = useDataContextVersion();
@@ -209,6 +212,15 @@ export function SessionsListScreen() {
           title: '세션',
           headerRight: () => (
             <View className="mr-2 flex-row items-center gap-2">
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="해시태그 연결망 열기"
+                onPress={() => setShowHashtags(true)}
+                hitSlop={8}
+                className="h-8 w-8 items-center justify-center rounded-full border border-border bg-card active:bg-muted"
+              >
+                <Icon as={HashIcon} size={15} className="text-primary" />
+              </Pressable>
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="문서 파일(.md, .txt) 가져오기"
@@ -362,6 +374,7 @@ export function SessionsListScreen() {
         items={items ?? []}
         onClose={() => setBatchExporting(false)}
       />
+      {showHashtags ? <HashtagGraphSheet onClose={() => setShowHashtags(false)} /> : null}
 
       <ConfirmDialog
         visible={deleting !== null}
