@@ -29,7 +29,7 @@ import {
   recordingsBytes,
   removeRecording,
 } from './recordings';
-import { shareFile } from './share';
+import { shareFailed, shareFile } from './share';
 import { SmallButton } from './SmallButton';
 
 // 받아쓰기 화면 아래 도구들이에요. 디자인 시스템처럼 상자 없이 위쪽 구분선으로 나눠요.
@@ -505,7 +505,7 @@ export function RecordingList({
           <IconButton
             icon={Share2Icon}
             label="내보내기"
-            onPress={() => void shareFile(r.file, 'audio/wav').catch(() => {})}
+            onPress={() => void shareFile(r.file, 'audio/wav').catch(shareFailed)}
           />
           <IconButton
             icon={Trash2Icon}
